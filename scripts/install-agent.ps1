@@ -10,6 +10,9 @@
 #     background task so the dashboard can ask it for scans (-NoService opts out).
 #   * With -AutoUpdate the agent checks the signed release origin about once a
 #     day and replaces itself when a newer verified version exists.
+#   * With -PullIntel the agent replaces its intelligence cache with the
+#     enrolled server's verified snapshot when the local dataset is missing or
+#     older than a week.
 #   * Uninstall with: clanker-guard-agent uninstall --yes
 
 [CmdletBinding()]
@@ -20,6 +23,7 @@ param(
     [string]$Server = $env:CLANKER_GUARD_SERVER,
     [string]$EnrollToken = $env:CLANKER_GUARD_ENROLL_TOKEN,
     [switch]$AutoUpdate,
+    [switch]$PullIntel,
     [switch]$Scan,
     [switch]$NoScan,
     [switch]$Watch,
@@ -106,6 +110,7 @@ try {
         Write-Host "  findings and status will be sent to that server only; nothing to a third party"
         $enrollArgs = @("--server", $Server, "--enroll-token", $EnrollToken)
         if ($AutoUpdate) { $enrollArgs += "--auto-update" }
+        if ($PullIntel) { $enrollArgs += "--pull-intel" }
         & $dest enroll @enrollArgs
         if ($LASTEXITCODE -ne 0) {
             throw "enrollment failed; the agent is installed but not reporting"
