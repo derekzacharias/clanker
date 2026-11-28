@@ -96,11 +96,15 @@ type Server struct {
 	registry *syncRegistry
 	// snapshot caches the filtered intelligence snapshot agents pull.
 	snapshot snapshotCache
-	log      *slog.Logger
-	started  time.Time
-	auth     *auth.Store
-	logins   *loginLimiter
-	fleet    *fleet.Store
+	// syncViewCached memoizes the intelligence status view between polls.
+	syncViewCached *intelSyncView
+	syncViewAt     time.Time
+	syncViewMu     sync.Mutex
+	log            *slog.Logger
+	started        time.Time
+	auth           *auth.Store
+	logins         *loginLimiter
+	fleet          *fleet.Store
 	// enrollLimiter throttles enrollment-token guessing per source address.
 	enrollLimiter *loginLimiter
 	// presence tracks agents holding an open claim request (reachability).

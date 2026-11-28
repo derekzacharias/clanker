@@ -589,6 +589,7 @@ func newVulnServeCmd() *cobra.Command {
 		sessionTTL     time.Duration
 		trustedProxies string
 		agentVersion   string
+		noBackground   bool
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -615,18 +616,19 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				releaseBase = os.Getenv("CLANKER_GUARD_RELEASE_BASE")
 			}
 			srv, err := api.New(api.Options{
-				CachePath:      common.path(),
-				WebDir:         webDir,
-				ToolVersion:    Version,
-				Token:          os.Getenv("CLANKER_GUARD_TOKEN"),
-				ReleaseBase:    releaseBase,
-				AuthPath:       authFile,
-				GitLabPath:     gitlabFile,
-				RetentionDays:  retentionDays,
-				BackupDir:      backupDir,
-				SessionTTL:     sessionTTL,
-				TrustedProxies: splitList(trustedProxies),
-				AgentVersion:   agentVersion,
+				CachePath:             common.path(),
+				WebDir:                webDir,
+				ToolVersion:           Version,
+				Token:                 os.Getenv("CLANKER_GUARD_TOKEN"),
+				ReleaseBase:           releaseBase,
+				AuthPath:              authFile,
+				GitLabPath:            gitlabFile,
+				RetentionDays:         retentionDays,
+				BackupDir:             backupDir,
+				SessionTTL:            sessionTTL,
+				TrustedProxies:        splitList(trustedProxies),
+				AgentVersion:          agentVersion,
+				DisableBackgroundJobs: noBackground,
 			})
 			if err != nil {
 				return err
@@ -659,6 +661,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 		},
 	}
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8787", "address to listen on (non-loopback requires CLANKER_GUARD_TOKEN or a password)")
+	cmd.Flags().BoolVar(&noBackground, "no-background-jobs", false, "disable maintenance sweeps and scheduled intelligence synchronization (tests)")
 	cmd.Flags().StringVar(&webDir, "web-dir", "web/dist", "directory containing the built web UI")
 	cmd.Flags().StringVar(&releaseBase, "release-base", "", "published agent artifact base URL (or CLANKER_GUARD_RELEASE_BASE)")
 	cmd.Flags().StringVar(&authFile, "auth-file", auth.DefaultPath(), "password credential file (empty disables password sign-in)")

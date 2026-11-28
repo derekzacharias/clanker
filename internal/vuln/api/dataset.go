@@ -382,22 +382,26 @@ func (s *Server) feedRows(ctx context.Context) ([]feedRow, error) {
 		out = append(out, feedRow{Source: st.Source, LastSync: last, Records: st.Records, Stale: stale})
 	}
 	// NVD keeps its own sync history (full/incremental runs with failure
-	// records), so its freshness is reported from there.
+	// records), so its freshness is reported from there. Record counts come
+	// from the history totals, never from COUNT(*) over the multi-million-row
+	// dataset — those scans made the overview take seconds per request.
 	if err := nvd.EnsureSchema(s.store.DB()); err == nil {
 		ns := nvd.NewStore(s.store.DB())
-		if cveCount, err := ns.CVECount(ctx, true); err == nil && cveCount > 0 {
-			row := feedRow{Source: "NVD CVEs", Records: cveCount, Stale: true}
-			if st, ok, err := ns.LastSuccessfulSync(ctx, "cves"); err == nil && ok && !st.FinishedAt.IsZero() {
-				row.LastSync = st.FinishedAt.UTC().Format(time.RFC3339)
-				row.Stale = time.Since(st.FinishedAt) > 30*24*time.Hour
+		if st, ok, err := ns.LastSuccessfulSync(ctx, "cves"); err == nil && ok && !st.FinishedAt.IsZero() {
+			row := feedRow{Source: "NVD CVEs", Records: st.Imported + st.Updated, Stale: true}
+			row.LastSync = st.FinishedAt.UTC().Format(time.RFC3339)
+			row.Stale = time.Since(st.FinishedAt) > 30*24*time.Hour
+			if row.Records == 0 {
+				row.Records = st.TotalSeen
 			}
 			out = append(out, row)
 		}
-		if dictTotal, _, err := ns.DictionaryStats(ctx); err == nil && dictTotal > 0 {
-			row := feedRow{Source: "NVD CPE dictionary", Records: dictTotal, Stale: true}
-			if st, ok, err := ns.LastSuccessfulSync(ctx, "cpes"); err == nil && ok && !st.FinishedAt.IsZero() {
-				row.LastSync = st.FinishedAt.UTC().Format(time.RFC3339)
-				row.Stale = time.Since(st.FinishedAt) > 30*24*time.Hour
+		if st, ok, err := ns.LastSuccessfulSync(ctx, "cpes"); err == nil && ok && !st.FinishedAt.IsZero() {
+			row := feedRow{Source: "NVD CPE dictionary", Records: st.Imported + st.Updated, Stale: true}
+			row.LastSync = st.FinishedAt.UTC().Format(time.RFC3339)
+			row.Stale = time.Since(st.FinishedAt) > 30*24*time.Hour
+			if row.Records == 0 {
+				row.Records = st.TotalSeen
 			}
 			out = append(out, row)
 		}

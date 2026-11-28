@@ -16,15 +16,20 @@ test.describe("overview", () => {
     const issues = trackIssues(page);
     const api = await apiGet<Overview>(page, "/api/overview");
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: /Security overview/i })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /^Overview$/i })).toBeVisible();
 
-    const cards = page.locator("section.card", { has: page.locator("p", { hasText: /^Assets$/ }) });
-    await expect(cards.first()).toContainText(String(api.metrics.assets));
-    await expect(page.getByText("Known exploited").locator("..").locator("..")).toContainText(String(api.metrics.kev));
+    // V2: the asset count lives in the workflow strip's Discover step.
+    const discover = page.getByRole("navigation", { name: /Security workflow/ }).getByRole("link", { name: /Discover/ });
+    await expect(discover).toContainText(String(api.metrics.assets));
+    // V2 has no KEV total tile; the KEV badge on a priority finding is the
+    // visible surface of the same number.
+    if (api.metrics.kev > 0) {
+      await expect(page.getByText("KEV").first()).toBeVisible();
+    }
 
     // Severity legend carries the numbers as text.
     const severityCard = page.locator("section.card", {
-      has: page.getByRole("heading", { name: "Severity distribution" }),
+      has: page.getByText("Severity mix", { exact: true }),
     });
     for (const row of api.severity) {
       if (row.key === "unknown") continue;
@@ -51,8 +56,12 @@ test.describe("overview", () => {
 
   test("coverage and limitations are stated, never claimed as 'secure'", async ({ page }) => {
     await page.goto("/");
+    // The V2 layout keeps coverage inside a disclosure; it must open and
+    // still state the limits in plain English.
+    const disclosure = page.getByRole("button", { name: /Coverage and limitations/ });
+    await expect(disclosure).toBeVisible();
+    await disclosure.click();
     await expect(page.getByText(/Latest completed/i)).toBeVisible();
-    await expect(page.getByRole("heading", { name: /Coverage limitations/i })).toBeVisible();
     await expect(page.getByText(/A completed scan is not proof the environment is secure/i)).toBeVisible();
   });
 

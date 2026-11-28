@@ -65,7 +65,7 @@ test.describe("keyboard workflows", () => {
   test("the whole sidebar is reachable with the keyboard", async ({ page }) => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: /Primary/i });
-    await nav.getByRole("link", { name: "Vulnerabilities" }).focus();
+    await nav.getByRole("link", { name: "Findings" }).focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/vulnerabilities/);
   });

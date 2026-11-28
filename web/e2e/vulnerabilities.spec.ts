@@ -31,6 +31,7 @@ test.describe("vulnerabilities", () => {
   test("severity filter narrows results and is reflected in the URL", async ({ page }) => {
     const api = await apiGet<VulnList>(page, "/api/vulnerabilities?severity=critical&limit=100");
     await page.goto("/vulnerabilities");
+    await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByRole("button", { name: /^Critical/ }).click();
     await expect(page.getByRole("button", { name: /^Critical/ })).toHaveAttribute("aria-pressed", "true");
     await expect(page).toHaveURL(/severity=critical/);
@@ -45,6 +46,7 @@ test.describe("vulnerabilities", () => {
     const filtered = page.waitForResponse(
       (r) => r.url().includes("/api/vulnerabilities") && r.url().includes("kev=true"),
     );
+    await page.getByRole("button", { name: /^Filters/ }).click();
     await page.getByRole("button", { name: /Known exploited \(KEV\)/ }).click();
     await filtered;
     if (kev.total === 0) {
@@ -81,7 +83,10 @@ test.describe("vulnerabilities", () => {
     await expect(dialog).toBeVisible();
     await expect(dialog.getByRole("heading", { name: new RegExp(api.items[0].cve) })).toBeVisible();
     await expect(dialog.getByText(/What this means/i)).toBeVisible();
+    // The caveat lives with the evidence, one click away (V2 disclosure).
+    await dialog.getByRole("button", { name: /Evidence/i }).click();
     await expect(dialog.getByText(/not a validated vulnerability/i)).toBeVisible();
+    await dialog.getByRole("button", { name: /References/i }).click();
     await expect(dialog.getByRole("link", { name: /NVD/i })).toHaveAttribute(
       "href",
       `https://nvd.nist.gov/vuln/detail/${api.items[0].cve}`,
@@ -101,6 +106,8 @@ test.describe("vulnerabilities", () => {
     await page.goto("/vulnerabilities?q=" + encodeURIComponent(target.cve));
     await page.getByRole("button", { name: target.cve }).first().click();
     const dialog = page.getByRole("dialog");
+    // V2: the analyst review lives inside its own disclosure.
+    await dialog.getByRole("button", { name: /Analyst review/ }).click();
     await dialog.getByRole("button", { name: /Mark false positive/i }).click();
     // A false positive without a reason cannot be submitted.
     await expect(dialog.getByRole("button", { name: /Submit feedback/i })).toBeDisabled();
@@ -128,6 +135,7 @@ test.describe("vulnerabilities", () => {
     // History survives a reload.
     await page.reload();
     await page.getByRole("button", { name: target.cve }).first().click();
+    await page.getByRole("dialog").getByRole("button", { name: /Analyst review/ }).click();
     await page.getByRole("dialog").getByRole("button", { name: /Review history/i }).click();
     // History may contain reviews from earlier runs of this project: match ours.
     await expect(page.getByRole("dialog").getByText(analyst, { exact: true }).first()).toBeVisible();
@@ -139,6 +147,7 @@ test.describe("vulnerabilities", () => {
     await page.goto("/vulnerabilities?q=" + encodeURIComponent(target.cve));
     await page.getByRole("button", { name: target.cve }).first().click();
     const dialog = page.getByRole("dialog");
+    await dialog.getByRole("button", { name: /Analyst review/ }).click();
     await dialog.getByRole("button", { name: /Confirm finding/i }).click();
     await dialog.getByLabel(/Your name/i).fill(`e2e-confirmer-${testInfo.project.name}`);
     await dialog.getByRole("button", { name: /Submit feedback/i }).click();

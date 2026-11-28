@@ -340,8 +340,17 @@ type readinessView struct {
 }
 
 // buildIntelSyncView merges the in-memory registry with the persistent
-// freshness data.
+// freshness data. The result is memoized briefly: the dashboard polls while a
+// sync is active, and rebuilding the view costs several queries.
 func (s *Server) buildIntelSyncView(ctx context.Context) intelSyncView {
+	s.syncViewMu.Lock()
+	if s.syncViewCached != nil && time.Since(s.syncViewAt) < time.Second {
+		view := *s.syncViewCached
+		s.syncViewMu.Unlock()
+		return view
+	}
+	s.syncViewMu.Unlock()
+
 	now := s.opts.Now()
 	running := s.registry.snapshot()
 	bySource := map[string]*runningSync{}
@@ -396,6 +405,10 @@ func (s *Server) buildIntelSyncView(ctx context.Context) intelSyncView {
 	}
 
 	view.Readiness = s.readiness(ctx, view.Sources, now)
+	s.syncViewMu.Lock()
+	s.syncViewCached = &view
+	s.syncViewAt = time.Now()
+	s.syncViewMu.Unlock()
 	return view
 }
 
@@ -413,12 +426,16 @@ func (s *Server) fillSourceStatus(ctx context.Context, st *intelSourceStatus, no
 	case "nvd":
 		_ = nvd.EnsureSchema(s.store.DB())
 		ns := nvd.NewStore(s.store.DB())
-		st.DatasetRecords, _ = ns.CVECount(ctx, true)
-		st.DatasetAvailable = st.DatasetRecords > 0
 		if last, ok, err := ns.LastSuccessfulSync(ctx, "cves"); err == nil && ok && !last.FinishedAt.IsZero() {
 			t := last.FinishedAt
 			st.LastSuccess = &t
 			st.Freshness = freshnessFor(now, t, 30*24*time.Hour, 14*24*time.Hour)
+			// History totals instead of COUNT(*) over the dataset.
+			st.DatasetRecords = last.Imported + last.Updated
+			if st.DatasetRecords == 0 {
+				st.DatasetRecords = last.TotalSeen
+			}
+			st.DatasetAvailable = st.DatasetRecords > 0
 		} else {
 			st.Freshness = "never"
 		}

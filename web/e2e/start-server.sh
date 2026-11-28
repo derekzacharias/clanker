@@ -13,7 +13,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 MODE="${E2E_MODE:-token}"
 STATE="$ROOT/web/.e2e/$MODE"
-SRC="${E2E_SOURCE_CACHE:-$HOME/.cache/clanker-guard/intel.db}"
+# Deterministic fixture by default: the suite must never depend on whatever
+# happens to be in a developer's live cache. E2E_SOURCE_CACHE still overrides.
+FIXTURE="$ROOT/web/.e2e/fixture.db"
+if [ ! -f "$FIXTURE" ] || [ -n "${E2E_REBUILD_FIXTURE:-}" ]; then
+  echo "building the e2e fixture database"
+  (cd "$ROOT" && go run ./web/e2e/fixture -o "$FIXTURE") || exit 1
+fi
+SRC="${E2E_SOURCE_CACHE:-$FIXTURE}"
 TOKEN="${CLANKER_GUARD_TOKEN:-e2e-token}"
 PORT="${E2E_PORT:-8789}"
 
@@ -56,4 +63,6 @@ exec "$ROOT/bin/clanker" vuln serve \
   --listen "127.0.0.1:$PORT" \
   --cache "$STATE/cache/intel.db" \
   --auth-file "" \
-  --web-dir "$ROOT/web/dist"
+  --web-dir "$ROOT/web/dist" \
+  --no-background-jobs \
+  --no-background-jobs

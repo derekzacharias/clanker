@@ -6,13 +6,13 @@ import { trackIssues, expectNoIssues } from "./helpers";
  * console errors, page errors or failed requests.
  */
 const ROUTES: { path: string; heading: RegExp }[] = [
-  { path: "/", heading: /Security overview|Run your first scan/i },
+  { path: "/", heading: /^Overview$|Run your first scan/i },
   { path: "/assets", heading: /^Assets$/i },
   { path: "/assets/openclaw", heading: /openclaw/i },
-  { path: "/vulnerabilities", heading: /^Vulnerabilities$/i },
+  { path: "/vulnerabilities", heading: /^Findings$/i },
   { path: "/scans", heading: /^Scans$/i },
   { path: "/scans/new", heading: /^New scan$/i },
-  { path: "/reports", heading: /^Reports$/i },
+  { path: "/reports", heading: /^Scans$/i },
   { path: "/settings", heading: /^Settings$/i },
   { path: "/settings?tab=intelligence", heading: /^Settings$/i },
   { path: "/settings?tab=agents", heading: /^Settings$/i },
@@ -45,7 +45,7 @@ test("sidebar navigation reaches every section", async ({ page }) => {
   const nav = page.getByRole("navigation", { name: /Primary/i });
   for (const [label, url] of [
     ["Assets", /\/assets$/],
-    ["Vulnerabilities", /\/vulnerabilities/],
+    ["Findings", /\/vulnerabilities/],
     ["Scans", /\/scans$/],
     ["Reports", /\/reports$/],
     ["Settings", /\/settings/],
@@ -58,7 +58,7 @@ test("sidebar navigation reaches every section", async ({ page }) => {
 
 test("active navigation item is marked for assistive technology", async ({ page }) => {
   await page.goto("/vulnerabilities");
-  await expect(page.getByRole("navigation", { name: /Primary/i }).getByRole("link", { name: "Vulnerabilities" })).toHaveAttribute(
+  await expect(page.getByRole("navigation", { name: /Primary/i }).getByRole("link", { name: "Findings" })).toHaveAttribute(
     "aria-current",
     "page",
   );

@@ -1,0 +1,57 @@
+# Functional Assurance Matrix
+
+Authoritative record of Clanker Guard capability status. A capability is
+marked **Verified working** only with test evidence; live-data evidence means
+validation ran against the production database copy or real systems, not
+fixtures alone.
+
+Baseline: branch `feature/vuln-subsystem` @ 99e8b33, server v0.15.20, agent
+v0.3.2. Environment: docker4.test.intra (server), windows11clankertest,
+ubuntu2204clankertest (endpoints), local Docker.
+
+| Section | Capability | Expected behavior | Actual behavior | Test evidence | Status | Priority |
+|---|---|---|---|---|---|---|
+| Detection — Linux | dpkg/rpm/apk inventory + distro advisory correlation | Vulnerable builds flagged; backports respected; fixed builds clean | Matches; 323 confirmed findings on ubuntu2204clankertest with vendor-enumerated builds, fully-patched host correctly reported | unit tests + live report | Verified working | — |
+| Detection — Linux | Backport / foreign-build handling | Upstream-only ranges downgraded; foreign builds flagged | Downgrade + needs_investigation paths present | assess unit tests | Verified working | — |
+| Detection — Windows OS | Missing security updates via WUA → MSRC KB→CVE | Applicable missing security updates become findings; patched hosts clean with a stated note | windows11clankertest: WUA ok, 1 non-security update pending, 0 findings, note states assessment | live report + assess tests | Verified working | — |
+| Detection — Windows apps | Registry/MSI/AppX/winget inventory → NVD correlation | Installed apps evaluated, findings confirmed | Registry collection silently empty since v0.2.5 (PowerShell return-in-pipeline bug) — FIXED v0.3.1; VM revalidation pending | Firefox-96 unit test vs real NVD criteria; live rescan pending | Working with limitations | P1 (pending VM rescan) |
+| Detection — Network | Scope-gated discovery, fingerprinting, NVD correlation | Authorized targets scanned; distro builds not falsely confirmed | Implemented; B-015 regression test present | scope/netscan tests | Verified working | — |
+| Detection — Container | `--image` assessment | Vulnerable packages in images detected | alpine:3.17 → musl CVE-2025-26519 (confirmed, real); alpine:3.20 → musl CVE-2026-107891 (real per Alpine tracker) | live Docker scans | Verified working | — |
+| Detection — SBOM | CycloneDX/SPDX/manifests | Components correlated via purl | Implemented + fixture tests | sbom tests | Verified working | — |
+| Intelligence — NVD | Full population, incremental sync, retries, last-known-good | Dataset imported and preserved across failures | 1,884,352 dictionary + 433,382 CVE records populated on server; transient stream resets retried; drift tolerated | live sync history + nvd tests | Verified working | — |
+| Intelligence — KEV/EPSS | Download, import, freshness | Fresh on schedule | 1,808 KEV + 413,901 EPSS on server | live data + tests | Verified working | — |
+| Intelligence — MSRC | Monthly advisory import, scan-time refresh | KB→CVE mapping available for Windows scans | 9,825 advisories imported; windows findings produced | live data + msrc tests | Verified working | — |
+| Intelligence — status UI | Live per-source status, progress, history, controls | Real progress, duplicate prevention, cancel | Implemented and deployed; real byte/record progress | api + vitest | Verified working | — |
+| Intelligence — snapshot pull | Agents pull verified dataset from server | One verified download replaces local cache | Implemented v0.3.2; hash+integrity+atomic swap tested | agent tests | Verified working | — |
+| Lifecycle — rescan verification | Missing findings move to pending verification; complete reports only | Was DEAD CODE (no caller) — FIXED 99e8b33; incomplete reports immune | new api tests | Verified working | — |
+| Lifecycle — reopening | Reappearance reopens from resolved AND pending_verification/applied | Was stuck for pending_verification — FIXED 99e8b33 | remediate + api tests | Verified working | — |
+| Lifecycle — scan job honesty | Incomplete scans not shown as completed | Was JobDone with errors — FIXED 99e8b33 (failed + reason + report link) | api test | Verified working | — |
+| Data continuity | Overview/asset/finding numbers reconcile | Equal under equivalent filters | Cross-checked against production DB copy | live-data audit test | Verified working | — |
+| Agents — enrollment/reporting | Identity, replay protection, re-enrollment, revocation | Implemented; re-enrollment credential shortcut secured | fleet tests | Verified working | — |
+| Agents — self-update | Signed, pinned-origin updates | Implemented v0.3.0; signature+SHA-256 enforced | agent tests | Verified working | — |
+| Security | Auth/RBAC, agent token isolation, secret redaction, snapshot filtering | Credentials never leak through responses/history | snapshot excludes settings/agents/runs; key redaction tests | Verified working | — |
+| E2E — browser | Playwright journeys, console/network error gate | Suite runs green | run log | See defect register | — |
+
+## Defect register
+
+| # | Defect | Root cause | Fix | Regression test | Status |
+|---|---|---|---|---|---|
+| D-1 | Windows registry inventory empty since v0.2.5 | PowerShell `return` inside ForEach-Object exits the whole script | script rewritten with Where-Object; empty result now warns | inventory test pins no-pipeline-return | Fixed (v0.3.1); VM revalidation pending |
+| D-2 | Rescan verification never wired | ReconcileAbsences had no production caller | reconcileReport reconciles absences for complete reports only | api lifecycle test | Fixed |
+| D-3 | Reappearance stuck in pending_verification | Reopen condition missed post-detection states | reopen from pending_verification/applied | api lifecycle test | Fixed |
+| D-4 | Incomplete scans shown as completed jobs | JobDone set regardless of Incomplete | JobFailed + reason, report link kept | api test | Fixed |
+| D-5 | Full NVD population died on transient stream resets / live-total drift | no body-read retry; strict total check on unfiltered pass | decode retries; drift tolerated for unfiltered | nvd tests | Fixed |
+| D-6 | Dictionary sync 10x slow + SQLITE_BUSY | 2k pages, per-row COUNT, 5s busy timeout | 10k pages, INSERT OR IGNORE counting, 30s timeout | nvd tests + live run | Fixed |
+| D-7 | AI probe 502 on reasoning models | max_tokens=8 leaves no room for final answer | 512-token probe + diagnostics + error surfaced | aihub test | Fixed |
+| D-8 | Agent binary + DB backups committed to history | git add -A swept build artifacts | history rewritten; .gitignore rules | — | Fixed |
+| D-9 | Ubuntu "needs evaluation" tracker rows enumerated as confirmed by OSV | vendor data ambiguity; engine follows enumeration | documented limitation; no code change | — | Accepted (documented) |
+
+## Release gates
+
+- [x] Go unit/integration suite green
+- [x] Web vitest suite green (115)
+- [ ] Playwright full suite green (running)
+- [x] Container detection validated on real images
+- [ ] Windows app detection validated on the real VM after v0.3.2 reinstall (BLOCKED on VM rescan)
+- [ ] Windows vulnerable-OS state validated (BLOCKED: no unpatched Windows snapshot available)
+- [ ] Linux vulnerable-state validation (BLOCKED: ubuntu2204clankertest SSH closed; patched-state validated)
