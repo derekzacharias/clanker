@@ -224,6 +224,29 @@ func cmdFeeds(args []string) int {
 			}
 		}
 		return 0
+	case "pull":
+		fs := flag.NewFlagSet("feeds pull", flag.ContinueOnError)
+		cachePath := fs.String("cache", "", "intelligence cache path")
+		configPath := fs.String("config", "", "config file (default: user config dir/clanker-guard/agent.json)")
+		fs.Parse(args[1:])
+		cfg, err := agent.LoadConfig(configPathOr(configPath))
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error: "+err.Error())
+			return 3
+		}
+		res, err := agent.PullIntel(context.Background(), cfg, cacheOrDefault(*cachePath), func(format string, a ...any) {
+			fmt.Fprintf(os.Stderr, format+"\n", a...)
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error: "+err.Error())
+			return 4
+		}
+		if !res.Pulled {
+			fmt.Println(res.Reason)
+			return 0
+		}
+		fmt.Printf("intelligence snapshot installed: %d bytes, sha256 %s (built %s)\n", res.Bytes, res.SHA256, res.BuiltAt)
+		return 0
 	case "status":
 		fs := flag.NewFlagSet("feeds status", flag.ContinueOnError)
 		cachePath := fs.String("cache", "", "intelligence cache path")

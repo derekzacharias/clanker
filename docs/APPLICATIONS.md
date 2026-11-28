@@ -363,3 +363,21 @@ percentages only when an expected total is known. Unknown totals render as
 indeterminate. Stalled jobs (a running history row older than 12 h) are
 reaped as failed, so a killed worker never leaves a source stuck on
 "running" — and duplicate starts are refused while a job is active.
+
+### Intelligence snapshot pull
+
+Enrolled agents can replace their whole intelligence cache with the
+server's verified snapshot instead of synchronizing NVD themselves:
+
+    clanker-guard-agent feeds pull          # one download from the enrolled server
+
+- `GET /api/intel/snapshot` serves a filtered copy of the intelligence
+  tables (never settings, agent credentials, runs or the audit diary),
+  gzip-streamed with `X-Intel-SHA256` and `X-Intel-Built-At` headers.
+- the agent verifies the SHA-256, runs `PRAGMA quick_check` on the
+  downloaded file, and only then atomically swaps it in — a failed or
+  interrupted pull leaves the previous dataset untouched.
+- `enroll --pull-intel` makes the watcher refresh the dataset from the
+  server whenever it is missing or older than a week (at most daily).
+- the snapshot is regenerated whenever a synchronization changes the
+  dataset, so a pull is always current.

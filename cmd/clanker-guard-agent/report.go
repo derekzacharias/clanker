@@ -29,6 +29,7 @@ func cmdEnroll(args []string) int {
 		"permit a plain-HTTP server URL on a non-loopback address (lab networks only; not recommended)")
 	configPath := fs.String("config", "", "config file (default: user config dir/clanker-guard/agent.json)")
 	autoUpdate := fs.Bool("auto-update", false, "check the signed release origin about once a day and replace this agent when a newer version exists")
+	pullIntel := fs.Bool("pull-intel", false, "replace the intelligence cache with the enrolled server's verified snapshot when it is missing or stale")
 	releaseBase := fs.String("release-base", "", "release origin for self-updates (default: the built-in GitHub releases)")
 	if err := fs.Parse(args); err != nil {
 		return 3
@@ -77,6 +78,7 @@ func cmdEnroll(args []string) int {
 	if err == nil {
 		cfg.AllowInsecureHTTP = *allowInsecure
 		cfg.AutoUpdate = *autoUpdate
+		cfg.PullIntel = *pullIntel
 		cfg.ReleaseBase = strings.TrimSpace(*releaseBase)
 	}
 	if err != nil {

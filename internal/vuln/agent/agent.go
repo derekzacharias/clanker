@@ -57,6 +57,13 @@ type Config struct {
 	AutoUpdate bool `json:"auto_update,omitempty"`
 	// LastUpdateCheck is when the watcher last checked the release origin.
 	LastUpdateCheck time.Time `json:"last_update_check,omitempty"`
+	// PullIntel makes the watcher replace its intelligence cache with the
+	// enrolled server's verified snapshot when the local dataset is missing
+	// or older than a week. The snapshot is intelligence, never commands;
+	// the server cannot push anything.
+	PullIntel bool `json:"pull_intel,omitempty"`
+	// LastIntelPull is when the watcher last pulled the snapshot.
+	LastIntelPull time.Time `json:"last_intel_pull,omitempty"`
 }
 
 // loopback reports whether the URL host is this machine.

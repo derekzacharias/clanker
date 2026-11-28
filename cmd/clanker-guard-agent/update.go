@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
+	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
 
 // cmdUpdate checks for and installs a newer signed agent release.
@@ -147,6 +148,44 @@ func maybeAutoUpdate(cfg agent.Config, exePath string) bool {
 		return false
 	}
 	return res.Updated
+}
+
+// maybePullIntel refreshes the intelligence cache from the enrolled server
+// when it is missing or older than a week. Failures are loud but never fatal:
+// the endpoint keeps working with whatever dataset it has.
+func maybePullIntel(cfg agent.Config) {
+	now := time.Now()
+	cachePath := scan.DefaultCachePath()
+	if st, err := os.Stat(cachePath); err == nil {
+		age := now.Sub(st.ModTime())
+		if age < 7*24*time.Hour && cfg.LastIntelPull.IsZero() {
+			return // fresh enough
+		}
+		if !cfg.LastIntelPull.IsZero() && now.Sub(cfg.LastIntelPull) < 24*time.Hour {
+			return // tried today; do not hammer the server
+		}
+	}
+	cfg.LastIntelPull = now
+	if err := agent.SaveConfig(agent.ConfigPath(), cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not record the intelligence pull: %v\n", err)
+	}
+	res, err := agent.PullIntel(context.Background(), cfg, cachePath, func(format string, a ...any) {
+		fmt.Fprintf(os.Stderr, format+"\n", a...)
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: intelligence pull failed: %v\n", err)
+		return
+	}
+	if res.Pulled {
+		fmt.Fprintf(os.Stderr, "intelligence snapshot installed from %s (%d bytes)\n", cfg.Server, res.Bytes)
+	}
+}
+
+func cacheOrDefault(p string) string {
+	if p != "" {
+		return p
+	}
+	return scan.DefaultCachePath()
 }
 
 func firstNonEmpty(values ...string) string {

@@ -151,6 +151,7 @@ func (s *Server) syncOneSource(ctx context.Context, source, trigger, actor strin
 	go func() {
 		defer cancel()
 		defer s.registry.finish(source)
+		defer s.invalidateIntelSnapshot()
 		// Stalled-job detection happens on read: a running row older than
 		// the stall threshold is closed as failed.
 		detail := ""

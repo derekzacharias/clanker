@@ -69,6 +69,11 @@ func cmdWatch(args []string) int {
 			return 0
 		}
 	}
+	// Opt-in intelligence pull: replace the local dataset with the enrolled
+	// server's verified snapshot when it is missing or older than a week.
+	if cfg.PullIntel {
+		maybePullIntel(cfg)
+	}
 
 	ctx := context.Background()
 	backoff := time.Second

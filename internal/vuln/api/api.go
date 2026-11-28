@@ -94,6 +94,8 @@ type Server struct {
 	syncMu sync.Mutex
 	// registry tracks running intelligence sync jobs for the dashboard.
 	registry *syncRegistry
+	// snapshot caches the filtered intelligence snapshot agents pull.
+	snapshot snapshotCache
 	log      *slog.Logger
 	started  time.Time
 	auth     *auth.Store
@@ -330,6 +332,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings/nvd-key", s.handleNVDKeyGet)
 	s.mux.HandleFunc("PUT /api/settings/nvd-key", s.handleNVDKeyPut)
 	s.mux.HandleFunc("GET /api/intel/sync", s.handleIntelSyncStatus)
+	s.mux.HandleFunc("GET /api/intel/snapshot", s.handleIntelSnapshot)
 	s.mux.HandleFunc("GET /api/intel/sync/history", s.handleIntelSyncHistory)
 	s.mux.HandleFunc("POST /api/intel/sync/{source}", s.handleIntelSyncStart)
 	s.mux.HandleFunc("POST /api/intel/sync/{source}/cancel", s.handleIntelSyncCancel)
