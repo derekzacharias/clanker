@@ -817,7 +817,14 @@ func (s *Server) runScanJob(ctx context.Context, id string, cancel context.Cance
 		s.log.Info("scan job finished", "id", id, "status", status, "error", err)
 		return
 	}
-	_ = s.store.FinishJob(ctx, id, intel.JobDone, res.Report.ReportID, "")
+	// An incomplete assessment must never read as a completed job: the
+	// report link stays, the status says what happened.
+	if res.Incomplete {
+		_ = s.store.FinishJob(ctx, id, intel.JobFailed, res.Report.ReportID,
+			"assessment incomplete: errors or missing intelligence; see the report's coverage limitations")
+	} else {
+		_ = s.store.FinishJob(ctx, id, intel.JobDone, res.Report.ReportID, "")
+	}
 	// A local assessment becomes remediation work exactly like a remote report.
 	s.reconcileReport(res.Report)
 	s.log.Info("scan job finished", "id", id, "report", res.Report.ReportID,

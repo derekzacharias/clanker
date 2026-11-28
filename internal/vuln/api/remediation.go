@@ -50,6 +50,40 @@ func (s *Server) reconcileReport(rep model.Report) {
 		s.log.Info("remediation reconciled", "report", rep.ReportID, "created", created,
 			"updated", updated, "reopened", reopened)
 	}
+	// A finding that disappeared from a complete assessment is "applied and
+	// awaiting independent verification" — the only evidence a rescan can
+	// provide. An INCOMPLETE assessment proves nothing: missing intelligence,
+	// failed inventory or a cancelled stage must never move findings toward
+	// resolution, so absences are only reconciled when the report has no
+	// errors.
+	if len(rep.Metadata.Errors) > 0 {
+		s.log.Info("remediation absences skipped", "report", rep.ReportID,
+			"reason", "incomplete assessment")
+		return
+	}
+	assets := map[string]bool{rep.Metadata.Host: true}
+	for _, f := range rep.Findings {
+		if strings.TrimSpace(f.Asset) != "" {
+			assets[strings.TrimSpace(f.Asset)] = true
+		}
+	}
+	list := make([]string, 0, len(assets))
+	for a := range assets {
+		if a != "" {
+			list = append(list, a)
+		}
+	}
+	if len(list) == 0 {
+		return
+	}
+	moved, err := s.remediate.ReconcileAbsences(context.Background(), rep.ReportID, list, policy)
+	if err != nil {
+		s.log.Warn("reconcile remediation absences", "report", rep.ReportID, "err", err)
+		return
+	}
+	if len(moved) > 0 {
+		s.log.Info("remediation moved to pending verification", "report", rep.ReportID, "items", len(moved))
+	}
 }
 
 // backfillRemediation reconciles the newest stored report per host once at startup.

@@ -481,8 +481,12 @@ func (s *Store) Reconcile(report model.Report, policy Policy) (created, updated,
 		if item.DueAt == nil && due != nil {
 			item.DueAt = due
 		}
-		// Reappearance after closure: reopen, do not silently stay resolved.
-		if item.State == StateResolved || item.State == StateRiskAccepted {
+		// Reappearance after closure OR during verification: a finding seen
+		// again is evidence the fix did not hold, so reopen regardless of
+		// how far toward resolution the item had travelled. The history
+		// note keeps the trail.
+		if item.State == StateResolved || item.State == StateRiskAccepted ||
+			item.State == StatePendingVerification || item.State == StateApplied {
 			item.State = StateDetected
 			item.Notes = strings.TrimSpace("reopened: still present in " + report.ReportID + " " + item.Notes)
 			reopened++
