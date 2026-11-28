@@ -480,3 +480,16 @@ func TestParseWindowsOSInfoCorrectsWindows11(t *testing.T) {
 		t.Fatalf("version=%q build=%q", version, build)
 	}
 }
+
+// The Windows registry collector once used `return` inside a ForEach-Object
+// pipeline block. PowerShell exits the ENTIRE script on that, which silently
+// dropped every registry entry — the exact failure that hid installed Firefox
+// from scans. Pin the lesson so it cannot come back.
+func TestWindowsInventoryScriptHasNoPipelineReturns(t *testing.T) {
+	if strings.Contains(windowsInventoryScript, "{ return }") {
+		t.Fatal("return inside a ForEach-Object block terminates the whole PowerShell script; filter with Where-Object instead")
+	}
+	if !strings.Contains(windowsInventoryScript, "Add-Uninstall") {
+		t.Fatal("the uninstall walk must be present")
+	}
+}

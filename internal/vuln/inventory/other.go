@@ -84,34 +84,35 @@ func (c *WindowsRegistryCollector) Name() string { return "windows_registry" }
 
 const windowsInventoryScript = `$ErrorActionPreference='SilentlyContinue';
 $out=@();
-$hives=@(
-  @{path='HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'; scope='machine'; arch='x64'},
-  @{path='HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'; scope='machine'; arch='x86'},
-  @{path='HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'; scope='user'; arch='x64'}
-);
-foreach($h in $hives){
-  Get-ItemProperty $h.path | ForEach-Object {
-    if(-not $_.DisplayName){ return }
-    if($_.SystemComponent -eq 1){ return }
-    $out += [pscustomobject]@{
-      name=$_.DisplayName; version=$_.DisplayVersion; publisher=$_.Publisher;
-      install_date=$_.InstallDate; location=$_.InstallLocation; scope=$h.scope; arch=$h.arch;
-      product_id=$_.PSChildName; msi=[bool]$_.WindowsInstaller; url_about=$_.URLInfoAbout;
-      source='registry'
+# Filtering uses Where-Object, never a return statement inside
+# ForEach-Object: in PowerShell, return inside a pipeline script block
+# exits the ENTIRE script, which silently dropped every registry entry
+# this collector ever saw.
+function Add-Uninstall([string]$path, [string]$scope, [string]$arch){
+  Get-ItemProperty $path | Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
+    ForEach-Object {
+      $out += [pscustomobject]@{
+        name=$_.DisplayName; version=$_.DisplayVersion; publisher=$_.Publisher;
+        install_date=$_.InstallDate; location=$_.InstallLocation; scope=$scope; arch=$arch;
+        product_id=$_.PSChildName; msi=[bool]$_.WindowsInstaller; url_about=$_.URLInfoAbout;
+        source='registry'
+      }
     }
-  }
 }
+Add-Uninstall 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' 'machine' 'x64';
+Add-Uninstall 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' 'machine' 'x86';
+Add-Uninstall 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' 'user' 'x64';
 # Windows Installer metadata: one row per installed MSI product. Entries whose
 # product code already appeared in the Uninstall hives are dropped by the
 # deduplicator, not here (dedupe keeps the evidence).
-Get-ItemProperty 'HKLM:\SOFTWARE\Classes\Installer\Products\*' | ForEach-Object {
-  if(-not $_.ProductName){ return }
-  $out += [pscustomobject]@{
-    name=$_.ProductName; version=$_.Version; publisher='';
-    install_date=''; location=''; scope='machine'; arch='x64';
-    product_id=$_.PSChildName; msi=$true; url_about=''; source='msi'
+Get-ItemProperty 'HKLM:\SOFTWARE\Classes\Installer\Products\*' | Where-Object { $_.ProductName } |
+  ForEach-Object {
+    $out += [pscustomobject]@{
+      name=$_.ProductName; version=$_.Version; publisher='';
+      install_date=''; location=''; scope='machine'; arch='x64';
+      product_id=$_.PSChildName; msi=$true; url_about=''; source='msi'
+    }
   }
-}
 # Office Click-to-Run carries the real product version in its configuration key.
 $c2r='HKLM:\SOFTWARE\Microsoft\Office\ClickToRun\Configuration';
 if(Test-Path $c2r){
@@ -168,6 +169,12 @@ func (c *WindowsRegistryCollector) Collect(ctx context.Context, opts Options) ([
 		return nil, err
 	}
 	pkgs := parseWindowsInventory(out)
+	if len(pkgs) == 0 {
+		// A Windows host with no Uninstall entries does not exist in
+		// practice; an empty result means the query failed silently and
+		// the report must say so instead of dropping the gap.
+		return nil, fmt.Errorf("%w: registry inventory returned no entries", ErrUnavailable)
+	}
 
 	// File-version metadata fills the gaps the registry leaves for portable
 	// and per-user installs of well-known applications.
