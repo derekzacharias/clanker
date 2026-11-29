@@ -86,5 +86,6 @@ web/node_modules/
 web/dist/
 web/.e2e/
 test-results/
-clanker-guard-agent
+/clanker-guard-agent
+/clanker-guard-agent.exe
 backups/

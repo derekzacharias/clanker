@@ -70,9 +70,13 @@ func cmdWatch(args []string) int {
 			return 0
 		}
 	}
-	// Opt-in intelligence pull: replace the local dataset with the enrolled
-	// server's verified snapshot when it is missing or older than a week.
-	if cfg.PullIntel {
+	// Intelligence pull: opt-in (PullIntel) replaces the local dataset when
+	// it is missing or older than a week. Additionally, an enrolled endpoint
+	// whose local dataset is missing entirely gets a one-shot rescue pull:
+	// without any dataset a scan can only report zero findings, which reads
+	// as "this system is clean" when it really means "nothing to match
+	// against". maybePullIntel keeps its own freshness and backoff guards.
+	if shouldPullIntel(cfg, intelCachePresent()) {
 		maybePullIntel(cfg)
 	}
 
@@ -161,4 +165,18 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 	printSummary(res)
 	_ = client.CompleteTask(ctx, task.ID, "done", "scan finished", runID)
 	agent.AppendLog("task %s: scan finished", task.ID)
+}
+
+// shouldPullIntel decides whether the watcher refreshes the intelligence
+// cache: the explicit opt-in, or a rescue pull when the dataset is missing.
+func shouldPullIntel(cfg agent.Config, cachePresent bool) bool {
+	return cfg.PullIntel || !cachePresent
+}
+
+// intelCachePresent reports whether the per-user intelligence cache file
+// exists at all. A missing cache means every scan would match against an
+// empty dataset and report zero findings.
+func intelCachePresent() bool {
+	_, err := os.Stat(scan.DefaultCachePath())
+	return err == nil
 }
