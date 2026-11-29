@@ -39,7 +39,7 @@ type Manager struct {
 	// Home overrides the user's home directory (tests).
 	Home string
 	// StartupDir overrides the Windows Startup folder (tests).
-	startupDir string
+	StartupDir string
 	// StartWatcher launches the agent's watch command detached from this process. It is
 	// injected so the Windows fallback can be tested without spawning a real watcher, and
 	// so a platform's way of starting a background process stays out of the service logic.
@@ -444,7 +444,7 @@ func (m *Manager) uninstallScheduledTask(ctx context.Context) (Status, error) {
 
 // startupPath is the per-user Startup folder entry that replaces a refused task.
 func (m *Manager) startupPath() string {
-	dir := m.startupDir
+	dir := m.StartupDir
 	if dir == "" {
 		cfg, err := os.UserConfigDir() // %AppData% on Windows
 		if err != nil {
@@ -483,11 +483,32 @@ func shortErr(err error) string {
 func (m *Manager) taskStatus(ctx context.Context) Status {
 	st := Status{Platform: m.goos}
 	out, err := m.Run(ctx, "schtasks", "/Query", "/TN", Name)
-	if err != nil {
-		return st
+	if err == nil {
+		st.Installed = true
+		st.Enabled = true
+		st.Running = strings.Contains(strings.ToLower(out), "running")
 	}
-	st.Installed = true
-	st.Enabled = true
-	st.Running = strings.Contains(strings.ToLower(out), "running")
+	// The scheduled task is refused on some managed machines and the
+	// installer falls back to a Startup shortcut. Status must reflect the
+	// fallback too, or a running endpoint reads as "not installed".
+	if !st.Installed {
+		if path := m.startupPath(); path != "" {
+			if _, serr := os.Stat(path); serr == nil {
+				st.Installed = true
+				st.Enabled = true
+				st.Path = path
+				st.Detail = "installed as a Startup shortcut (the scheduled task was refused)"
+			}
+		}
+	}
+	// Whether the watcher process is alive, however it was started.
+	if !st.Running {
+		if proc, perr := m.Run(ctx, "tasklist", "/FI", "IMAGENAME eq "+binaryName()+".exe", "/NH"); perr == nil &&
+			strings.Contains(strings.ToLower(proc), binaryName()) {
+			st.Running = true
+		}
+	}
 	return st
 }
+
+func binaryName() string { return Name }

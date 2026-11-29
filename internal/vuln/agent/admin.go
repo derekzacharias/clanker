@@ -183,7 +183,9 @@ func ProbeConnection(ctx context.Context, cfg Config) ConnectionProbe {
 	}
 	p.Reachable = true
 	p.Latency = time.Since(start)
-	if err := client.Checkin(ctx, Status{State: "health_probe", Version: CurrentVersionForProbe()}); err != nil {
+	// The server validates check-in states; "idle" is the honest one for a
+	// probe that is doing no work.
+	if err := client.Checkin(ctx, Status{State: "idle", Phase: "health probe", Version: CurrentVersionForProbe()}); err != nil {
 		p.Error = "server is reachable but rejected this agent: " + sanitizeErr(err, cfg.Token)
 		return p
 	}

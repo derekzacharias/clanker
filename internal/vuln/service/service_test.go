@@ -190,7 +190,7 @@ func TestWindowsInstallFallsBackToStartupShortcut(t *testing.T) {
 		ExePath:    `C:\Users\student\AppData\Local\clanker-guard\bin\clanker-guard-agent.exe`,
 		ConfigPath: `C:\Users\student\AppData\Roaming\clanker-guard\agent.json`,
 		goos:       "windows",
-		startupDir: dir,
+		StartupDir: dir,
 		Run:        nil, // filled below so the test can record both calls
 	}
 	var calls []string
@@ -261,7 +261,7 @@ func TestWindowsFallbackReportsAWatcherThatDidNotStart(t *testing.T) {
 		ExePath:    `C:\agent\clanker-guard-agent.exe`,
 		ConfigPath: `C:\agent\agent.json`,
 		goos:       "windows",
-		startupDir: dir,
+		StartupDir: dir,
 		Run: func(context.Context, string, ...string) (string, error) {
 			return "", errors.New("ERROR: Access is denied.")
 		},

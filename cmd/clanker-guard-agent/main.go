@@ -123,8 +123,12 @@ Once enrolled, scan reports its status while it runs and uploads the finished
 report to that server. Without enrollment the agent never opens a connection
 except to api.osv.dev for advisory lookups.
 
-Exit codes: 0 clean, 2 findings above policy, 3 configuration error,
-4 incomplete assessment (reduced coverage).
+Exit codes (scan): 0 clean, 2 findings above policy, 3 configuration
+error, 4 incomplete assessment (reduced coverage).
+
+Exit codes (administrative commands): 0 ok, 1 general, 2 degraded,
+3 stopped/unavailable, 4 connectivity, 5 authentication/registration,
+6 configuration, 7 permissions, 8 invalid usage. The worst problem wins.
 `)
 }
 
