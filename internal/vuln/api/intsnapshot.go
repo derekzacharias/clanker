@@ -245,8 +245,26 @@ func (s *Server) ensureSnapshotWarm(force bool) {
 }
 
 // buildAndSwapSnapshot builds a fresh snapshot file, swaps it in and writes
-// sidecar files so a later process can adopt it without rebuilding.
+// sidecar files so a later process can adopt it without rebuilding. A build
+// can transiently fail while the live database is under heavy write load
+// (BUSY/IOERR); retry a few times with a pause before giving up.
 func (s *Server) buildAndSwapSnapshot() error {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if err := s.buildAndSwapSnapshotOnce(); err == nil {
+			return nil
+		} else {
+			lastErr = err
+			log.Printf("intel snapshot build attempt %d failed: %v", attempt, err)
+		}
+		if attempt < 3 {
+			time.Sleep(30 * time.Second)
+		}
+	}
+	return lastErr
+}
+
+func (s *Server) buildAndSwapSnapshotOnce() error {
 	dir := filepath.Dir(s.opts.CachePath)
 	tmp := filepath.Join(dir, fmt.Sprintf(".intel-snapshot-%d.db", time.Now().UnixNano()))
 	ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
@@ -325,8 +343,11 @@ func buildSnapshot(ctx context.Context, src *sql.DB, srcPath, dstPath string) er
 	// Attach the live database read-only and copy table contents with SQL —
 	// one statement per table, consistent because SQLite takes a read
 	// transaction for the duration of the copy.
+	// Attach read-only: the live database is being written by background
+	// syncs while the copy runs, and a read-write attach joins the WAL in a
+	// way that surfaces as transient BUSY/IOERR under concurrent load.
 	srcURI := strings.ReplaceAll(srcPath, `'`, `''`)
-	if _, err := dst.ExecContext(ctx, `ATTACH DATABASE '`+srcURI+`' AS live`); err != nil {
+	if _, err := dst.ExecContext(ctx, `ATTACH DATABASE 'file:`+srcURI+`?mode=ro' AS live`); err != nil {
 		return fmt.Errorf("attach live database: %w", err)
 	}
 	defer dst.ExecContext(context.Background(), `DETACH DATABASE live`)
