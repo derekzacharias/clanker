@@ -22,6 +22,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -225,10 +226,25 @@ func (u *Updater) verifyManifest(manifest, sig []byte) error {
 	if err != nil {
 		return fmt.Errorf("pinned release key is invalid: %w", err)
 	}
-	if len(rawKey) != ed25519.PublicKeySize {
-		return errors.New("pinned release key has the wrong size")
+	// The pinned key is stored in two possible shapes: the raw 32-byte
+	// Ed25519 public key, or the X.509 SubjectPublicKeyInfo (SPKI) wrapper
+	// that OpenSSL produces for PEM public keys. Both must verify.
+	var pub ed25519.PublicKey
+	switch {
+	case len(rawKey) == ed25519.PublicKeySize:
+		pub = ed25519.PublicKey(rawKey)
+	default:
+		parsed, err := x509.ParsePKIXPublicKey(rawKey)
+		if err != nil {
+			return fmt.Errorf("pinned release key is not a recognised key: %w", err)
+		}
+		var ok bool
+		pub, ok = parsed.(ed25519.PublicKey)
+		if !ok {
+			return errors.New("pinned release key is not an Ed25519 key")
+		}
 	}
-	if !ed25519.Verify(ed25519.PublicKey(rawKey), manifest, sig) {
+	if !ed25519.Verify(pub, manifest, sig) {
 		return errors.New("SHA256SUMS signature verification failed; refusing the update")
 	}
 	return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -201,5 +202,37 @@ func TestChecksumForWrongPlatformRefuses(t *testing.T) {
 	manifest := []byte("abc123  clanker-guard-agent_linux_amd64\n")
 	if _, err := up.checksumFor(manifest); err == nil {
 		t.Fatal("a manifest without this platform's asset must be refused")
+	}
+}
+
+// TestVerifyManifestAcceptsSPKIPinnedKey pins the exact failure from the
+// first real self-update: the pinned key is an OpenSSL-produced SPKI blob,
+// not a raw Ed25519 key, and the verifier must accept it.
+func TestVerifyManifestAcceptsSPKIPinnedKey(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := priv.Public().(ed25519.PublicKey)
+	spki, err := x509.MarshalPKIXPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	manifest := []byte("clanker-guard-agent_linux_amd64 abc\n")
+	sig := ed25519.Sign(priv, manifest)
+
+	u := &Updater{PubKey: base64.StdEncoding.EncodeToString(spki)}
+	if err := u.verifyManifest(manifest, sig); err != nil {
+		t.Fatalf("the SPKI-encoded pinned key must verify: %v", err)
+	}
+	// A tampered manifest must still be refused.
+	if err := u.verifyManifest([]byte("tampered"), sig); err == nil {
+		t.Fatal("a tampered manifest must be refused")
+	}
+	// A wrong key must be refused.
+	_, priv2, _ := ed25519.GenerateKey(nil)
+	bad := ed25519.Sign(priv2, manifest)
+	if err := u.verifyManifest(manifest, bad); err == nil {
+		t.Fatal("a signature from another key must be refused")
 	}
 }
