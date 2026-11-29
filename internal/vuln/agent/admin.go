@@ -217,29 +217,29 @@ func ResolveServerHost(cfg Config) error {
 
 // HealthOutcome is the aggregate of all health checks.
 type HealthOutcome struct {
-	Overall  string   `json:"overall"` // healthy | degraded | stopped | unknown
+	Overall  string        `json:"overall"` // healthy | degraded | stopped | unknown
 	Checks   []HealthCheck `json:"checks"`
-	Action   string   `json:"recommended_action,omitempty"`
-	ExitCode int      `json:"exit_code"`
+	Action   string        `json:"recommended_action,omitempty"`
+	ExitCode int           `json:"exit_code"`
 }
 
 // HealthCheck is one check result.
 type HealthCheck struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"` // pass | warn | fail
-	Detail  string `json:"detail"`
+	Name   string `json:"name"`
+	Status string `json:"status"` // pass | warn | fail
+	Detail string `json:"detail"`
 }
 
 // Exit codes for administrative commands, per the operator contract.
 // Priority when several problems exist: highest severity number wins.
 const (
-	ExitOK          = 0
-	ExitGeneral     = 1
-	ExitDegraded    = 2
-	ExitStopped     = 3
+	ExitOK           = 0
+	ExitGeneral      = 1
+	ExitDegraded     = 2
+	ExitStopped      = 3
 	ExitConnectivity = 4
-	ExitAuth        = 5
-	ExitConfig      = 6
-	ExitPermissions = 7
-	ExitUsage       = 8
+	ExitAuth         = 5
+	ExitConfig       = 6
+	ExitPermissions  = 7
+	ExitUsage        = 8
 )
