@@ -27,7 +27,7 @@ import (
 )
 
 // ErrNotEnrolled means the agent has no config: purely local operation.
-var ErrNotEnrolled = errors.New("agent is not enrolled; run: clanker-guard-agent enroll --server URL --token TOKEN")
+var ErrNotEnrolled = errors.New("agent is not enrolled; run: clanker-guard-agent enroll --server URL --enroll-token TOKEN")
 
 // maxReportBytes bounds what the agent is willing to send in one request.
 const maxReportBytes = 32 << 20
