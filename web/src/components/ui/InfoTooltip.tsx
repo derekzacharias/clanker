@@ -52,7 +52,7 @@ export function InfoTooltip({
               e.preventDefault();
               setOpen(true);
             }}
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-subtle hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-subtle hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
           >
             <Info className="h-3.5 w-3.5" aria-hidden="true" />
           </button>

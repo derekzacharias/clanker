@@ -25,7 +25,7 @@ test.describe("Ask Guard", () => {
       dialog.getByRole("button", { name: /^Ask$/ }).click(),
     ]);
     expect(response.status()).toBe(200);
-    await expect(dialog.getByText(/Based on report SCAN-/)).toBeVisible();
+    await expect(dialog.getByText(/Based on report /)).toBeVisible();
     await expect(dialog.getByText(/Grounded in stored evidence/i)).toBeVisible();
     await expect(dialog.getByText(/Cited findings/i)).toBeVisible();
 

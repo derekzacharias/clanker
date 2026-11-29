@@ -13,11 +13,11 @@ const ROUTES: { path: string; heading: RegExp }[] = [
   { path: "/scans", heading: /^Scans$/i },
   { path: "/scans/new", heading: /^New scan$/i },
   { path: "/reports", heading: /^Scans$/i },
-  { path: "/settings", heading: /^Settings$/i },
-  { path: "/settings?tab=intelligence", heading: /^Settings$/i },
-  { path: "/settings?tab=agents", heading: /^Settings$/i },
-  { path: "/settings?tab=improvement", heading: /^Settings$/i },
-  { path: "/settings?tab=access", heading: /^Settings$/i },
+  { path: "/settings", heading: /^Administration$/i },
+  { path: "/settings?tab=intelligence", heading: /^Administration$/i },
+  { path: "/settings?tab=agents", heading: /^Administration$/i },
+  { path: "/settings?tab=improvement", heading: /^Administration$/i },
+  { path: "/settings?tab=access", heading: /^Administration$/i },
 ];
 
 for (const route of ROUTES) {
@@ -42,13 +42,13 @@ test("unknown route shows a recoverable 404 screen", async ({ page }) => {
 
 test("sidebar navigation reaches every section", async ({ page }) => {
   await page.goto("/");
-  const nav = page.getByRole("navigation", { name: /Primary/i });
+  const nav = page.getByRole("navigation", { name: /Workflow/i });
   for (const [label, url] of [
     ["Assets", /\/assets$/],
     ["Findings", /\/vulnerabilities/],
     ["Scans", /\/scans$/],
-    ["Reports", /\/reports$/],
-    ["Settings", /\/settings/],
+    ["Remediation", /\/remediation/],
+    ["Administration", /\/settings/],
     ["Overview", /\/$/],
   ] as const) {
     await nav.getByRole("link", { name: label }).click();
@@ -58,7 +58,7 @@ test("sidebar navigation reaches every section", async ({ page }) => {
 
 test("active navigation item is marked for assistive technology", async ({ page }) => {
   await page.goto("/vulnerabilities");
-  await expect(page.getByRole("navigation", { name: /Primary/i }).getByRole("link", { name: "Findings" })).toHaveAttribute(
+  await expect(page.getByRole("navigation", { name: /Workflow/i }).getByRole("link", { name: "Findings" })).toHaveAttribute(
     "aria-current",
     "page",
   );

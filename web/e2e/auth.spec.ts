@@ -27,7 +27,7 @@ test.describe("authentication", () => {
     await dialog.getByPlaceholder("CLANKER_GUARD_TOKEN value").fill(TOKEN);
     await dialog.getByRole("button", { name: /Unlock/i }).click();
     await expect(page.getByRole("dialog")).toHaveCount(0);
-    await expect(page.getByRole("heading", { level: 1, name: /Security overview/i })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /^Overview$/i })).toBeVisible();
   });
 
   test("protected routes are not readable without a token", async ({ request }) => {
@@ -41,7 +41,7 @@ test.describe("authentication", () => {
     await page.goto("/");
     await page.getByPlaceholder("CLANKER_GUARD_TOKEN value").fill(TOKEN);
     await page.getByRole("button", { name: /Unlock/i }).click();
-    await expect(page.getByRole("heading", { level: 1, name: /Security overview/i })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: /^Overview$/i })).toBeVisible();
     const html = await page.content();
     expect(html.includes(TOKEN)).toBe(false);
     await page.goto("/settings?tab=access");

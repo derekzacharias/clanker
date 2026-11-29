@@ -325,14 +325,14 @@ func cmdUninstall(args []string) int {
 	}
 	// Stop the service first: removing the binary underneath a running unit leaves
 	// the supervisor restarting a file that no longer exists.
-	if exePath, err := os.Executable(); err == nil {
-		if _, err := service.New(exePath, agent.ConfigPath()).Uninstall(context.Background()); err == nil {
+	exe, _ := os.Executable()
+	if exe != "" {
+		if _, err := service.New(exe, agent.ConfigPath()).Uninstall(context.Background()); err == nil {
 			fmt.Fprintln(os.Stderr, "removed the background service")
 		}
 	}
 	cacheDir := filepath.Dir(scan.DefaultCachePath())
 	agentConfig := agent.ConfigPath()
-	exe, _ := os.Executable()
 	if !*yes {
 		fmt.Fprintf(os.Stderr, "This will remove:\n  - %s\n  - %s (unless --keep-cache)\n  - %s (agent enrollment)\nRe-run with --yes to confirm.\n",
 			exe, cacheDir, agentConfig)
@@ -344,14 +344,16 @@ func cmdUninstall(args []string) int {
 		fmt.Fprintf(os.Stderr, "removed %s\n", agentConfig)
 	}
 	if !*keepCache {
-		if err := os.RemoveAll(cacheDir); err != nil {
+		if err := removeUninstallCache(cacheDir, exe); err != nil {
 			fmt.Fprintln(os.Stderr, "warning: could not remove cache: "+err.Error())
 		} else {
 			fmt.Fprintf(os.Stderr, "removed %s\n", cacheDir)
 		}
 	}
 	// Remove the binary last so failure above still leaves a usable agent.
-	if err := os.Remove(exe); err != nil {
+	// Windows locks the running image, so the deletion is deferred to a
+	// detached helper that finishes the job once this process has exited.
+	if err := scheduleSelfDelete(exe); err != nil {
 		fmt.Fprintf(os.Stderr, "could not remove %s: %v\nRemove it manually.\n", exe, err)
 		return 4
 	}

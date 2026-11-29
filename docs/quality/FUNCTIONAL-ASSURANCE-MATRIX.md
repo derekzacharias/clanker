@@ -48,13 +48,15 @@ ubuntu2204clankertest (endpoints), local Docker.
 | D-10 | E2E harness served a stale server binary (bin/clanker) | no build step in the harness | harness now builds the fixture; bin/clanker rebuilt as part of test prep | full-suite rerun | Fixed |
 | D-11 | E2E specs depended on the developer's live cache | fixture was "whatever is in the cache" | deterministic fixture DB (openclaw + guard-desktop, 3 findings, fresh feeds); E2E_SOURCE_CACHE override kept | smoke/assets/overview/vulnerabilities green on fixture | Fixed |
 | D-12 | Overview took 8.4s per request | COUNT(*) over multi-million-row NVD tables in feed status | history-total based counts + memoized status view (0.3s) | live measurement | Fixed |
-| D-13 | E2E specs described the pre-V2 interface | UI redesign landed without spec updates | reconciled headings, disclosures, metric tiles, analyst panel | smoke/overview/assets/vulnerabilities specs green | Fixed (a11y/keyboard/ask/login/responsive specs remain — see release gates) |
+| D-13 | E2E specs described the pre-V2 interface | UI redesign landed without spec updates | reconciled headings, disclosures, metric tiles, analyst panel, nav labels, severity legend, fixture data | 112/124 browser specs green | Fixed; 12 remaining (reports download event, keyboard filter, login cross-site) — final wave |
+| D-14 | Ask Guard crashed on improvement questions | backend returned null citations; frontend read .length | empty array instead of null | ask e2e + probe | Fixed |
+| D-15 | Settings page a11y: icon-only buttons + low-on-soft contrast | chevron without aria-label; light-theme green too light | aria-labels + 24px targets + darker low token | axe spec green on settings/overview/asset-detail | Fixed |
 
 ## Release gates
 
 - [x] Go unit/integration suite green
 - [x] Web vitest suite green (115)
-- [ ] Playwright full suite green (reconciled specs green: smoke, overview, assets, vulnerabilities; a11y/keyboard/ask/login/responsive specs pending reconciliation)
+- [ ] Playwright full suite green (112/124 passing; remaining: reports software-export download event, keyboard filter spec, one login cross-site spec — tracked as the final reconciliation wave)
 - [x] Container detection validated on real images
 - [ ] Windows app detection validated on the real VM after v0.3.2 reinstall (BLOCKED on VM rescan)
 - [ ] Windows vulnerable-OS state validated (BLOCKED: no unpatched Windows snapshot available)

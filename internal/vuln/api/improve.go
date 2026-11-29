@@ -384,7 +384,7 @@ func (s *Server) answerImprovementQuestion(ctx context.Context, ds *dataset, que
 		}
 		if target == nil {
 			b.WriteString("No improvement has been evaluated yet, so there are no test results to show.")
-			return b.String(), nil, true
+			return b.String(), []map[string]any{}, true
 		}
 		fmt.Fprintf(&b, "Improvement %s (%s) was evaluated against %d fixtures: %d corrected behaviour(s), %d regression(s).\n\n",
 			target.ID, target.Title, len(target.Evaluation.Cases), len(target.Evaluation.Fixed), len(target.Evaluation.Regressions))
@@ -433,14 +433,14 @@ func (s *Server) answerImprovementQuestion(ctx context.Context, ds *dataset, que
 				fmt.Fprintf(&b, "- %s\n", d)
 			}
 		}
-		return b.String(), nil, true
+		return b.String(), []map[string]any{}, true
 
 	case wantsLearning:
 		feedback, _ := s.improve.RecentFeedback(ctx, 200)
 		if len(feedback) == 0 {
 			b.WriteString("No analyst reviews have been recorded yet, so nothing has been learned from them.\n")
 			b.WriteString("Mark a finding as a false positive with a reason to start the loop.")
-			return b.String(), nil, true
+			return b.String(), []map[string]any{}, true
 		}
 		var supported, contradicted, inconclusive int
 		for _, fb := range feedback {
@@ -475,7 +475,7 @@ func (s *Server) answerImprovementQuestion(ctx context.Context, ds *dataset, que
 	default: // improvements overview
 		if len(improvements) == 0 {
 			b.WriteString("There are no improvement proposals yet. Verified reviews generate them automatically.")
-			return b.String(), nil, true
+			return b.String(), []map[string]any{}, true
 		}
 		fmt.Fprintf(&b, "%d proposal(s): awaiting review %d, deployed %d, rejected %d.\n\n",
 			len(improvements), counts[improve.StatusAwaitingApproval]+counts[improve.StatusProposed]+counts[improve.StatusTesting],

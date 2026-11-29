@@ -24,28 +24,28 @@ test.describe("password sign-in", () => {
     await expect(page).toHaveURL(/\/login\?next=/);
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
     await expect(page.getByLabel("Username")).toBeVisible();
-    await expect(page.getByLabel("Password")).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Password' })).toBeVisible();
     // The dashboard data never renders while unauthenticated.
-    await expect(page.getByRole("heading", { name: /Security overview/i })).toHaveCount(0);
+    await expect(page.getByRole("heading", { name: /^Overview$/i })).toHaveCount(0);
     expectNoIssues(issues);
   });
 
   test("a wrong password is reported without leaving the page", async ({ page }) => {
     await page.goto(BASE + "/login");
     await page.getByLabel("Username").fill("admin");
-    await page.getByLabel("Password").fill("definitely-the-wrong-password");
+    await page.getByRole('textbox', { name: 'Password' }).fill("definitely-the-wrong-password");
     await page.getByRole("button", { name: "Sign in" }).click();
 
     await expect(page.getByRole("alert")).toHaveText(/invalid username or password/i);
     await expect(page).toHaveURL(/\/login/);
-    await expect(page.getByLabel("Password")).toHaveValue("");
+    await expect(page.getByRole('textbox', { name: 'Password' })).toHaveValue("");
   });
 
   test("the right password signs in, hardens the cookie and survives a reload", async ({ page, context }) => {
     const issues = trackIssues(page);
     await page.goto(BASE + "/login?next=%2Fvulnerabilities");
     await page.getByLabel("Username").fill("admin");
-    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole('textbox', { name: 'Password' }).fill(PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
 
     // Back to the page that was originally requested.
@@ -68,7 +68,7 @@ test.describe("password sign-in", () => {
   test("signing out ends the session", async ({ page, context }) => {
     await page.goto(BASE + "/login");
     await page.getByLabel("Username").fill("admin");
-    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole('textbox', { name: 'Password' }).fill(PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(BASE + "/");
 
@@ -85,7 +85,7 @@ test.describe("password sign-in", () => {
   test("a cross-site state change carrying the cookie is refused", async ({ page }) => {
     await page.goto(BASE + "/login");
     await page.getByLabel("Username").fill("admin");
-    await page.getByLabel("Password").fill(PASSWORD);
+    await page.getByRole('textbox', { name: 'Password' }).fill(PASSWORD);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(page).toHaveURL(BASE + "/");
 

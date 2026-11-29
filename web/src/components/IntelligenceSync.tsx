@@ -93,9 +93,10 @@ function SourceCard({ s, onSync, onCancel, running }: { s: IntelSyncSource; onSy
           )}
           <button
             type="button"
-            className="text-xs text-muted underline-offset-2 hover:underline"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted underline-offset-2 hover:bg-surface-2 hover:text-fg"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
+            aria-label={open ? `Hide technical details for ${s.name}` : `Show technical details for ${s.name}`}
           >
             <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} aria-hidden="true" />
           </button>

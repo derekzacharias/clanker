@@ -39,15 +39,15 @@ for (const viewport of VIEWPORTS) {
 
     test("navigation adapts to the viewport", async ({ page }) => {
       await page.goto("/");
-      const desktopNav = page.getByRole("navigation", { name: /Primary/i });
+      const desktopNav = page.getByRole("navigation", { name: 'Workflow', exact: true });
       if (viewport.width >= 1024) {
         await expect(desktopNav).toBeVisible();
         await expect(page.getByRole("button", { name: /Open navigation/i })).toHaveCount(0);
       } else {
         await expect(page.getByRole("button", { name: /Open navigation/i })).toBeVisible();
         await page.getByRole("button", { name: /Open navigation/i }).click();
-        await expect(page.getByRole("navigation", { name: /Primary/i })).toBeVisible();
-        await page.getByRole("navigation", { name: /Primary/i }).getByRole("link", { name: "Assets" }).click();
+        await expect(page.getByRole("navigation", { name: 'Workflow', exact: true })).toBeVisible();
+        await page.getByRole("navigation", { name: 'Workflow', exact: true }).getByRole("link", { name: "Assets" }).click();
         await expect(page).toHaveURL(/\/assets$/);
         expect(await pageOverflow(page)).toBeLessThanOrEqual(1);
       }

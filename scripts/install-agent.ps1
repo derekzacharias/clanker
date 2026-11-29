@@ -13,6 +13,8 @@
 #   * With -PullIntel the agent replaces its intelligence cache with the
 #     enrolled server's verified snapshot when the local dataset is missing or
 #     older than a week.
+#   * The bin directory is added to the user PATH so `clanker-guard-agent ...`
+#     works in new shells (-NoPath opts out).
 #   * Uninstall with: clanker-guard-agent uninstall --yes
 
 [CmdletBinding()]
@@ -28,7 +30,7 @@ param(
     [switch]$NoScan,
     [switch]$Watch,
     [switch]$NoService,
-    [switch]$AddToPath
+    [switch]$NoPath
 )
 
 $ErrorActionPreference = "Stop"
@@ -90,14 +92,14 @@ try {
     Write-Host "installed: $dest"
     & $dest version
 
-    if ($AddToPath) {
+    if (-not $NoPath) {
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if ($userPath -notlike "*$BinDir*") {
             [Environment]::SetEnvironmentVariable("Path", "$userPath;$BinDir", "User")
             Write-Host "added $BinDir to the user PATH (open a new shell to pick it up)"
         }
     } else {
-        Write-Host "note: $BinDir is not on your PATH by default; pass -AddToPath to add it"
+        Write-Host "note: $BinDir is not on your PATH (-NoPath); use the full path or add it yourself"
     }
 
     $report = $false

@@ -15,6 +15,7 @@
 #   --no-service        do not install the background service; the endpoint will
 #                       only be reachable while you run `watch` yourself
 #   --scan              run a local assessment immediately after installing
+#   --no-path           do not add the bin directory to the shell PATH
 #   --yes               non-interactive (accepted for scripted use; this installer never prompts)
 #
 # Security properties:
@@ -24,6 +25,9 @@
 #     that server only, and installs a background service so the dashboard can
 #     ask it for scans (--no-service opts out). Without --server nothing is
 #     uploaded anywhere and no service is installed.
+#   * The bin directory is added to the user's shell startup files when it is
+#     not already on PATH, so `clanker-guard-agent ...` works in new shells
+#     (--no-path opts out).
 #   * The service is removed by: clanker-guard-agent uninstall --yes
 #   * Uninstall with: clanker-guard-agent uninstall --yes
 set -euo pipefail
@@ -54,6 +58,7 @@ while [ $# -gt 0 ]; do
     --base-url) BASE_URL="${2:?--base-url needs a value}"; shift 2 ;;
     --bin-dir) BIN_DIR="${2:?--bin-dir needs a value}"; shift 2 ;;
     --scan) RUN_SCAN=1; shift ;;
+    --no-path) NO_PATH=1; shift ;;
     --server) SERVER="${2:?--server needs a value}"; shift 2 ;;
     --enroll-token) ENROLL_TOKEN="${2:?--enroll-token needs a value}"; shift 2 ;;
     --no-scan) NO_SCAN=1; shift ;;
@@ -63,7 +68,7 @@ while [ $# -gt 0 ]; do
     --no-service) SERVICE=0; shift ;;
     --yes) shift ;;
     -h|--help)
-      sed -n '2,24p' "$0" | sed 's/^# \{0,1\}//'
+      sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'
       exit 0 ;;
     *) echo "error: unknown argument: $1" >&2; exit 3 ;;
   esac
@@ -205,9 +210,32 @@ install -m 0755 "$TMPDIR_GUARD/$ARTIFACT" "$BIN_DIR/clanker-guard-agent"
 echo "installed: $BIN_DIR/clanker-guard-agent"
 "$BIN_DIR/clanker-guard-agent" version
 
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) echo "note: $BIN_DIR is not on your PATH; add it with: export PATH=\"$BIN_DIR:\$PATH\"" ;;
+case "$PATH" in
+  *"$BIN_DIR"*) ;;
+  *)
+    # The bin dir is not on the current PATH; add it to the shell startup files
+    # so plain `clanker-guard-agent ...` works in future shells. The export is
+    # guarded by grep so reinstalls and updates never duplicate the line.
+    if [ "${NO_PATH:-0}" != "1" ]; then
+      line="export PATH=\"$BIN_DIR:\$PATH\"  # clanker-guard-agent"
+      changed=0
+      # .profile is created if absent: login shells read it on every system.
+      for rc in "$HOME/.profile"; do
+        grep -qF "$line" "$rc" 2>/dev/null || { printf '%s\n' "$line" >> "$rc"; changed=1; }
+      done
+      # Interactive non-login shells read these instead; only touch files the
+      # user already has so nothing unexpected is created.
+      for rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+        [ -f "$rc" ] || continue
+        grep -qF "$line" "$rc" 2>/dev/null || { printf '%s\n' "$line" >> "$rc"; changed=1; }
+      done
+      if [ "$changed" = "1" ]; then
+        echo "added $BIN_DIR to your shell startup files (open a new shell to pick it up)"
+      fi
+    else
+      echo "note: $BIN_DIR is not on your PATH (--no-path); use the full path or add it yourself"
+    fi
+    ;;
 esac
 
 if [ -n "$SERVER" ]; then

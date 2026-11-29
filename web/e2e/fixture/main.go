@@ -86,7 +86,7 @@ func build(path string) error {
 	_ = ns.RecordSyncFinish(ctx, seq2, "ok", 1, 1, 0, 0, "", now)
 
 	// A vulnerable Ubuntu asset named "openclaw" (the route specs visit it).
-	ubuntu := report("openclaw", "ubuntu-report", model.Inventory{
+	ubuntu := report("openclaw", "SCAN-ubuntu-report", model.Inventory{
 		Asset: model.Asset{Hostname: "openclaw", OS: "Ubuntu", OSVersion: "24.04", Arch: "amd64", DistroID: "ubuntu"},
 		Packages: []model.Package{
 			{Name: "openssl", Version: "3.0.11-0ubuntu3.1", Ecosystem: "Ubuntu:24.04:LTS", Source: model.OriginDpkg, Manager: "dpkg"},
@@ -97,7 +97,7 @@ func build(path string) error {
 		ubuntuFinding("openclaw", "CVE-2023-48795", "openssl", "3.0.11-0ubuntu3.1", "medium", 5.9, false),
 	}, now)
 	// A clean Windows asset with application coverage.
-	windows := report("guard-desktop", "windows-report", model.Inventory{
+	windows := report("guard-desktop", "SCAN-windows-report", model.Inventory{
 		Asset:   model.Asset{Hostname: "guard-desktop", OS: "Windows", OSVersion: "11", Arch: "x64"},
 		Windows: &model.WindowsState{Product: "Windows 11 Pro", DisplayVersion: "23H2", Build: "10.0.22631.6199", WUAStatus: "ok"},
 		Packages: []model.Package{
