@@ -612,6 +612,16 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 
   cd web && npm install && npm run build`,
 		RunE: func(c *cobra.Command, _ []string) error {
+			// Child-process entry point: build an intelligence snapshot and
+			// exit, before any server state exists. See
+			// api.runSnapshotBuildProcess.
+			if dst := os.Getenv("CLANKER_GUARD_BUILD_SNAPSHOT"); dst != "" {
+				if err := api.BuildSnapshotCLI(common.path(), dst); err != nil {
+					fmt.Fprintln(os.Stderr, "snapshot build: "+err.Error())
+					os.Exit(1)
+				}
+				os.Exit(0)
+			}
 			if releaseBase == "" {
 				releaseBase = os.Getenv("CLANKER_GUARD_RELEASE_BASE")
 			}

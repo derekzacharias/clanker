@@ -11,11 +11,19 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 )
+
+// buildSnapshotEnvVar is set on a child invocation of this same binary that
+// builds the snapshot and exits. Building in a separate process avoids
+// in-process SQLite interactions between the server's own connections and
+// the long read transaction over the live database (observed as transient
+// BUSY/IOERR_SEEK failures on the production dataset).
+const buildSnapshotEnvVar = "CLANKER_GUARD_BUILD_SNAPSHOT"
 
 // The intelligence snapshot.
 //
@@ -267,9 +275,16 @@ func (s *Server) buildAndSwapSnapshot() error {
 func (s *Server) buildAndSwapSnapshotOnce() error {
 	dir := filepath.Dir(s.opts.CachePath)
 	tmp := filepath.Join(dir, fmt.Sprintf(".intel-snapshot-%d.db", time.Now().UnixNano()))
-	ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
-	defer cancel()
-	if err := buildSnapshot(ctx, s.store.DB(), s.opts.CachePath, tmp); err != nil {
+	if s.opts.DisableBackgroundJobs {
+		// Tests build in-process over tiny datasets; production uses the
+		// child process below.
+		ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
+		defer cancel()
+		if err := buildSnapshot(ctx, s.store.DB(), s.opts.CachePath, tmp); err != nil {
+			os.Remove(tmp)
+			return err
+		}
+	} else if err := s.runSnapshotBuildProcess(tmp); err != nil {
 		os.Remove(tmp)
 		return err
 	}
@@ -298,6 +313,38 @@ func (s *Server) buildAndSwapSnapshotOnce() error {
 	s.snapshot.builtAt = time.Now().UTC()
 	s.snapshot.mu.Unlock()
 	return nil
+}
+
+// runSnapshotBuildProcess builds the snapshot in a child invocation of this
+// binary and waits for it to finish.
+func (s *Server) runSnapshotBuildProcess(dst string) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, os.Args[1:]...)
+	cmd.Env = append(os.Environ(), buildSnapshotEnvVar+"="+dst)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("snapshot build subprocess: %v: %s", err, string(out))
+	}
+	return nil
+}
+
+// BuildSnapshotCLI is the child-process entry point: it builds the snapshot
+// from srcPath into dstPath and reports through its exit code.
+func BuildSnapshotCLI(srcPath, dstPath string) error {
+	os.Remove(dstPath)
+	dst, err := sql.Open("sqlite", dstPath+"?_pragma=journal_mode(OFF)&_pragma=synchronous(OFF)")
+	if err != nil {
+		return err
+	}
+	defer dst.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
+	defer cancel()
+	return buildSnapshot(ctx, dst, srcPath, dstPath)
 }
 
 // adoptSnapshot reuses a snapshot left by a previous process so a restart
