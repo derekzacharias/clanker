@@ -50,6 +50,14 @@ type Manager struct {
 	goos string
 }
 
+// NewWithOS returns a manager for a specific platform (tests and embedded
+// use); New is the production constructor for this platform.
+func NewWithOS(exePath, configPath, goos string) *Manager {
+	m := New(exePath, configPath)
+	m.goos = goos
+	return m
+}
+
 // New returns a manager for this platform.
 func New(exePath, configPath string) *Manager {
 	return &Manager{

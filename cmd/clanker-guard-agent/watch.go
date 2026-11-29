@@ -54,6 +54,7 @@ func cmdWatch(args []string) int {
 		rep.flushQueue(context.Background(), os.Stderr)
 	}
 	client := agent.New(cfg.Server, cfg.Token)
+	agent.AppendLog("watcher started (server %s, agent %s, version %s)", cfg.Server, cfg.AgentID, version)
 	fmt.Fprintf(os.Stderr, "watching %s as %s — scans requested from the dashboard start immediately\n",
 		cfg.Server, cfg.AgentID)
 	// The watcher runs until stopped, so a console window it owns would stay on the desktop for
@@ -100,6 +101,7 @@ func cmdWatch(args []string) int {
 			// Connection lost: that is exactly when the dashboard should show the
 			// endpoint as unreachable, so back off quietly rather than spamming.
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+			agent.AppendLog("server unreachable: %v", err)
 			time.Sleep(backoff)
 			if backoff < 30*time.Second {
 				backoff *= 2
@@ -107,6 +109,11 @@ func cmdWatch(args []string) int {
 			continue
 		}
 		backoff = time.Second
+		// A successful claim cycle means the server heard us: record the
+		// heartbeat so `status` and `health` can say when.
+		_ = agent.RecordHeartbeat(agent.Heartbeat{
+			At: time.Now().UTC(), Host: cfg.Host, AgentID: cfg.AgentID, Server: cfg.Server,
+		})
 		if task != nil {
 			runTask(ctx, cfg, task)
 			if *once {
@@ -121,6 +128,7 @@ func cmdWatch(args []string) int {
 
 // runTask executes one claimed scan and reports the outcome.
 func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
+	agent.AppendLog("task %s: starting scan", task.ID)
 	fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
 	// Flush spooled reports first: if the outage that queued them is over, the
 	// dashboard should catch up before new work starts.
@@ -152,4 +160,5 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 	}
 	printSummary(res)
 	_ = client.CompleteTask(ctx, task.ID, "done", "scan finished", runID)
+	agent.AppendLog("task %s: scan finished", task.ID)
 }

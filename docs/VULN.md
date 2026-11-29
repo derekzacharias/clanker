@@ -606,3 +606,26 @@ Not implemented yet — reported explicitly rather than approximated:
 7. **Container image inventory** — shipped via `docker save` for dpkg/apk images;
    not yet: RPM-based images, containerd/remote registries, layer caching.
 8. **Scheduled rescans and upstream feed diffing** — history/delta exist; no cron.
+
+## 13. Administrative CLI
+
+Every administrative command reports real state and shares one exit-code
+contract (worst problem wins): 0 ok · 1 general · 2 degraded · 3 stopped ·
+4 connectivity · 5 authentication · 6 configuration · 7 permissions ·
+8 invalid usage. `scan` keeps its documented 0/2/3/4 codes.
+
+```bash
+clanker-guard-agent status [--json]            agent + service + heartbeat + last scan
+clanker-guard-agent health [--json]            read-only checks with [PASS]/[WARN]/[FAIL]
+clanker-guard-agent diagnostics [--json]       health checks + technical details + log tail
+clanker-guard-agent test-connection [--json]   reachability, TLS, credential probe
+clanker-guard-agent config [--json]            sanitized configuration (token never shown)
+clanker-guard-agent logs [-n 50]               recent entries of the rotating agent log
+clanker-guard-agent sync                        one-shot check-in + claim + run
+clanker-guard-agent repair [--dry-run] [--yes] installation/registration repair
+```
+
+`--json` output is stable JSON for scripts and monitoring. The credential is
+never printed anywhere; repair never resets identity or credentials, and a
+dry run changes nothing. The watcher records a heartbeat on every successful
+claim cycle and writes the rotating agent log (config dir, 0600).

@@ -50,13 +50,25 @@ func run(args []string) int {
 	case "enroll":
 		return cmdEnroll(args[1:])
 	case "status":
-		return cmdStatus(args[1:])
+		return cmdAdminStatus(args[1:])
+	case "health", "doctor":
+		return cmdHealth(args[1:])
+	case "diagnostics":
+		return cmdDiagnostics(args[1:])
+	case "test-connection":
+		return cmdTestConnection(args[1:])
+	case "config":
+		return cmdConfig(args[1:])
+	case "logs":
+		return cmdLogs(args[1:])
+	case "sync":
+		return cmdSync(args[1:])
+	case "repair":
+		return cmdRepair(args[1:])
 	case "watch":
 		return cmdWatch(args[1:])
 	case "service":
 		return cmdService(args[1:])
-	case "doctor":
-		return cmdDoctor(args[1:])
 	case "update":
 		return cmdUpdate(args[1:])
 	// update-swap is the Windows updater's deferred rename step. It runs from
@@ -92,10 +104,18 @@ Usage:
   clanker-guard-agent feeds update [--with-osv] | feeds status
   clanker-guard-agent ask "question"
   clanker-guard-agent enroll --server URL --enroll-token TOKEN [--host NAME]
-  clanker-guard-agent status [--json]
+  clanker-guard-agent status [--json]            comprehensive agent + service status
+  clanker-guard-agent health [--json]            read-only health assessment
+  clanker-guard-agent diagnostics [--json]       health checks + technical details
+  clanker-guard-agent test-connection [--json]   reachability, TLS and credential probe
+  clanker-guard-agent config [--json]            sanitized configuration (never the token)
+  clanker-guard-agent logs [-n 50]               recent agent log entries
+  clanker-guard-agent sync                        check in and run one pending task
+  clanker-guard-agent repair [--dry-run] [--yes] detect and fix installation problems
   clanker-guard-agent watch [--hold 25s] [--once]
   clanker-guard-agent service install|uninstall|start|stop|restart|status
-  clanker-guard-agent doctor
+  clanker-guard-agent doctor                      alias of health
+  clanker-guard-agent update [--check]           signed self-update
   clanker-guard-agent uninstall [--yes]
   clanker-guard-agent version
 
