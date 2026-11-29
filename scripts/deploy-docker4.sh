@@ -161,7 +161,11 @@ run "ssh -o BatchMode=yes '$HOST' 'rm -rf $REMOTE_DIR/web && mkdir -p $REMOTE_DI
 run "scp -qr '$STAGE/web/.' '$HOST:$REMOTE_DIR/web/'"
 
 log "build image and restart container on $HOST"
-RUN_ARGS="-d --name $CONTAINER --restart unless-stopped --user 1000:1000 -p $PORT:8787 -v $DATA_DIR:/data -v $CONFIG_DIR:/config"
+# TMPDIR=/data: the image is built FROM scratch and has no /tmp directory,
+# but SQLite (and Go's os.CreateTemp) need a temp location for index sorts
+# during intelligence snapshot builds. The bind-mounted data directory always
+# exists and is writable.
+RUN_ARGS="-d --name $CONTAINER --restart unless-stopped --user 1000:1000 -e TMPDIR=/data -p $PORT:8787 -v $DATA_DIR:/data -v $CONFIG_DIR:/config"
 [ -n "$RELEASE_BASE" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_RELEASE_BASE=$RELEASE_BASE"
 [ -n "$TRUSTED_PROXIES" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_TRUSTED_PROXIES=$TRUSTED_PROXIES"
 [ -n "$NVD_API_KEY" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_NVD_API_KEY=$NVD_API_KEY"
