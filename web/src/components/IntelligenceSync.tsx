@@ -1,4 +1,4 @@
-import { ChevronDown, Loader2, RefreshCw, TriangleAlert, X } from "lucide-react";
+import { ChevronDown, Loader2, RefreshCw, ShieldCheck, TriangleAlert, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, ApiError, type IntelSyncHistoryRow, type IntelSyncSource } from "../lib/api";
 import { useAsync } from "../lib/useApi";
@@ -6,7 +6,6 @@ import { formatBytes, formatDate, relativeTime } from "../lib/format";
 import { Badge } from "./ui/Badge";
 import { Button } from "./ui/Button";
 import { Banner } from "./ui/Feedback";
-import { InfoTooltip } from "./ui/InfoTooltip";
 import { Table, TableWrap, Td, Th, Tr } from "./ui/Table";
 import { Select } from "./ui/Field";
 import { useToast } from "./ui/Toast";
@@ -19,26 +18,40 @@ const IDLE_POLL_MS = 30000;
 
 type Tone = "ok" | "active" | "warn" | "bad" | "muted";
 
+function isRunning(s: IntelSyncSource): boolean {
+  return s.status !== "up_to_date" && s.status !== "stale" && s.status !== "failed" && s.status !== "cancelled" && s.status !== "on_demand" && s.status !== "not_initialized" && s.status !== "disabled";
+}
+
 function statusTone(s: IntelSyncSource): Tone {
+  if (isRunning(s)) return "active";
   switch (s.status) {
     case "up_to_date":
-      return s.freshness === "stale" ? "warn" : "ok";
+      return s.freshness === "approaching" ? "warn" : "ok";
+    case "stale":
     case "failed":
-    case "cancelled":
       return "bad";
-    case "not_initialized":
+    case "on_demand":
       return "muted";
     default:
-      return "active";
+      return "warn";
   }
 }
 
 function statusLabel(s: IntelSyncSource): string {
+  if (isRunning(s)) return s.stage ? `Updating: ${s.stage}` : "Updating";
   switch (s.status) {
     case "up_to_date":
-      return s.freshness === "stale" ? "stale" : "up to date";
+      return "Up to date";
+    case "stale":
+      return "Stale";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+      return "Cancelled";
+    case "on_demand":
+      return "Per assessment";
     case "not_initialized":
-      return "not initialized";
+      return "Never synced";
     default:
       return s.status.replace(/_/g, " ");
   }
@@ -59,65 +72,32 @@ function toneClasses(tone: Tone) {
   }
 }
 
-function SourceCard({ s, onSync, onCancel, running }: { s: IntelSyncSource; onSync: (id: string) => void; onCancel: (id: string) => void; running: boolean }) {
-  const [open, setOpen] = useState(false);
-  const tone = statusTone(s);
-  const active = running;
+function SourceRow({ s, onCancel }: { s: IntelSyncSource; onCancel: (id: string) => void }) {
+  const running = isRunning(s);
   const pct = s.percent >= 0 ? s.percent : null;
 
   return (
-    <div className="rounded-md border border-border">
-      <div className="flex flex-wrap items-center gap-3 px-3 py-2.5">
-        <div className="min-w-0 flex-1">
-          <p className="flex items-center gap-1.5 text-sm font-semibold">
-            {s.name}
-            <InfoTooltip label={`About ${s.name}`}>
-              {s.description} Needed for: {s.depends_on}.
-              {s.freshness === "stale"
-                ? " The active dataset is older than its freshness threshold; recent vulnerabilities may be missing until the next successful sync."
-                : ""}
-            </InfoTooltip>
-          </p>
-          <p className="truncate text-xs text-muted">{s.description}</p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Badge className={toneClasses(tone)}>{statusLabel(s)}</Badge>
-          {active ? (
-            <Button size="sm" variant="ghost" onClick={() => onCancel(s.source)}>
-              <X className="h-3.5 w-3.5" aria-hidden="true" /> Cancel
-            </Button>
-          ) : (
-            <Button size="sm" variant="secondary" onClick={() => onSync(s.source)}>
-              <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Sync now
-            </Button>
-          )}
-          <button
-            type="button"
-            className="inline-flex h-6 w-6 items-center justify-center rounded-full text-muted underline-offset-2 hover:bg-surface-2 hover:text-fg"
-            onClick={() => setOpen((v) => !v)}
-            aria-expanded={open}
-            aria-label={open ? `Hide technical details for ${s.name}` : `Show technical details for ${s.name}`}
-          >
-            <ChevronDown className={cn("h-3.5 w-3.5 transition-transform", open && "rotate-180")} aria-hidden="true" />
-          </button>
-        </div>
+    <li className="rounded-md border border-border px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1 truncate text-sm font-medium" title={s.description}>
+          {s.name}
+        </span>
+        <Badge className={toneClasses(statusTone(s))}>{statusLabel(s)}</Badge>
+        {running ? (
+          <Button size="sm" variant="ghost" onClick={() => onCancel(s.source)} aria-label={`Cancel ${s.name} update`}>
+            <X className="h-3.5 w-3.5" aria-hidden="true" /> Cancel
+          </Button>
+        ) : null}
       </div>
 
-      {active ? (
-        <div className="border-t border-border px-3 py-2">
-          <div className="flex items-center justify-between text-xs text-muted">
-            <span className="flex items-center gap-1.5">
-              <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              {s.stage || "working"}
-            </span>
-            {pct !== null ? <span className="num">{pct}%</span> : null}
-          </div>
+      {running ? (
+        <div className="mt-2">
           {pct !== null ? (
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${s.name} progress`}>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuenow={pct} aria-valuemin={0} aria-valuemax={100} aria-label={`${s.name} progress`}>
               <div className="h-full rounded-full bg-accent transition-all duration-700" style={{ width: `${pct}%` }} />
             </div>
           ) : (
-            <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuetext="in progress">
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuetext="in progress" aria-label={`${s.name} progress`}>
               <div className="h-full w-1/3 animate-pulse rounded-full bg-accent" />
             </div>
           )}
@@ -133,30 +113,20 @@ function SourceCard({ s, onSync, onCancel, running }: { s: IntelSyncSource; onSy
         </div>
       ) : null}
 
-      <div className="flex flex-wrap gap-x-4 gap-y-0.5 border-t border-border/60 px-3 py-1.5 text-xs text-muted">
-        {s.last_success ? (
-          <span>
-            Last successful sync: {formatDate(s.last_success)} ({relativeTime(s.last_success)})
-          </span>
+      <p className="mt-1 text-xs text-muted">
+        {s.status === "on_demand" ? (
+          <>Fetched per assessment{s.dataset_records > 0 ? ` · ${s.dataset_records.toLocaleString()} cached` : ""}</>
+        ) : s.last_success ? (
+          <>
+            Last sync {relativeTime(s.last_success)}
+            {s.dataset_records > 0 ? ` · ${s.dataset_records.toLocaleString()} records` : ""}
+          </>
         ) : (
-          <span>Never successfully synchronized</span>
+          "Never synced"
         )}
-        {s.dataset_records > 0 ? <span>{s.dataset_records.toLocaleString()} records available</span> : null}
-        {s.freshness === "approaching" ? <span className="text-high">approaching its freshness threshold</span> : null}
-        {s.last_error ? <span className="text-critical">last error: {s.last_error}</span> : null}
-      </div>
-
-      {open ? (
-        <dl className="grid grid-cols-1 gap-1 border-t border-border px-3 py-2 text-xs sm:grid-cols-3">
-          <div><dt className="text-subtle">Dataset freshness</dt><dd>{s.freshness.replace(/_/g, " ")}</dd></div>
-          <div><dt className="text-subtle">Last attempt</dt><dd>{s.last_attempt ? `${formatDate(s.last_attempt)} (${relativeTime(s.last_attempt)})` : "never"}</dd></div>
-          <div><dt className="text-subtle">Next scheduled check</dt><dd>{s.next_scheduled ? relativeTime(s.next_scheduled) : "—"}</dd></div>
-          {s.job_id ? <div><dt className="text-subtle">Job</dt><dd className="mono">{s.job_id}</dd></div> : null}
-          {s.trigger ? <div><dt className="text-subtle">Trigger</dt><dd>{s.trigger} {s.actor ? `by ${s.actor}` : ""}</dd></div> : null}
-          <div><dt className="text-subtle">Used by</dt><dd>{s.depends_on}</dd></div>
-        </dl>
-      ) : null}
-    </div>
+        {s.status === "failed" && s.last_error ? <span className="text-critical"> · last error: {s.last_error}</span> : null}
+      </p>
+    </li>
   );
 }
 
@@ -195,37 +165,32 @@ export default function IntelligenceSync() {
     if (historyOpen && history === null) void loadHistory();
   }, [historyOpen, history, loadHistory]);
 
-  const act = useCallback(
-    async (source: string, cancel: boolean) => {
-      if (cancel) {
-        try {
-          await api.intelSyncCancel(source);
-          push("Cancellation requested");
-        } catch (err) {
-          push(err instanceof ApiError ? err.message : String(err), "error");
-        }
-        reload();
-        return;
-      }
+  const cancel = useCallback(
+    async (source: string) => {
       try {
-        await api.intelSyncStart(source);
-        push("Synchronization accepted; progress updates live");
-        reload();
+        await api.intelSyncCancel(source);
+        push("Cancellation requested");
       } catch (err) {
         push(err instanceof ApiError ? err.message : String(err), "error");
       }
+      reload();
     },
     [push, reload],
   );
 
   const sources = data?.sources ?? [];
-  const staleNames = sources.filter((s) => s.freshness === "stale" || s.status === "failed").map((s) => s.name);
 
-  const summary = useMemo(() => {
-    const counts: Record<string, number> = { ok: 0, active: 0, warn: 0, bad: 0, muted: 0 };
-    for (const s of sources) counts[statusTone(s)]++;
-    return counts;
-  }, [sources]);
+  // One sentence is the whole answer: everything current, something updating,
+  // or something needing attention.
+  const overall = useMemo(() => {
+    if (!data) return null;
+    if (data.running > 0) return { tone: "active" as Tone, text: "Updating vulnerability intelligence…" };
+    const needs = sources.filter((s) => s.status === "stale" || s.status === "failed" || s.status === "not_initialized").length;
+    if (needs > 0) return { tone: "warn" as Tone, text: `${needs} of ${sources.length} sources need attention` };
+    return { tone: "ok" as Tone, text: "All vulnerability intelligence is up to date" };
+  }, [data, sources]);
+
+  const staleNames = sources.filter((s) => s.freshness === "stale" || s.status === "failed").map((s) => s.name);
 
   return (
     <div className="space-y-3">
@@ -238,34 +203,29 @@ export default function IntelligenceSync() {
         </Banner>
       ) : null}
 
-      <div className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">
-        <div className="rounded-md border border-border px-3 py-2">
-          <p className="text-xs uppercase tracking-wide text-muted">Up to date</p>
-          <p className="num text-lg font-semibold text-low">{summary.ok}</p>
-        </div>
-        <div className="rounded-md border border-border px-3 py-2">
-          <p className="text-xs uppercase tracking-wide text-muted">Active</p>
-          <p className="num text-lg font-semibold text-accent">{summary.active}</p>
-        </div>
-        <div className="rounded-md border border-border px-3 py-2">
-          <p className="text-xs uppercase tracking-wide text-muted">Needs attention</p>
-          <p className="num text-lg font-semibold text-high">{summary.warn}</p>
-        </div>
-        <div className="rounded-md border border-border px-3 py-2">
-          <p className="text-xs uppercase tracking-wide text-muted">Failed</p>
-          <p className="num text-lg font-semibold text-critical">{summary.bad}</p>
-        </div>
-        <div className="rounded-md border border-border px-3 py-2">
-          <p className="text-xs uppercase tracking-wide text-muted">Never synced</p>
-          <p className="num text-lg font-semibold text-muted">{data?.never_synced ?? 0}</p>
-        </div>
-      </div>
+      {overall ? (
+        <p
+          className={cn(
+            "flex items-center gap-2 rounded-md border px-3 py-2.5 text-sm font-semibold",
+            overall.tone === "ok" && "border-low/30 bg-low-soft text-low",
+            overall.tone === "active" && "border-accent/30 bg-accent-soft text-accent",
+            overall.tone === "warn" && "border-high/30 bg-high-soft text-high",
+          )}
+        >
+          {overall.tone === "active" ? (
+            <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
+          )}
+          {overall.text}
+        </p>
+      ) : null}
 
-      <div className="space-y-2">
+      <ul className="space-y-2">
         {sources.map((s) => (
-          <SourceCard key={s.source} s={s} running={Boolean(s.job_id) && s.status !== "up_to_date" && s.status !== "failed" && s.status !== "cancelled" && s.status !== "not_initialized"} onSync={(id) => void act(id, false)} onCancel={(id) => void act(id, true)} />
+          <SourceRow key={s.source} s={s} onCancel={(id) => void cancel(id)} />
         ))}
-      </div>
+      </ul>
 
       {staleNames.length > 0 ? (
         <p className="flex items-center gap-1.5 text-xs text-muted">

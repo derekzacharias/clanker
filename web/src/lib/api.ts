@@ -550,6 +550,7 @@ export type IntelSyncStatus =
   | "stale"
   | "failed"
   | "cancelled"
+  | "on_demand"
   | "disabled";
 
 export interface IntelSyncSource {

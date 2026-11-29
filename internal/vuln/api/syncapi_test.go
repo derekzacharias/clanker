@@ -206,3 +206,43 @@ func waitFor(t *testing.T, cond func() bool) {
 	}
 	t.Fatal("condition not met within 10s")
 }
+
+// TestIntelSyncStatusDerivation pins the user-facing lifecycle: a source
+// that synced successfully must report "up_to_date" (never "not_initialized"),
+// and OSV must report "on_demand" because it is fetched per assessment.
+func TestIntelSyncStatusDerivation(t *testing.T) {
+	fakes := &fakeSyncFuncs{}
+	fakes.install(t)
+	srv, _ := newTestServer(t)
+
+	// Run one KEV sync to completion so real history and dataset exist.
+	if _, started, err := srv.syncOneSource(context.Background(), "kev", "manual", "tester"); err != nil || !started {
+		t.Fatalf("kev sync start: %v", err)
+	}
+	waitFor(t, func() bool { return fakes.kevCalls.Load() >= 1 })
+	waitFor(t, func() bool {
+		_, busy := srv.registry.get("kev")
+		return !busy
+	})
+
+	var view intelSyncView
+	if rec := doJSON(t, srv.Handler(), "GET", "/api/intel/sync", nil, &view); rec.Code != http.StatusOK {
+		t.Fatalf("status: %d", rec.Code)
+	}
+	byID := map[string]intelSourceStatus{}
+	for _, st := range view.Sources {
+		byID[st.Source] = st
+	}
+	if byID["kev"].Status != "up_to_date" {
+		t.Fatalf("synced kev status = %q, want up_to_date (freshness %q)", byID["kev"].Status, byID["kev"].Freshness)
+	}
+	if byID["osv"].Status != "on_demand" {
+		t.Fatalf("osv status = %q, want on_demand", byID["osv"].Status)
+	}
+	if byID["osv"].Freshness != "n_a" {
+		t.Fatalf("osv freshness = %q, want n_a", byID["osv"].Freshness)
+	}
+	if view.NeverSynced < 0 || view.UpToDate < 1 {
+		t.Fatalf("counters wrong: up_to_date=%d never=%d", view.UpToDate, view.NeverSynced)
+	}
+}

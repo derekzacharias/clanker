@@ -401,6 +401,19 @@ func (s *Server) buildIntelSyncView(ctx context.Context) intelSyncView {
 			st.StartedAt, st.UpdatedAt = &t0, &t1
 		}
 		s.fillSourceStatus(ctx, &st, now)
+		// Status is the user-facing lifecycle. Running states come from the
+		// registry; settled states derive from dataset freshness so a source
+		// that synced an hour ago reports "up to date", not "not initialized".
+		if st.Status == "not_initialized" {
+			switch st.Freshness {
+			case "current", "approaching":
+				st.Status = "up_to_date"
+			case "stale":
+				st.Status = "stale"
+			case "n_a":
+				st.Status = "on_demand"
+			}
+		}
 		appendSource(st)
 	}
 
@@ -451,11 +464,12 @@ func (s *Server) fillSourceStatus(ctx context.Context, st *intelSourceStatus, no
 		}
 	case "osv":
 		// OSV is fetched per assessment; the server reports what it has
-		// cached and never pretends to mirror the whole dataset.
-		if n, err := s.store.AdvisoryCount(ctx); err == nil && n > 0 {
+		// cached and never pretends to mirror the whole dataset. It is never
+		// "never synced" and never centrally refreshed.
+		st.Freshness = "n_a"
+		if n, err := s.store.AdvisoryCount(ctx); err == nil {
 			st.DatasetRecords = n
-			st.DatasetAvailable = true
-			st.Freshness = "n_a"
+			st.DatasetAvailable = n > 0
 		}
 	}
 	// History: last attempt + last error.
