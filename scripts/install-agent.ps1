@@ -87,7 +87,23 @@ try {
 
     New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
     $dest = Join-Path $BinDir "clanker-guard-agent.exe"
-    Copy-Item -Path $artifactPath -Destination $dest -Force
+    # Windows locks a running executable, so an upgrade over an installed
+    # agent must stop the running processes first. The service install at
+    # the end of this script starts everything again, so an upgrade reads
+    # as one operation: stop, replace, restart.
+    if (Test-Path $dest) {
+        try {
+            Copy-Item -Path $artifactPath -Destination $dest -Force -ErrorAction Stop
+        } catch {
+            Write-Host "the running agent locks $dest; stopping it to complete the upgrade"
+            Get-Process -Name clanker-guard-agent -ErrorAction SilentlyContinue |
+                Stop-Process -Force -ErrorAction SilentlyContinue
+            Start-Sleep -Milliseconds 700
+            Copy-Item -Path $artifactPath -Destination $dest -Force
+        }
+    } else {
+        Copy-Item -Path $artifactPath -Destination $dest -Force
+    }
 
     Write-Host "installed: $dest"
     & $dest version
