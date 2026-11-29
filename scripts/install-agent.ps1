@@ -96,7 +96,11 @@ try {
         $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
         if ($userPath -notlike "*$BinDir*") {
             [Environment]::SetEnvironmentVariable("Path", "$userPath;$BinDir", "User")
-            Write-Host "added $BinDir to the user PATH (open a new shell to pick it up)"
+            Write-Host ""
+        Write-Host "added $BinDir to the user PATH."
+        Write-Host "  NEW windows find clanker-guard-agent automatically."
+        Write-Host "  THIS window can use it right away with:"
+        Write-Host "    & `"$dest`" status"
         }
     } else {
         Write-Host "note: $BinDir is not on your PATH (-NoPath); use the full path or add it yourself"
