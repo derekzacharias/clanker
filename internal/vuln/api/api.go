@@ -238,6 +238,14 @@ func New(opts Options) (*Server, error) {
 	// Vulnerability intelligence refreshes itself on a schedule; the same jobs nobody
 	// remembers to run by hand.
 	s.startIntelligenceSync()
+	// The intelligence snapshot is what agents pull instead of syncing NVD
+	// themselves. Warm it in the background so a pull never waits on (or
+	// times out during) a multi-minute cold build. Tests disable background
+	// jobs, so they keep the explicit synchronous build.
+	if !s.opts.DisableBackgroundJobs {
+		s.adoptSnapshot()
+		go s.ensureSnapshotWarm(false)
+	}
 	return s, nil
 }
 

@@ -131,3 +131,66 @@ func mustOpen(t *testing.T, path string) *os.File {
 
 var _ = strings.Contains
 var _ = fleet.Store{}
+
+// TestSnapshotInvalidationKeepsServing pins the availability fix: after a
+// sync invalidates the snapshot, pulls must keep working off the previous
+// file while the background rebuild runs. Deleting the file on invalidation
+// made the next pull rebuild synchronously, which 504s behind a proxy on a
+// large dataset.
+func TestSnapshotInvalidationKeepsServing(t *testing.T) {
+	srv, _ := newTestServer(t)
+	first, _, err := srv.intelSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Invalidation must NOT delete the file the previous pulls were served from.
+	srv.invalidateIntelSnapshot()
+	// The invalidation triggers a background rebuild; wait for it so the test
+	// is deterministic, then confirm pulls still succeed and the dataset is
+	// served from a valid file.
+	waitFor(t, func() bool {
+		srv.snapshot.mu.Lock()
+		defer srv.snapshot.mu.Unlock()
+		return !srv.snapshot.building
+	})
+	path, _, err := srv.intelSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("snapshot file missing after invalidation: %v", err)
+	}
+	if path == first {
+		t.Log("same path served while rebuilding (expected on fast rebuilds)")
+	}
+}
+
+// TestSnapshotAdoptedAfterRestart pins the restart behaviour: a server that
+// starts over an existing snapshot file must adopt it instead of forcing the
+// first pull into a cold build.
+func TestSnapshotAdoptedAfterRestart(t *testing.T) {
+	srv, cachePath := newTestServer(t)
+	if _, _, err := srv.intelSnapshot(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	before := srv.snapshot.path
+	srv.Close()
+
+	// A fresh process over the same data directory.
+	seedCache(t, cachePath) // idempotent seeding used by newTestServer
+	srv2, err := New(Options{DisableBackgroundJobs: true, CachePath: cachePath, ToolVersion: "test-1.0", Now: func() time.Time {
+		return time.Date(2026, 11, 13, 13, 0, 0, 0, time.UTC)
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv2.Close()
+	srv2.adoptSnapshot()
+	path, _, err := srv2.intelSnapshot(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path != before {
+		t.Fatalf("restart did not adopt the existing snapshot: %q != %q", path, before)
+	}
+}

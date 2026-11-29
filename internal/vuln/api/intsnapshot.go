@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -52,7 +53,16 @@ type snapshotCache struct {
 	sha256   string
 	builtAt  time.Time
 	building bool
+	dirty    bool
+	done     chan struct{} // closed when an in-progress build finishes
 }
+
+const (
+	snapshotFileName      = "intel-snapshot.db"
+	snapshotFreshness     = 24 * time.Hour
+	snapshotBuildDeadline = 10 * time.Minute
+	snapshotWaitTimeout   = 45 * time.Second
+)
 
 // handleIntelSnapshot streams the current intelligence snapshot. Any
 // authenticated principal may download it; the content is intelligence, not
@@ -65,7 +75,9 @@ func (s *Server) handleIntelSnapshot(w http.ResponseWriter, r *http.Request) {
 	}
 	path, sum, err := s.intelSnapshot(r.Context())
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "snapshot_error", "the snapshot could not be built: "+err.Error())
+		// A snapshot that is still being built is a transient state, not a
+		// client error: tell the agent to retry shortly.
+		writeError(w, http.StatusServiceUnavailable, "snapshot_building", "the snapshot is being built right now; retry in a minute: "+err.Error())
 		return
 	}
 	f, err := os.Open(path)
@@ -136,44 +148,170 @@ func (s *Server) snapshotAuthorized(r *http.Request) bool {
 	return true
 }
 
-// intelSnapshot returns a fresh-enough snapshot file and its SHA-256,
-// building one when needed.
+// intelSnapshot returns the snapshot file and its SHA-256. A warm cache is
+// served immediately; a stale one is served while a background rebuild runs;
+// a missing one is built (in the background after startup, so only the very
+// first pull on a fresh deployment ever blocks).
 func (s *Server) intelSnapshot(ctx context.Context) (string, string, error) {
 	s.snapshot.mu.Lock()
-	defer s.snapshot.mu.Unlock()
-	stale := s.snapshot.path == "" || time.Since(s.snapshot.builtAt) > 24*time.Hour
-	if s.snapshot.path != "" && !stale {
-		return s.snapshot.path, s.snapshot.sha256, nil
+	fresh := s.snapshot.path != "" && time.Since(s.snapshot.builtAt) <= snapshotFreshness
+	if fresh {
+		path, sum := s.snapshot.path, s.snapshot.sha256
+		s.snapshot.mu.Unlock()
+		return path, sum, nil
 	}
-	tmp := filepath.Join(filepath.Dir(s.opts.CachePath), fmt.Sprintf(".intel-snapshot-%d.db", time.Now().UnixNano()))
+	if s.snapshot.path != "" {
+		// Stale but present: serve it and refresh in the background. The
+		// alternative — building on the request path — can exceed a proxy
+		// timeout on a large dataset and 504 the agent.
+		path, sum := s.snapshot.path, s.snapshot.sha256
+		s.snapshot.mu.Unlock()
+		go s.ensureSnapshotWarm(false)
+		return path, sum, nil
+	}
+	if s.snapshot.building {
+		done := s.snapshot.done
+		s.snapshot.mu.Unlock()
+		select {
+		case <-done:
+			return s.intelSnapshot(ctx)
+		case <-ctx.Done():
+			return "", "", ctx.Err()
+		case <-time.After(snapshotWaitTimeout):
+			return "", "", fmt.Errorf("snapshot build has not finished within %s", snapshotWaitTimeout)
+		}
+	}
+	// Nothing built yet (fresh deployment): build synchronously so the
+	// first agent pull works, and pre-warming will keep it fresh after that.
+	s.snapshot.building = true
+	s.snapshot.done = make(chan struct{})
+	done := s.snapshot.done
+	s.snapshot.mu.Unlock()
+	if err := s.buildAndSwapSnapshot(); err != nil {
+		s.snapshot.mu.Lock()
+		s.snapshot.building = false
+		close(done)
+		s.snapshot.mu.Unlock()
+		return "", "", err
+	}
+	s.snapshot.mu.Lock()
+	s.snapshot.building = false
+	close(done)
+	path, sum := s.snapshot.path, s.snapshot.sha256
+	s.snapshot.mu.Unlock()
+	return path, sum, nil
+}
+
+// ensureSnapshotWarm rebuilds the snapshot in the background. It coalesces:
+// concurrent triggers during a build set the dirty flag, and the build loops
+// once more instead of racing. When force is false, a fresh snapshot is left
+// alone.
+func (s *Server) ensureSnapshotWarm(force bool) {
+	s.snapshot.mu.Lock()
+	if s.snapshot.building {
+		if force {
+			s.snapshot.dirty = true
+		}
+		s.snapshot.mu.Unlock()
+		return
+	}
+	if !force && s.snapshot.path != "" && time.Since(s.snapshot.builtAt) <= snapshotFreshness {
+		s.snapshot.mu.Unlock()
+		return
+	}
+	s.snapshot.building = true
+	s.snapshot.done = make(chan struct{})
+	done := s.snapshot.done
+	s.snapshot.mu.Unlock()
+	for {
+		if err := s.buildAndSwapSnapshot(); err != nil {
+			log.Printf("intel snapshot background build failed: %v", err)
+		}
+		s.snapshot.mu.Lock()
+		again := s.snapshot.dirty
+		s.snapshot.dirty = false
+		s.snapshot.building = false
+		close(done)
+		s.snapshot.mu.Unlock()
+		if !again {
+			return
+		}
+		s.snapshot.mu.Lock()
+		s.snapshot.building = true
+		s.snapshot.done = make(chan struct{})
+		done = s.snapshot.done
+		s.snapshot.mu.Unlock()
+	}
+}
+
+// buildAndSwapSnapshot builds a fresh snapshot file, swaps it in and writes
+// sidecar files so a later process can adopt it without rebuilding.
+func (s *Server) buildAndSwapSnapshot() error {
+	dir := filepath.Dir(s.opts.CachePath)
+	tmp := filepath.Join(dir, fmt.Sprintf(".intel-snapshot-%d.db", time.Now().UnixNano()))
+	ctx, cancel := context.WithTimeout(context.Background(), snapshotBuildDeadline)
+	defer cancel()
 	if err := buildSnapshot(ctx, s.store.DB(), s.opts.CachePath, tmp); err != nil {
 		os.Remove(tmp)
-		return "", "", err
+		return err
 	}
 	sum, err := sha256File(tmp)
 	if err != nil {
 		os.Remove(tmp)
-		return "", "", err
+		return err
 	}
-	if s.snapshot.path != "" {
-		_ = os.Remove(s.snapshot.path)
+	final := filepath.Join(dir, snapshotFileName)
+	if err := os.Rename(tmp, final); err != nil {
+		os.Remove(tmp)
+		return err
 	}
-	s.snapshot.path = tmp
+	if err := os.WriteFile(final+".sha256", []byte(sum), 0o600); err != nil {
+		return err
+	}
+	if err := os.WriteFile(final+".builtat", []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
+		return err
+	}
+	s.snapshot.mu.Lock()
+	if s.snapshot.path != "" && s.snapshot.path != final {
+		_ = os.Remove(s.snapshot.path) // the old snapshot is replaced
+	}
+	s.snapshot.path = final
 	s.snapshot.sha256 = sum
 	s.snapshot.builtAt = time.Now().UTC()
-	return s.snapshot.path, s.snapshot.sha256, nil
+	s.snapshot.mu.Unlock()
+	return nil
 }
 
-// invalidateIntelSnapshot drops the cached snapshot after a sync changed the
-// dataset, so the next pull reflects reality.
-func (s *Server) invalidateIntelSnapshot() {
-	s.snapshot.mu.Lock()
-	defer s.snapshot.mu.Unlock()
-	if s.snapshot.path != "" {
-		_ = os.Remove(s.snapshot.path)
-		s.snapshot.path = ""
-		s.snapshot.sha256 = ""
+// adoptSnapshot reuses a snapshot left by a previous process so a restart
+// never forces agents into a cold multi-minute build.
+func (s *Server) adoptSnapshot() {
+	dir := filepath.Dir(s.opts.CachePath)
+	final := filepath.Join(dir, snapshotFileName)
+	sumBytes, err1 := os.ReadFile(final + ".sha256")
+	atBytes, err2 := os.ReadFile(final + ".builtat")
+	if err1 != nil || err2 != nil {
+		return
 	}
+	at, err := time.Parse(time.RFC3339, strings.TrimSpace(string(atBytes)))
+	if err != nil || time.Since(at) > snapshotFreshness {
+		return
+	}
+	if _, err := os.Stat(final); err != nil {
+		return
+	}
+	s.snapshot.mu.Lock()
+	s.snapshot.path = final
+	s.snapshot.sha256 = strings.TrimSpace(string(sumBytes))
+	s.snapshot.builtAt = at
+	s.snapshot.mu.Unlock()
+}
+
+// invalidateIntelSnapshot marks the cached snapshot as needing a rebuild
+// after a sync changed the dataset. The previous file stays served until the
+// new one is ready; the rebuild happens in the background so no agent pull
+// ever waits on (or times out during) a build.
+func (s *Server) invalidateIntelSnapshot() {
+	go s.ensureSnapshotWarm(true)
 }
 
 // buildSnapshot copies the intelligence tables into a fresh database file.
