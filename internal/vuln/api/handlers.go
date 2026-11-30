@@ -123,6 +123,25 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 		Errors:   []string{},
 	}
 	resp.Metrics.Assets = len(ds.Hosts)
+	// Revoked/removed hosts do not count as assets; findings still do. A host
+	// with a live agent is always an asset.
+	if s.fleet != nil {
+		if rh, err := s.fleet.RemovedHosts(ctx); err == nil {
+			live := map[string]bool{}
+			if agents, lerr := s.fleet.List(ctx); lerr == nil {
+				for _, a := range agents {
+					if !a.Revoked {
+						live[strings.ToLower(a.Host)] = true
+					}
+				}
+			}
+			for h := range rh {
+				if !live[h] {
+					resp.Metrics.Assets--
+				}
+			}
+		}
+	}
 
 	counts := map[string]int{}
 	limitations := map[string]bool{}
@@ -307,8 +326,22 @@ func (s *Server) handleAssets(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	// Hosts whose enrollment was revoked (or removed) leave the assets list.
+	// A host with a live, non-revoked agent is an asset regardless — the
+	// registry is a hint, never the authority.
+	removed := map[string]bool{}
+	if s.fleet != nil {
+		if rh, err := s.fleet.RemovedHosts(r.Context()); err == nil {
+			removed = rh
+		}
+	}
 	items := make([]assetRow, 0, len(ds.Hosts))
 	for _, hv := range ds.Hosts {
+		if removed[strings.ToLower(hv.Host)] {
+			if _, live := agentByHost[strings.ToLower(hv.Host)]; !live {
+				continue
+			}
+		}
 		row := assetRow{
 			Host: hv.Host, OS: hv.Asset.OS, OSVersion: hv.Asset.OSVersion, Arch: hv.Asset.Arch,
 			Packages: len(hv.Packages), LastScan: hv.FinishedAt.UTC().Format(time.RFC3339),

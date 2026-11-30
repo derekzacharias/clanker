@@ -145,6 +145,15 @@ CREATE TABLE IF NOT EXISTS agent_events (
   message  TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_agent_events_agent ON agent_events(agent_id, seq DESC);
+CREATE TABLE IF NOT EXISTS removed_assets (
+  host       TEXT PRIMARY KEY,
+  removed_at TEXT NOT NULL DEFAULT ''
+);
+-- Backfill: hosts whose only enrollment was revoked disappear from the
+-- assets list; a host with a live agent is never considered removed.
+INSERT OR IGNORE INTO removed_assets (host, removed_at)
+  SELECT lower(host), '' FROM agents WHERE revoked = 1
+    AND lower(host) NOT IN (SELECT lower(host) FROM agents WHERE revoked = 0);
 CREATE TABLE IF NOT EXISTS agent_enroll_tokens (
   token_hash TEXT PRIMARY KEY,
   created_at TEXT NOT NULL,
@@ -360,6 +369,10 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 		now.Format(time.RFC3339), now.Format(time.RFC3339)); err != nil {
 		return Agent{}, "", err
 	}
+	// A fresh enrollment brings the host back into the assets list.
+	if err := s.UnmarkAssetRemoved(ctx, a.Host); err != nil {
+		return Agent{}, "", err
+	}
 	return a, token, nil
 }
 
@@ -559,8 +572,13 @@ func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
 var ErrNotRevoked = errors.New("agent is not revoked")
 
 // Revoke disables an endpoint's token. The record is kept so its last report and
-// history remain attributable.
+// history remain attributable, and its host leaves the assets list until a new
+// enrollment brings it back.
 func (s *Store) Revoke(ctx context.Context, id string) error {
+	ag, err := s.Get(ctx, id)
+	if err != nil {
+		return err
+	}
 	res, err := s.db.ExecContext(ctx, `UPDATE agents SET revoked = 1, state = ?, message = ? WHERE id = ?`,
 		StateError, "revoked by operator", id)
 	if err != nil {
@@ -569,7 +587,38 @@ func (s *Store) Revoke(ctx context.Context, id string) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
-	return nil
+	return s.MarkAssetRemoved(ctx, ag.Host)
+}
+
+// MarkAssetRemoved hides a host from the assets list. Enrollment clears it.
+func (s *Store) MarkAssetRemoved(ctx context.Context, host string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT OR REPLACE INTO removed_assets (host, removed_at)
+		VALUES (?, ?)`, strings.ToLower(host), s.now().Format(time.RFC3339))
+	return err
+}
+
+// UnmarkAssetRemoved brings a host back into the assets list (re-enrollment).
+func (s *Store) UnmarkAssetRemoved(ctx context.Context, host string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM removed_assets WHERE host = ?`, strings.ToLower(host))
+	return err
+}
+
+// RemovedHosts returns the lowercased hosts hidden from the assets list.
+func (s *Store) RemovedHosts(ctx context.Context) (map[string]bool, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT host FROM removed_assets`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		out[h] = true
+	}
+	return out, rows.Err()
 }
 
 // Delete removes a revoked agent and its event history. Active endpoints are
@@ -592,10 +641,18 @@ func (s *Store) Delete(ctx context.Context, id string) error {
 	if revoked == 0 {
 		return ErrNotRevoked
 	}
+	var host string
+	if err := tx.QueryRowContext(ctx, `SELECT host FROM agents WHERE id = ?`, id).Scan(&host); err != nil {
+		return err
+	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_events WHERE agent_id = ?`, id); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO removed_assets (host, removed_at)
+		VALUES (?, ?)`, strings.ToLower(host), s.now().Format(time.RFC3339)); err != nil {
 		return err
 	}
 	return tx.Commit()

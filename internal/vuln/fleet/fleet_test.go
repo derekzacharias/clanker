@@ -821,3 +821,50 @@ func TestRequeueInterruptedReturnsWorkImmediately(t *testing.T) {
 		t.Fatalf("status after restart loop = %q, want failed", final.Status)
 	}
 }
+
+// TestRevokedAssetLeavesTheListAndReturnsOnEnrollment pins the asset
+// visibility lifecycle: revoke hides the host, a fresh enrollment brings it
+// back, and deleting the agent row also hides it.
+func TestRevokedAssetLeavesTheListAndReturnsOnEnrollment(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	ag, _, err := st.Enroll(ctx, "Windows11ClankerTestVuln", "windows", "0.4.6", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Not removed while enrolled.
+	removed, err := st.RemovedHosts(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed["windows11clankertestvuln"] {
+		t.Fatal("enrolled host must not be in the removed set")
+	}
+	// Revoke hides it.
+	if err := st.Revoke(ctx, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	removed, _ = st.RemovedHosts(ctx)
+	if !removed["windows11clankertestvuln"] {
+		t.Fatal("revoked host must be in the removed set")
+	}
+	// Re-enrollment (case-insensitive) brings it back.
+	if _, _, err := st.Enroll(ctx, "WINDOWS11CLANKERTESTVULN", "windows", "0.4.6", ""); err != nil {
+		t.Fatal(err)
+	}
+	removed, _ = st.RemovedHosts(ctx)
+	if removed["windows11clankertestvuln"] {
+		t.Fatal("re-enrolled host must leave the removed set")
+	}
+	// Deleting a revoked agent also hides its host.
+	if err := st.Revoke(ctx, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(ctx, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	removed, _ = st.RemovedHosts(ctx)
+	if !removed["windows11clankertestvuln"] {
+		t.Fatal("deleted agent's host must stay removed")
+	}
+}

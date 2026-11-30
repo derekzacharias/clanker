@@ -1292,3 +1292,61 @@ func TestAgentRestartRequeuesInterruptedScanImmediately(t *testing.T) {
 		t.Fatalf("requeue with dashboard token = %d, want 401", rec.Code)
 	}
 }
+
+// TestRevokedAssetLeavesTheAssetsList pins the assets-section lifecycle: a
+// host with a report shows as an asset; revoking its agent removes it from
+// the assets list (findings untouched); re-enrolling brings it back.
+func TestRevokedAssetLeavesTheAssetsList(t *testing.T) {
+	srv := fleetServer(t)
+	h := srv.Handler()
+	agentID, token := enrollAgent(t, srv, "web04")
+
+	// The host has a report, so it is an asset.
+	payload := minimalReport("web04", "SCAN-20261116T100000Z-bbbb2222")
+	if rec := request(t, h, "POST", "/api/agents/report", string(payload), agentHeaders(token)); rec.Code != 200 {
+		t.Fatalf("report = %d: %s", rec.Code, rec.Body.String())
+	}
+	if !assetListed(t, h, "web04") {
+		t.Fatal("reported host must be listed as an asset")
+	}
+
+	// Revoke: the asset disappears from the list, the findings do not.
+	if rec := request(t, h, "POST", "/api/agents/"+agentID+"/revoke", "", dash()); rec.Code != 200 {
+		t.Fatalf("revoke = %d: %s", rec.Code, rec.Body.String())
+	}
+	if assetListed(t, h, "web04") {
+		t.Fatal("revoked host must leave the assets list")
+	}
+	var findings struct {
+		Total int `json:"total"`
+	}
+	if rec := dashGet(t, h, "/api/vulnerabilities", &findings); rec.Code != 200 {
+		t.Fatalf("vulnerabilities = %d: %s", rec.Code, rec.Body.String())
+	}
+	if findings.Total < 1 {
+		t.Fatal("findings of a revoked host must remain visible")
+	}
+
+	// Re-enroll the same host: the asset returns.
+	if _, _ = enrollAgent(t, srv, "web04"); !assetListed(t, h, "web04") {
+		t.Fatal("re-enrolled host must return to the assets list")
+	}
+}
+
+func assetListed(t *testing.T, h http.Handler, host string) bool {
+	t.Helper()
+	var assets struct {
+		Items []struct {
+			Host string `json:"host"`
+		} `json:"items"`
+	}
+	if rec := dashGet(t, h, "/api/assets", &assets); rec.Code != 200 {
+		t.Fatalf("assets = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, a := range assets.Items {
+		if strings.EqualFold(a.Host, host) {
+			return true
+		}
+	}
+	return false
+}
