@@ -464,6 +464,12 @@ function AgentsTab() {
         <CardBody className="space-y-3">
           {data.install.published ? (
             <>
+              <p className="text-xs text-muted">
+                Installs agent version <span className="mono text-fg">{data.install.version}</span>
+                {data.install.base_url ? (
+                  <span className="ml-2">from <span className="mono">{data.install.base_url.replace(/\/$/, "")}</span></span>
+                ) : null}
+              </p>
               {data.install.keeps_available ? (
                 <ToggleRow
                   id="keep-available"

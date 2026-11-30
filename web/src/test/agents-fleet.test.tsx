@@ -175,6 +175,14 @@ describe("enrolled endpoint fleet", () => {
     expect(within(old01).queryByRole("button", { name: /Revoke/i })).not.toBeInTheDocument();
   });
 
+  it("shows which agent version the install command delivers", async () => {
+    mockAgents();
+    render(<Settings />);
+    const line = await screen.findByText(/Installs agent version/);
+    expect(line).toBeInTheDocument();
+    expect(line.textContent).toContain("0.1.1");
+  });
+
   it("hands the operator a command that enrolls the endpoint with this server", async () => {
     mockAgents();
     render(<Settings />);
