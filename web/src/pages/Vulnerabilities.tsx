@@ -1,5 +1,5 @@
-import { Filter, Search, ShieldAlert, X } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { ChevronLeft, ChevronRight, Filter, Search, ShieldAlert, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { api, type Applicability, type Severity } from "../lib/api";
 import { useAsync } from "../lib/useApi";
 import { navigate, useLocation } from "../lib/router";
@@ -7,7 +7,7 @@ import { applicabilityLabel, pct, pluralize, relativeTime, riskTone, severityLab
 import { PageHeader } from "../components/PageHeader";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
-import { EmptyState, ErrorState, LoadingBlock, Banner } from "../components/ui/Feedback";
+import { EmptyState, ErrorState, LoadingBlock } from "../components/ui/Feedback";
 import { Input, Select } from "../components/ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { ApplicabilityBadge, FixBadge, KevBadge, SeverityBadge } from "../components/badges";
@@ -34,6 +34,8 @@ export default function Vulnerabilities() {
   const [asset, setAsset] = useState("all");
   const [sort, setSort] = useState("risk");
   const [openId, setOpenId] = useState<string | null>(null);
+  const PAGE_SIZE = 100;
+  const [offset, setOffset] = useState(0);
 
   // Keep the URL in sync from the handlers (not an effect) so filtering never
   // triggers a render-time navigation loop, while links stay shareable.
@@ -61,11 +63,25 @@ export default function Vulnerabilities() {
         asset: asset === "all" ? undefined : asset,
         sort,
         order: sort === "cve" || sort === "asset" ? "asc" : "desc",
-        limit: 100,
+        limit: PAGE_SIZE,
+        offset: offset || undefined,
       }),
-    [query, severities, applicability, category, kevOnly, fix, asset, sort],
+    [query, severities, applicability, category, kevOnly, fix, asset, sort, offset],
   );
   const { data, error, loading, reload } = useAsync(fetcher, [fetcher]);
+
+  // A filter or sort change starts the list over; never keep a stale page.
+  const filterKey = [query, severities.join(), applicability.join(), category, String(kevOnly), fix, asset, sort].join("|");
+  useEffect(() => {
+    setOffset(0);
+  }, [filterKey]);
+
+  // If the filtered total shrank below the current page, move to the last page.
+  useEffect(() => {
+    if (data && data.total > 0 && offset >= data.total) {
+      setOffset(Math.max(0, Math.floor((data.total - 1) / PAGE_SIZE) * PAGE_SIZE));
+    }
+  }, [data?.total, offset]);
 
   const [filtersOpen, setFiltersOpen] = useState(false);
   const shown = data?.items ?? [];
@@ -363,11 +379,35 @@ export default function Vulnerabilities() {
           </TableWrap>
         ) : null}
 
-        {data && data.total > shown.length ? (
-          <Banner tone="info">
-            Showing {shown.length} of {data.total} findings. Narrow the filters or search for a specific CVE to see the
-            rest.
-          </Banner>
+        {data && data.total > PAGE_SIZE ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border px-3 py-2">
+            <span className="text-xs text-muted">
+              Showing {data.items.length ? offset + 1 : 0}–{offset + data.items.length} of {data.total} findings
+            </span>
+            <div className="flex items-center gap-2">
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={offset === 0}
+                onClick={() => setOffset(Math.max(0, offset - PAGE_SIZE))}
+                aria-label="Previous page"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" /> Previous
+              </Button>
+              <span className="num text-xs text-muted">
+                Page {Math.floor(offset / PAGE_SIZE) + 1} of {Math.ceil(data.total / PAGE_SIZE)}
+              </span>
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={offset + PAGE_SIZE >= data.total}
+                onClick={() => setOffset(offset + PAGE_SIZE)}
+                aria-label="Next page"
+              >
+                Next <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              </Button>
+            </div>
+          </div>
         ) : null}
       </Card>
 

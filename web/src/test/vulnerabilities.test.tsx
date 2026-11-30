@@ -91,3 +91,30 @@ describe("Vulnerabilities", () => {
     expect(screen.getByText(/not a guarantee the environment is secure/i)).toBeInTheDocument();
   });
 });
+
+  it("pages through findings instead of dead-ending at 100", { timeout: 15000 }, async () => {
+    const fetchMock = mockApi([
+      ["/api/vulnerabilities?", { ...vulnFixture, total: 341, items: Array.from({ length: 100 }, (_, i) => ({ ...vulnFixture.items[0], id: `vuln-p${i}` })) }],
+      ["/api/vulnerabilities?limit=100&offset=100", { ...vulnFixture, total: 341, items: [vulnFixture.items[0]] }],
+      ["/api/vulnerabilities/", vulnFixture.items[0]],
+    ]);
+    renderPage();
+    const table = await screen.findByRole("table");
+    expect(table).toBeInTheDocument();
+
+    // First page: 1-100 of 341, Previous disabled, Next enabled.
+    expect(screen.getByText(/Showing 1–100 of 341 findings/)).toBeInTheDocument();
+    expect(screen.getByText(/Page 1 of 4/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Previous page" })).toBeDisabled();
+    const next = screen.getByRole("button", { name: "Next page" });
+    expect(next).toBeEnabled();
+
+    await userEvent.click(next);
+    await waitFor(
+      () => {
+        const urls = fetchMock.mock.calls.map((c) => String(c[0]));
+        expect(urls.some((u) => u.includes("offset=100"))).toBe(true);
+      },
+      { timeout: 8000 },
+    );
+  });
