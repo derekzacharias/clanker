@@ -232,7 +232,9 @@ fi
 
 stage "installing to $BIN_DIR"
 install -m 0755 "$TMPDIR_GUARD/$ARTIFACT" "$BIN_DIR/clanker-guard-agent"
+ln -sf clanker-guard-agent "$BIN_DIR/cgagent"
 echo "installed: $BIN_DIR/clanker-guard-agent"
+echo "shortcut: cgagent (same as clanker-guard-agent)"
 "$BIN_DIR/clanker-guard-agent" version
 
 case "$PATH" in
@@ -280,10 +282,10 @@ fi
 
 echo
 echo "Next steps:"
-echo "  clanker-guard-agent scan --local --format json --output findings.json"
-echo "  clanker-guard-agent feeds update --with-osv   # enables offline scans"
-echo "  clanker-guard-agent status                    # enrollment + server"
-echo "  clanker-guard-agent uninstall --yes           # remove binary, config and cache"
+echo "  cgagent scan --local --format json --output findings.json"
+echo "  cgagent feeds update --with-osv   # enables offline scans"
+echo "  cgagent status                    # enrollment + server"
+echo "  cgagent uninstall --yes           # remove binary, config and cache"
 
 if [ "$RUN_SCAN" = "1" ] || { [ "$REPORT_SCAN" = "1" ] && [ "$NO_SCAN" = "0" ]; }; then
   echo

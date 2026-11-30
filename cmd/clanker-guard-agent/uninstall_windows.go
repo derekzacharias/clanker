@@ -49,8 +49,8 @@ func scheduleSelfDelete(exePath string) error {
 	// ping provides the ~2s pause that lets this process exit; rmdir only
 	// removes empty directories, so a custom layout is left untouched.
 	script := fmt.Sprintf(
-		`ping 127.0.0.1 -n 3 >nul & del /f /q "%s" & rmdir "%s" & rmdir "%s"`,
-		exePath, binDir, parent)
+		`ping 127.0.0.1 -n 3 >nul & del /f /q "%s\cgagent.cmd" & del /f /q "%s" & rmdir "%s" & rmdir "%s"`,
+		binDir, exePath, binDir, parent)
 	cmd := exec.Command("cmd.exe", "/d", "/s", "/c", script)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: 0x00000008 /* DETACHED_PROCESS */ | syscall.CREATE_NEW_PROCESS_GROUP,

@@ -148,6 +148,12 @@ try {
     }
 
     Write-Host "installed: $dest"
+    # Short command: cgagent <args> works in cmd and PowerShell once the bin
+    # directory is on PATH. A .cmd shim forwards every argument untouched.
+    $cgagentShim = Join-Path $BinDir "cgagent.cmd"
+    $shimContent = '@"%~dp0clanker-guard-agent.exe" %*'
+    Set-Content -Path $cgagentShim -Value $shimContent -Encoding ascii
+    Write-Host "shortcut: cgagent (same as clanker-guard-agent)"
     & $dest version
 
     if (-not $NoPath) {
@@ -184,10 +190,10 @@ try {
 
     Write-Host ""
     Write-Host "Next steps:"
-    Write-Host "  clanker-guard-agent scan --local --format json --output findings.json"
-    Write-Host "  clanker-guard-agent feeds update --with-osv"
-    Write-Host "  clanker-guard-agent status"
-    Write-Host "  clanker-guard-agent uninstall --yes"
+    Write-Host "  cgagent scan --local --format json --output findings.json"
+    Write-Host "  cgagent feeds update --with-osv"
+    Write-Host "  cgagent status"
+    Write-Host "  cgagent uninstall --yes"
 
     if (($Scan -or ($report -and -not $NoScan))) {
         Write-Host ""
