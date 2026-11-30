@@ -159,10 +159,15 @@ stage() {
 fetch() {
   local url="$1" dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    local quiet=""
-    if [ ! -t 2 ]; then quiet="-s"; fi
-    curl -fL "$quiet" --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url" 2>/dev/null ||
-      curl -fL "$quiet" --progress-bar -o "$dest" "$url"
+    if [ -t 2 ]; then
+      # Interactive: show a progress bar. Never pass an empty optional
+      # argument to curl — it reads an empty string as a URL.
+      curl -fL --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url" ||
+        curl -fL --progress-bar -o "$dest" "$url"
+    else
+      curl -fsSL --proto '=https' --tlsv1.2 -o "$dest" "$url" 2>/dev/null ||
+        curl -fsSL -o "$dest" "$url"
+    fi
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$dest" "$url"
   else
