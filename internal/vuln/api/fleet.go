@@ -781,3 +781,20 @@ func (s *Server) describeHostHolder(ctx context.Context, host string) string {
 	}
 	return "another agent"
 }
+
+// handleAgentTaskRequeue is how a restarted agent says "my previous process
+// was interrupted": its own unfinished scans go back to the queue immediately
+// instead of waiting out the lease.
+func (s *Server) handleAgentTaskRequeue(w http.ResponseWriter, r *http.Request) {
+	ag, ok := s.agentFromRequest(w, r)
+	if !ok {
+		return
+	}
+	n, err := s.fleet.RequeueInterrupted(r.Context(), ag.ID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+		return
+	}
+	s.log.Info("agent requeued interrupted work", "agent", ag.ID, "tasks", n, "remote", s.clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]any{"requeued": n})
+}

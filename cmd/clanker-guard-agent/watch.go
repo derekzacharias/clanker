@@ -54,6 +54,13 @@ func cmdWatch(args []string) int {
 		rep.flushQueue(context.Background(), os.Stderr)
 	}
 	client := agent.New(cfg.Server, cfg.Token)
+	// A restarted agent was possibly interrupted mid-scan: tell the server
+	// immediately so its unfinished work is requeued now, not after the
+	// 30-minute lease. Best-effort — the lease is the fallback when this
+	// call cannot reach the server.
+	if err := client.RequeueInterrupted(context.Background()); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not requeue interrupted work: %v\n", err)
+	}
 	agent.AppendLog("watcher started (server %s, agent %s, version %s)", cfg.Server, cfg.AgentID, version)
 	fmt.Fprintf(os.Stderr, "watching %s as %s — scans requested from the dashboard start immediately\n",
 		cfg.Server, cfg.AgentID)

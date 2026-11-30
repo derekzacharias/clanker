@@ -371,6 +371,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/{id}/scan/cancel", s.handleAgentCancelScan)
 	s.mux.HandleFunc("POST /api/agents/tasks/claim", s.handleAgentClaimTask)
 	s.mux.HandleFunc("POST /api/agents/tasks/complete", s.handleAgentCompleteTask)
+	s.mux.HandleFunc("POST /api/agents/tasks/requeue", s.handleAgentTaskRequeue)
 	s.mux.HandleFunc("GET /api/agents/{id}/events", s.handleAgentEvents)
 	s.mux.HandleFunc("POST /api/agents/enroll-token", s.handleEnrollTokenRotate)
 	// Kept as an alias so existing tooling keeps working; both mint a new token.

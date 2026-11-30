@@ -485,6 +485,16 @@ func (c *Client) ClaimTaskWait(ctx context.Context, wait time.Duration) (*Task, 
 	return out.Task, nil
 }
 
+// RequeueInterrupted tells the server this agent restarted: its own
+// unfinished scans return to the queue immediately instead of waiting out
+// the lease. Best-effort: the lease remains the fallback.
+func (c *Client) RequeueInterrupted(ctx context.Context) error {
+	var out struct {
+		Requeued int `json:"requeued"`
+	}
+	return c.post(ctx, "/api/agents/tasks/requeue", nil, nil, &out)
+}
+
 // CompleteTask reports the outcome of a claimed task.
 func (c *Client) CompleteTask(ctx context.Context, taskID, status, note, reportID string) error {
 	body := map[string]string{"task_id": taskID, "status": status, "note": note, "report_id": reportID}

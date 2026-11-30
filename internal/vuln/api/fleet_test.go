@@ -1237,3 +1237,58 @@ func TestRemovingAnAgent(t *testing.T) {
 		t.Fatalf("remove unknown = %d, want 404", rec.Code)
 	}
 }
+
+// TestAgentRestartRequeuesInterruptedScanImmediately pins the endpoint that
+// lets a restarted agent skip the lease wait: the interrupted scan is
+// claimable on the very next claim, with no time passing.
+func TestAgentRestartRequeuesInterruptedScanImmediately(t *testing.T) {
+	srv := fleetServer(t)
+	h := srv.Handler()
+	agentID, token := enrollAgent(t, srv, "web03")
+
+	// Dashboard queues; agent claims; agent is "interrupted" before completing.
+	var queued struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	rec0 := request(t, h, "POST", "/api/agents/"+agentID+"/scan", "", dash())
+	if rec0.Code != 202 && rec0.Code != 200 {
+		t.Fatalf("queue = %d: %s", rec0.Code, rec0.Body.String())
+	}
+	if err := json.Unmarshal(rec0.Body.Bytes(), &queued); err != nil {
+		t.Fatalf("queue body: %v", err)
+	}
+	if rec := request(t, h, "POST", "/api/agents/tasks/claim", "", agentHeaders(token)); rec.Code != 200 {
+		t.Fatalf("claim = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Restart: the agent announces itself and its work comes back instantly.
+	recR := request(t, h, "POST", "/api/agents/tasks/requeue", "", agentHeaders(token))
+	if recR.Code != 200 {
+		t.Fatalf("requeue = %d: %s", recR.Code, recR.Body.String())
+	}
+	var claimed struct {
+		Task struct {
+			ID string `json:"id"`
+		} `json:"task"`
+	}
+	rec := request(t, h, "POST", "/api/agents/tasks/claim", "", agentHeaders(token))
+	if rec.Code != 200 {
+		t.Fatalf("claim after restart = %d: %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &claimed); err != nil {
+		t.Fatalf("claim body: %v", err)
+	}
+	if claimed.Task.ID != queued.Task.ID {
+		t.Fatalf("claimed %q after restart, want the interrupted %q", claimed.Task.ID, queued.Task.ID)
+	}
+	// The endpoint is agent-authenticated: the dashboard token alone cannot
+	// use it, and neither can nobody.
+	if rec := request(t, h, "POST", "/api/agents/tasks/requeue", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("requeue without credential = %d, want 401", rec.Code)
+	}
+	if rec := request(t, h, "POST", "/api/agents/tasks/requeue", "", dash()); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("requeue with dashboard token = %d, want 401", rec.Code)
+	}
+}

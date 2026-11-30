@@ -983,6 +983,29 @@ const TaskLease = 30 * time.Minute
 // maxTaskAttempts bounds how often a task is retried after its lease expires.
 const maxTaskAttempts = 3
 
+// RequeueInterrupted returns this agent's own unfinished work to the queue
+// immediately. The restarted agent knows its previous process died mid-scan,
+// so there is no reason to wait out the lease; the lease remains the fallback
+// for agents that never come back at all. The retry budget still applies so a
+// restart loop cannot retry a scan forever.
+func (s *Store) RequeueInterrupted(ctx context.Context, agentID string) (int, error) {
+	now := s.now().Format(time.RFC3339)
+	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks
+		SET status = ?, lease_expires_at = NULL, attempts = attempts + 1, note = ?
+		WHERE agent_id = ? AND status = ? AND attempts + 1 < ?`,
+		TaskQueued, "interrupted: requeued after the agent restarted", agentID, TaskRunning, maxTaskAttempts)
+	if err != nil {
+		return 0, err
+	}
+	// Out-of-budget rows fail with a reason instead of cycling forever.
+	_, _ = s.db.ExecContext(ctx, `UPDATE agent_tasks
+		SET status = ?, lease_expires_at = NULL, finished_at = ?, note = ?
+		WHERE agent_id = ? AND status = ? AND attempts + 1 >= ?`,
+		TaskFailed, now, "interrupted repeatedly: retry budget exhausted", agentID, TaskRunning, maxTaskAttempts)
+	n, _ := res.RowsAffected()
+	return int(n), nil
+}
+
 // reapExpiredLeases returns work whose agent stopped reporting back to the queue.
 // Called opportunistically before claiming or queueing, so no background goroutine
 // is needed and correctness does not depend on a scheduler.

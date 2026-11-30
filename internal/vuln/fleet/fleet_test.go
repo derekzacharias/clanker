@@ -752,3 +752,72 @@ func TestFailedEnrollmentReleasesTheToken(t *testing.T) {
 		t.Fatalf("release for another host = %v, want ErrEnrollTokenInvalid", err)
 	}
 }
+
+// TestRequeueInterruptedReturnsWorkImmediately pins the restart shortcut: a
+// restarted agent gets its unfinished scan back right away, without waiting
+// out the lease. Other agents' work is untouched, and the retry budget still
+// bounds a restart loop.
+func TestRequeueInterruptedReturnsWorkImmediately(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	a, _, err := st.Enroll(ctx, "web10", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := st.Enroll(ctx, "web11", "", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, _, err := st.QueueScan(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherTask, _, err := st.QueueScan(ctx, other.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimTask(ctx, a.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ClaimTask(ctx, other.ID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The agent restarts far inside the lease and announces itself.
+	n, err := st.RequeueInterrupted(ctx, a.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 1 {
+		t.Fatalf("requeued = %d, want 1", n)
+	}
+	// The work is claimable immediately — no lease wait.
+	got, err := st.ClaimTask(ctx, a.ID)
+	if err != nil || got == nil {
+		t.Fatalf("claim after restart = %+v %v (want the task right away)", got, err)
+	}
+	if got.ID != task.ID {
+		t.Fatalf("reclaimed %s, want %s", got.ID, task.ID)
+	}
+	// The other agent's running scan was not touched.
+	latest, _ := st.LatestTask(ctx, other.ID)
+	if latest.Status != TaskRunning {
+		t.Fatalf("other agent's task status = %q, want running", latest.Status)
+	}
+	if latest.ID != otherTask.ID {
+		t.Fatalf("other agent's task changed: %s", latest.ID)
+	}
+	// A restart loop is still bounded: exhaust the budget and the scan fails.
+	for i := 0; i < maxTaskAttempts+2; i++ {
+		if _, err := st.ClaimTask(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.RequeueInterrupted(ctx, a.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	final, _ := st.LatestTask(ctx, a.ID)
+	if final.Status != TaskFailed {
+		t.Fatalf("status after restart loop = %q, want failed", final.Status)
+	}
+}
