@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
+	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
 
@@ -83,7 +84,7 @@ func cmdWatch(args []string) int {
 	// without any dataset a scan can only report zero findings, which reads
 	// as "this system is clean" when it really means "nothing to match
 	// against". maybePullIntel keeps its own freshness and backoff guards.
-	if shouldPullIntel(cfg, intelCachePresent()) {
+	if shouldPullIntel(cfg, intelDatasetPresent()) {
 		maybePullIntel(cfg)
 	}
 
@@ -152,6 +153,14 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 		_ = client.CompleteTask(ctx, task.ID, "failed", "agent could not load its config", "")
 		return
 	}
+	// Never scan against an empty dataset: if the startup rescue pull did
+	// not run (or failed), try again right here so the report has real
+	// intelligence behind it. maybePullIntel has its own freshness and
+	// backoff guards, so this cannot hammer the server.
+	if !intelDatasetPresent() {
+		fmt.Fprintf(os.Stderr, "task %s: intelligence dataset missing; pulling before scanning\n", task.ID)
+		maybePullIntel(cfg)
+	}
 	res, err := scan.Run(ctx, scan.Options{
 		Format:      "json",
 		SkipRender:  true,
@@ -176,14 +185,28 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 
 // shouldPullIntel decides whether the watcher refreshes the intelligence
 // cache: the explicit opt-in, or a rescue pull when the dataset is missing.
-func shouldPullIntel(cfg agent.Config, cachePresent bool) bool {
-	return cfg.PullIntel || !cachePresent
+func shouldPullIntel(cfg agent.Config, datasetPresent bool) bool {
+	return cfg.PullIntel || !datasetPresent
 }
 
-// intelCachePresent reports whether the per-user intelligence cache file
-// exists at all. A missing cache means every scan would match against an
-// empty dataset and report zero findings.
-func intelCachePresent() bool {
-	_, err := os.Stat(scan.DefaultCachePath())
-	return err == nil
+// intelDatasetPresent reports whether the per-user intelligence cache holds a
+// usable dataset. The file existing is NOT enough: a first scan creates an
+// empty cache database, and checking only for the file meant the rescue pull
+// never fired afterwards and every scan matched against nothing.
+func intelDatasetPresent() bool {
+	present, err := intelDatasetPresentAt(scan.DefaultCachePath())
+	return err == nil && present
+}
+
+func intelDatasetPresentAt(cachePath string) (bool, error) {
+	st, err := intel.OpenStore(cachePath)
+	if err != nil {
+		return false, err
+	}
+	defer st.Close()
+	var kev, epss, nvd int
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM kev`).Scan(&kev)
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM epss`).Scan(&epss)
+	_ = st.DB().QueryRow(`SELECT COUNT(*) FROM nvd_sync_history`).Scan(&nvd)
+	return kev+epss+nvd > 0, nil
 }

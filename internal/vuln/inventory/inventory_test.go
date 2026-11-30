@@ -493,3 +493,20 @@ func TestWindowsInventoryScriptHasNoPipelineReturns(t *testing.T) {
 		t.Fatal("the uninstall walk must be present")
 	}
 }
+
+// TestWindowsFileVersionProbesExpandEnvironmentVariables pins the quoting fix:
+// the probe paths must use double quotes in PowerShell — single quotes leave
+// "${env:ProgramFiles}" literal and every probe silently missed its app.
+func TestWindowsFileVersionProbesExpandEnvironmentVariables(t *testing.T) {
+	if strings.Contains(windowsFileVersionScript, `'${env:ProgramFiles}`) {
+		t.Fatal("probe paths are single-quoted: PowerShell never expands env vars inside single quotes")
+	}
+	if !strings.Contains(windowsFileVersionScript, `"${env:ProgramFiles}`) {
+		t.Fatal("probe paths must be double-quoted so env vars expand")
+	}
+	for _, app := range []string{"Mozilla Firefox", "Google Chrome", "7-Zip"} {
+		if !strings.Contains(windowsFileVersionScript, app) {
+			t.Fatalf("probe for %s missing", app)
+		}
+	}
+}

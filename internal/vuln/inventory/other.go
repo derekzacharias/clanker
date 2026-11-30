@@ -134,14 +134,16 @@ $out | ConvertTo-Json -Compress -Depth 3`
 const windowsFileVersionScript = `$ErrorActionPreference='SilentlyContinue';
 $out=@();
 $probes=@(
-  @{name='Google Chrome'; paths=@('${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe','${env:ProgramFiles}\Google\Chrome\Application\chrome.exe','$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe')},
-  @{name='Mozilla Firefox'; paths=@('${env:ProgramFiles}\Mozilla Firefox\firefox.exe','${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe')},
-  @{name='Microsoft Edge'; paths=@('${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe','${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe')},
-  @{name='VLC media player'; paths=@('${env:ProgramFiles}\VideoLAN\VLC\vlc.exe','${env:ProgramFiles(x86)}\VideoLAN\VLC\vlc.exe')},
-  @{name='Notepad++'; paths=@('${env:ProgramFiles}\Notepad++\notepad++.exe','${env:ProgramFiles(x86)}\Notepad++\notepad++.exe')},
-  @{name='7-Zip'; paths=@('${env:ProgramFiles}\7-Zip\7zFM.exe','${env:ProgramFiles(x86)}\7-Zip\7zFM.exe')},
-  @{name='PuTTY'; paths=@('${env:ProgramFiles}\PuTTY\putty.exe','${env:ProgramFiles(x86)}\PuTTY\putty.exe')},
-  @{name='WinSCP'; paths=@('${env:ProgramFiles(x86)}\WinSCP\WinSCP.exe','${env:ProgramFiles}\WinSCP\WinSCP.exe')}
+  # Double quotes on purpose: single quotes would leave the env vars
+  # literal and every probe would silently miss its application.
+  @{name='Google Chrome'; paths=@("${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe","${env:ProgramFiles}\Google\Chrome\Application\chrome.exe","$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")},
+  @{name='Mozilla Firefox'; paths=@("${env:ProgramFiles}\Mozilla Firefox\firefox.exe","${env:ProgramFiles(x86)}\Mozilla Firefox\firefox.exe")},
+  @{name='Microsoft Edge'; paths=@("${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe","${env:ProgramFiles}\Microsoft\Edge\Application\msedge.exe")},
+  @{name='VLC media player'; paths=@("${env:ProgramFiles}\VideoLAN\VLC\vlc.exe","${env:ProgramFiles(x86)}\VideoLAN\VLC\vlc.exe")},
+  @{name='Notepad++'; paths=@("${env:ProgramFiles}\Notepad++\notepad++.exe","${env:ProgramFiles(x86)}\Notepad++\notepad++.exe")},
+  @{name='7-Zip'; paths=@("${env:ProgramFiles}\7-Zip\7zFM.exe","${env:ProgramFiles(x86)}\7-Zip\7zFM.exe")},
+  @{name='PuTTY'; paths=@("${env:ProgramFiles}\PuTTY\putty.exe","${env:ProgramFiles(x86)}\PuTTY\putty.exe")},
+  @{name='WinSCP'; paths=@("${env:ProgramFiles(x86)}\WinSCP\WinSCP.exe","${env:ProgramFiles}\WinSCP\WinSCP.exe")}
 );
 foreach($p in $probes){
   foreach($path in $p.paths){
