@@ -590,6 +590,10 @@ func TestOperatorDeleteRemovesOnlyRevokedAgents(t *testing.T) {
 
 // TestTaskLeaseReturnsWorkFromADeadAgent keeps a killed agent from wedging the
 // queue: a claimed task that is never reported back becomes claimable again.
+// The full restart story: the dashboard queues a scan, the agent claims it,
+// the agent is interrupted mid-scan (no completion), the lease expires, the
+// restarted agent checks in and gets the SAME task back, finishes it, and the
+// dashboard sees it done.
 func TestTaskLeaseReturnsWorkFromADeadAgent(t *testing.T) {
 	st, now := newStore(t)
 	ctx := context.Background()
@@ -626,6 +630,23 @@ func TestTaskLeaseReturnsWorkFromADeadAgent(t *testing.T) {
 	stale, _ := st.LatestTask(ctx, agent.ID)
 	if stale.Attempts < 2 {
 		t.Fatalf("attempts = %d, want the retry to be counted", stale.Attempts)
+	}
+
+	// The restarted agent finishes the reclaimed scan and the outcome sticks.
+	if err := st.CompleteTask(ctx, agent.ID, task.ID, TaskDone, "scan finished", "SCAN-RESTARTED"); err != nil {
+		t.Fatalf("complete after restart: %v", err)
+	}
+	done, _ := st.LatestTask(ctx, agent.ID)
+	if done.Status != TaskDone {
+		t.Fatalf("status after restart-completion = %q, want done", done.Status)
+	}
+	if done.ReportID != "SCAN-RESTARTED" {
+		t.Fatalf("report id = %q", done.ReportID)
+	}
+	// attempts counts every claim plus every requeue: initial claim, the
+	// expired-lease requeue, and the retry claim sum to 3 here.
+	if done.Attempts != 3 {
+		t.Fatalf("attempts = %d, want 3 (claim + requeue + retry claim)", done.Attempts)
 	}
 }
 
