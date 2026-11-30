@@ -182,6 +182,17 @@ func TestCheckinUpdatesStatusAndKeepsHistory(t *testing.T) {
 	if got.Findings != 3 || got.Message != "correlating advisories" {
 		t.Fatalf("status not recorded: %+v", got)
 	}
+	if got.Version != "0.1.0" {
+		t.Fatalf("version not recorded on checkin: %q", got.Version)
+	}
+	// A self-updated agent announces its new version on a later check-in;
+	// the dashboard must reflect it without waiting for a scan.
+	if err := st.Checkin(ctx, agent.ID, Checkin{State: StateIdle, Phase: "idle", Percent: 100, Message: "watching", Version: "0.1.1"}); err != nil {
+		t.Fatal(err)
+	}
+	if updated, _ := st.Get(ctx, agent.ID); updated.Version != "0.1.1" {
+		t.Fatalf("version after update checkin = %q, want 0.1.1", updated.Version)
+	}
 	if got.LastSeen == nil || !got.LastSeen.Equal(*now) {
 		t.Fatalf("last_seen = %v, want %v", got.LastSeen, *now)
 	}
@@ -196,7 +207,8 @@ func TestCheckinUpdatesStatusAndKeepsHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(events) != 1 || events[0].Phase != "correlation" || events[0].Percent != 45 {
+	// Two check-ins: the scanning one and the idle version announcement.
+	if len(events) != 2 || events[0].Phase != "idle" || events[1].Phase != "correlation" || events[1].Percent != 45 {
 		t.Fatalf("events = %+v", events)
 	}
 

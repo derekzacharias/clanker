@@ -126,6 +126,15 @@ func cmdWatch(args []string) int {
 		_ = agent.RecordHeartbeat(agent.Heartbeat{
 			At: time.Now().UTC(), Host: cfg.Host, AgentID: cfg.AgentID, Server: cfg.Server,
 		})
+		// Announce the running version once per process. Idle check-ins carry
+		// no version, so without this the dashboard keeps showing the version
+		// the agent ENROLLED as until the next scan — a self-updated agent
+		// would look outdated indefinitely.
+		if !versionAnnounced {
+			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version}); err == nil {
+				versionAnnounced = true
+			}
+		}
 		if task != nil {
 			runTask(ctx, cfg, task)
 			if *once {
@@ -188,6 +197,11 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 func shouldPullIntel(cfg agent.Config, datasetPresent bool) bool {
 	return cfg.PullIntel || !datasetPresent
 }
+
+// versionAnnounced marks that this process has told the server which binary
+// version it runs. It changes only when the binary is replaced, so announcing
+// once per process start is enough.
+var versionAnnounced = false
 
 // intelDatasetPresent reports whether the per-user intelligence cache holds a
 // usable dataset. The file existing is NOT enough: a first scan creates an
