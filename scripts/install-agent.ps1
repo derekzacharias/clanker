@@ -46,6 +46,46 @@ $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
 }
 $artifact = "clanker-guard-agent_windows_${arch}.exe"
 
+# --- progress helpers -------------------------------------------------------
+# Every stage prints [n/6] so an admin always knows what is happening and what
+# comes next; the download shows real byte progress. PowerShell 5.1-safe.
+$script:Stage = 0
+# download, verify, install + enroll? + service? + done
+$script:StageTotal = 4 + $(if ($Server) { 1 } else { 0 }) + $(if ($Server -and -not $NoService) { 1 } else { 0 })
+function Write-Stage {
+    param([string]$Text)
+    $script:Stage++
+    Write-Host ("[{0}/{1}] {2}" -f $script:Stage, $script:StageTotal, $Text) -ForegroundColor Cyan
+}
+
+function Download-File {
+    param([string]$Uri, [string]$OutFile, [string]$Label)
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $req = [System.Net.HttpWebRequest]::Create($Uri)
+    $req.Timeout = 120000
+    $resp = $req.GetResponse()
+    $total = $resp.ContentLength
+    $in = $resp.GetResponseStream()
+    $out = [System.IO.File]::Create($OutFile)
+    $buf = New-Object byte[] 65536
+    $done = 0
+    try {
+        while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+            $out.Write($buf, 0, $n)
+            $done += $n
+            if ($total -gt 0) {
+                $pct = [int](100 * $done / $total)
+                $status = "{0:N1} MB of {1:N1} MB" -f ($done / 1MB), ($total / 1MB)
+                Write-Progress -Activity $Label -Status $status -PercentComplete $pct
+            }
+        }
+    } finally {
+        $out.Close()
+        $in.Close()
+        Write-Progress -Activity $Label -Completed
+    }
+}
+
 if ($BaseUrl -like "https://github.com/*/releases/download") {
     $urlBase = "$BaseUrl/v$Version"
 } else {
@@ -59,8 +99,9 @@ try {
     $shaPath = "$artifactPath.sha256"
 
     Write-Host "clanker-guard-agent $Version (windows/$arch)"
-    Write-Host "downloading: $urlBase/$artifact"
-    Invoke-WebRequest -Uri "$urlBase/$artifact" -OutFile $artifactPath -UseBasicParsing
+    Write-Stage "downloading the agent ($urlBase/$artifact)"
+    Download-File -Uri "$urlBase/$artifact" -OutFile $artifactPath -Label "Downloading clanker-guard-agent $Version"
+    Write-Stage "verifying the release checksum"
     try {
         Invoke-WebRequest -Uri "$urlBase/$artifact.sha256" -OutFile $shaPath -UseBasicParsing
     } catch {
@@ -83,8 +124,9 @@ try {
     if ($actual -ne $expected.ToLower()) {
         throw "SHA-256 mismatch for $artifact (expected $expected, got $actual). Refusing to install."
     }
-    Write-Host "verified SHA-256 $actual"
+    Write-Host "  verified SHA-256 $actual"
 
+    Write-Stage "installing to $BinDir"
     New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
     $dest = Join-Path $BinDir "clanker-guard-agent.exe"
     # Windows locks a running executable, so an upgrade over an installed
@@ -128,7 +170,7 @@ try {
             throw "-Server needs -EnrollToken (Settings -> Agents shows both)"
         }
         Write-Host ""
-        Write-Host "enrolling with $Server"
+        Write-Stage "enrolling with $Server"
         Write-Host "  findings and status will be sent to that server only; nothing to a third party"
         $enrollArgs = @("--server", $Server, "--enroll-token", $EnrollToken)
         if ($AutoUpdate) { $enrollArgs += "--auto-update" }
@@ -161,7 +203,7 @@ try {
         & $dest watch
     } elseif ($report -and -not $NoService) {
         Write-Host ""
-        Write-Host "installing the background service (scheduled task at logon)"
+        Write-Stage "installing the background service (scheduled task at logon)"
         & $dest service install
         if ($LASTEXITCODE -ne 0) {
             Write-Warning "could not install a service; this endpoint stays offline until you run: $dest watch"
@@ -170,6 +212,12 @@ try {
         Write-Host ""
         Write-Warning "no service installed (-NoService); this endpoint is reachable only while you run: $dest watch"
     }
+
+    Write-Host ""
+    Write-Stage "installation complete"
+    Write-Host "  The dashboard shows this endpoint after its first check-in, usually"
+    Write-Host "  within a minute. Watch progress any time with:"
+    Write-Host "    clanker-guard-agent logs"
 } finally {
     Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
 }

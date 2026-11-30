@@ -74,6 +74,11 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# download, verify, install + enroll? + service? + done
+STAGE_TOTAL=4
+[ -n "$SERVER" ] && STAGE_TOTAL=$((STAGE_TOTAL + 1))
+{ [ -n "$SERVER" ] && [ "$SERVICE" = "1" ] && [ "$WATCH" = "0" ]; } && STAGE_TOTAL=$((STAGE_TOTAL + 1))
+
 if [ -z "$VERSION" ]; then
   echo "error: --version is required (or set CLANKER_GUARD_VERSION)" >&2
   echo "       releases: https://github.com/${REPO}/releases" >&2
@@ -141,10 +146,23 @@ verify_manifest_signature() {
   return 0
 }
 
+# Staged progress: every step prints [n/6] so an admin always knows what is
+# happening and what comes next. The download shows a live progress bar when
+# running on a terminal and stays silent for scripted use.
+STAGE=0
+stage() {
+  STAGE=$((STAGE + 1))
+  printf '[%d/%d] %s
+' "$STAGE" "$STAGE_TOTAL" "$1"
+}
+
 fetch() {
   local url="$1" dest="$2"
   if command -v curl >/dev/null 2>&1; then
-    curl -fsSL --proto '=https' --tlsv1.2 -o "$dest" "$url" 2>/dev/null || curl -fsSL -o "$dest" "$url"
+    local quiet=""
+    if [ ! -t 2 ]; then quiet="-s"; fi
+    curl -fL "$quiet" --progress-bar --proto '=https' --tlsv1.2 -o "$dest" "$url" 2>/dev/null ||
+      curl -fL "$quiet" --progress-bar -o "$dest" "$url"
   elif command -v wget >/dev/null 2>&1; then
     wget -qO "$dest" "$url"
   else
@@ -181,8 +199,9 @@ verify() {
 }
 
 echo "clanker-guard-agent ${VERSION} (${OS}/${ARCH})"
-echo "downloading: ${URL_BASE}/${ARTIFACT}"
+stage "downloading the agent (${URL_BASE}/${ARTIFACT})"
 fetch "${URL_BASE}/${ARTIFACT}" "$TMPDIR_GUARD/$ARTIFACT"
+stage "verifying the release checksum"
 # Trust order matters: the aggregate manifest, when signed, is the only source of
 # truth. A per-artifact .sha256 next to a signed manifest would let a compromised
 # origin swap the artifact and its local checksum together.
@@ -206,6 +225,7 @@ else
   fi
 fi
 
+stage "installing to $BIN_DIR"
 install -m 0755 "$TMPDIR_GUARD/$ARTIFACT" "$BIN_DIR/clanker-guard-agent"
 echo "installed: $BIN_DIR/clanker-guard-agent"
 "$BIN_DIR/clanker-guard-agent" version
@@ -244,7 +264,7 @@ if [ -n "$SERVER" ]; then
     exit 3
   fi
   echo
-  echo "enrolling with ${SERVER}"
+  stage "enrolling with ${SERVER}"
   echo "  findings and status will be sent to that server only; nothing to a third party"
   "$BIN_DIR/clanker-guard-agent" enroll --server "$SERVER" --enroll-token "$ENROLL_TOKEN" ${AUTO_UPDATE:+--auto-update} ${PULL_INTEL:+--pull-intel} || {
     echo "error: enrollment failed; the agent is installed but not reporting" >&2
@@ -295,7 +315,7 @@ if [ "$SERVICE" = "1" ] && [ "$REPORT_SCAN" = "1" ]; then
   # Installing the service is what makes the endpoint stay reachable; asking an
   # operator to write a unit file is exactly the kind of work this avoids.
   echo
-  echo "installing the background service"
+  stage "installing the background service"
   if "$BIN_DIR/clanker-guard-agent" service install --config "$(agent_config_path)"; then
     echo "  the endpoint will report as online while the service runs"
   else
@@ -307,6 +327,12 @@ else
   echo "note: no service installed (--no-service); this endpoint is reachable only while" >&2
   echo "      you run: $BIN_DIR/clanker-guard-agent watch" >&2
 fi
+
+echo
+stage "installation complete"
+echo "  The dashboard shows this endpoint after its first check-in, usually"
+echo "  within a minute. Watch progress any time with:"
+echo "    clanker-guard-agent logs"
 
 # Findings (2) and reduced coverage (4) are scan outcomes, not install failures,
 # but the exit code must still carry them for scripted callers.
