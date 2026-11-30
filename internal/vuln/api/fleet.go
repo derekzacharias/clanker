@@ -361,6 +361,18 @@ func (s *Server) handleAgentRevoke(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": id})
 }
 
+// handleAgentRemove deletes a revoked agent and its activity. Active
+// endpoints are refused; reports stay attributed by host after removal.
+func (s *Server) handleAgentRemove(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := s.fleet.Delete(r.Context(), id); err != nil {
+		s.writeFleetError(w, err)
+		return
+	}
+	s.log.Info("agent removed", "agent", id, "remote", s.clientIP(r))
+	writeJSON(w, http.StatusOK, map[string]any{"removed": id})
+}
+
 // handleAgentEvents returns the recent activity of one endpoint.
 func (s *Server) handleAgentEvents(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
@@ -419,6 +431,8 @@ func (s *Server) writeFleetError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, fleet.ErrNotFound):
 		writeError(w, http.StatusNotFound, "agent_not_found", "no such agent")
+	case errors.Is(err, fleet.ErrNotRevoked):
+		writeError(w, http.StatusConflict, "agent_active", "revoke the endpoint before removing it")
 	default:
 		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
 	}

@@ -555,6 +555,9 @@ func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
 	return scanAgent(row)
 }
 
+// ErrNotRevoked means the endpoint is still active and must be revoked first.
+var ErrNotRevoked = errors.New("agent is not revoked")
+
 // Revoke disables an endpoint's token. The record is kept so its last report and
 // history remain attributable.
 func (s *Store) Revoke(ctx context.Context, id string) error {
@@ -567,6 +570,35 @@ func (s *Store) Revoke(ctx context.Context, id string) error {
 		return ErrNotFound
 	}
 	return nil
+}
+
+// Delete removes a revoked agent and its event history. Active endpoints are
+// refused: deleting a live agent would orphan an enrolled endpoint whose
+// token still works. Reports and findings are keyed by host and stay
+// attributable after the enrollment row is gone.
+func (s *Store) Delete(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var revoked int
+	if err := tx.QueryRowContext(ctx, `SELECT revoked FROM agents WHERE id = ?`, id).Scan(&revoked); err != nil {
+		if err == sql.ErrNoRows {
+			return ErrNotFound
+		}
+		return err
+	}
+	if revoked == 0 {
+		return ErrNotRevoked
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agent_events WHERE agent_id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM agents WHERE id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // Events returns the most recent activity for one agent.

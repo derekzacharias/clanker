@@ -1189,3 +1189,51 @@ func TestIdentityConflictNamesTheHolderAndTheFix(t *testing.T) {
 		}
 	}
 }
+
+// TestRemovingAnAgent pins the removal lifecycle: an active endpoint is
+// refused, a revoked one can be removed, and its events disappear with it.
+func TestRemovingAnAgent(t *testing.T) {
+	srv := fleetServer(t)
+	h := srv.Handler()
+	agentID, _ := enrollAgent(t, srv, "web02")
+
+	// Active endpoint: refuse with 409 and keep the row.
+	if rec := request(t, h, "DELETE", "/api/agents/"+agentID, "", dash()); rec.Code != http.StatusConflict {
+		t.Fatalf("remove active agent = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+
+	// Revoke, then remove.
+	if rec := request(t, h, "POST", "/api/agents/"+agentID+"/revoke", "", dash()); rec.Code != 200 {
+		t.Fatalf("revoke = %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec := request(t, h, "DELETE", "/api/agents/"+agentID, "", dash()); rec.Code != 200 {
+		t.Fatalf("remove revoked agent = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// The row and its events are gone.
+	rec := request(t, h, "GET", "/api/agents", "", dash())
+	if rec.Code != 200 {
+		t.Fatalf("list = %d", rec.Code)
+	}
+	var agents struct {
+		Enrolled []struct {
+			ID string `json:"id"`
+		} `json:"enrolled"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &agents); err != nil {
+		t.Fatalf("list body: %v", err)
+	}
+	for _, a := range agents.Enrolled {
+		if a.ID == agentID {
+			t.Fatal("removed agent still listed")
+		}
+	}
+	if rec := request(t, h, "GET", "/api/agents/"+agentID+"/events", "", dash()); rec.Code != http.StatusNotFound {
+		t.Fatalf("events after removal = %d, want 404", rec.Code)
+	}
+
+	// Unknown id is a 404, not a 500.
+	if rec := request(t, h, "DELETE", "/api/agents/AGT-does-not-exist", "", dash()); rec.Code != http.StatusNotFound {
+		t.Fatalf("remove unknown = %d, want 404", rec.Code)
+	}
+}

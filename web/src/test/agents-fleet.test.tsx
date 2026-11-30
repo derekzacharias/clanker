@@ -102,7 +102,7 @@ function agentsFixture() {
 function mockAgents(overrides?: { enrolled?: unknown[] }) {
   const payload = agentsFixture();
   if (overrides?.enrolled) payload.fleet.enrolled = overrides.enrolled as typeof payload.fleet.enrolled;
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("/api/agents/enroll-token")) {
       const linux = `curl -fsSL ${BASE}/releases/download/v0.1.1/install-agent.sh | bash -s -- --version 0.1.1 --server ${BASE} --enroll-token MINTED-SECRET`;
@@ -206,6 +206,19 @@ describe("enrolled endpoint fleet", () => {
       expect(fetchMock).toHaveBeenCalledWith("/api/agents/AGT-2/revoke", expect.objectContaining({ method: "POST" })),
     );
     // The list is refetched so the row cannot keep claiming to be live.
+    await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => String(u) === "/api/agents").length).toBeGreaterThan(1));
+  });
+
+  it("removes a revoked endpoint from the fleet", async () => {
+    const fetchMock = mockAgents();
+    render(<Settings />);
+    const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
+    const old01 = within(table).getByRole("row", { name: /old01/ });
+
+    await userEvent.click(within(old01).getByRole("button", { name: /Remove/i }));
+    await waitFor(() =>
+      expect(fetchMock).toHaveBeenCalledWith("/api/agents/AGT-3", expect.objectContaining({ method: "DELETE" })),
+    );
     await waitFor(() => expect(fetchMock.mock.calls.filter(([u]) => String(u) === "/api/agents").length).toBeGreaterThan(1));
   });
 

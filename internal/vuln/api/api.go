@@ -366,6 +366,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/report", s.handleAgentReport)
 	s.mux.HandleFunc("GET /api/agents", s.handleAgents)
 	s.mux.HandleFunc("POST /api/agents/{id}/revoke", s.handleAgentRevoke)
+	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleAgentRemove)
 	s.mux.HandleFunc("POST /api/agents/{id}/scan", s.handleAgentQueueScan)
 	s.mux.HandleFunc("POST /api/agents/{id}/scan/cancel", s.handleAgentCancelScan)
 	s.mux.HandleFunc("POST /api/agents/tasks/claim", s.handleAgentClaimTask)

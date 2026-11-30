@@ -625,7 +625,23 @@ function AgentsTab() {
                           Cancel request
                         </Button>
                       ) : null}
-                      {agent.revoked ? null : (
+                      {agent.revoked ? (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          onClick={async () => {
+                            try {
+                              await api.removeAgent(agent.id);
+                              push(`${agent.host} removed`);
+                              reload();
+                            } catch (err) {
+                              push(err instanceof Error ? err.message : "Could not remove the endpoint");
+                            }
+                          }}
+                        >
+                          Remove
+                        </Button>
+                      ) : (
                         <Button
                           size="sm"
                           variant="ghost"

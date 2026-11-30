@@ -554,6 +554,40 @@ func TestOperatorRevokeAllowsAFreshIdentity(t *testing.T) {
 	}
 }
 
+// TestOperatorDeleteRemovesOnlyRevokedAgents pins the removal lifecycle at the
+// store level: active refused, revoked removed together with its events.
+func TestOperatorDeleteRemovesOnlyRevokedAgents(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	ag, _, err := st.Enroll(ctx, "web09", "", "0.1.6", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Checkin(ctx, ag.ID, Checkin{State: "idle", Phase: "idle", Percent: 100, Message: "booted"}); err != nil {
+		t.Fatal(err)
+	}
+	// Active endpoint: refused, still present, events intact.
+	if err := st.Delete(ctx, ag.ID); !errors.Is(err, ErrNotRevoked) {
+		t.Fatalf("delete active = %v, want ErrNotRevoked", err)
+	}
+	// Revoke, then delete: row and events are gone.
+	if err := st.Revoke(ctx, ag.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Delete(ctx, ag.ID); err != nil {
+		t.Fatalf("delete revoked: %v", err)
+	}
+	if _, err := st.Get(ctx, ag.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get after delete = %v, want ErrNotFound", err)
+	}
+	if ev, err := st.Events(ctx, ag.ID, 10); err != nil || len(ev) != 0 {
+		t.Fatalf("events after delete = %d %v, want none", len(ev), err)
+	}
+	if err := st.Delete(ctx, ag.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("delete twice = %v, want ErrNotFound", err)
+	}
+}
+
 // TestTaskLeaseReturnsWorkFromADeadAgent keeps a killed agent from wedging the
 // queue: a claimed task that is never reported back becomes claimable again.
 func TestTaskLeaseReturnsWorkFromADeadAgent(t *testing.T) {

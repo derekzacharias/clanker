@@ -1107,6 +1107,8 @@ export const api = {
     request<{ cancelled: number }>(`/api/agents/${encodeURIComponent(id)}/scan/cancel`, { method: "POST" }),
   revokeAgent: (id: string) =>
     request<{ revoked: string }>(`/api/agents/${encodeURIComponent(id)}/revoke`, { method: "POST" }),
+  removeAgent: (id: string) =>
+    request<{ removed: string }>(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" }),
   // Enrollment tokens are single-use and expire, so they are minted on demand.
   mintEnrollToken: (label?: string) =>
     request<{
