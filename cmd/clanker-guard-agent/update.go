@@ -156,14 +156,15 @@ func maybeAutoUpdate(cfg agent.Config, exePath string) bool {
 func maybePullIntel(cfg agent.Config) {
 	now := time.Now()
 	cachePath := scan.DefaultCachePath()
+	var cacheAge time.Duration
+	var cacheExists bool
 	if st, err := os.Stat(cachePath); err == nil {
-		age := now.Sub(st.ModTime())
-		if age < 7*24*time.Hour && cfg.LastIntelPull.IsZero() {
-			return // fresh enough
-		}
-		if !cfg.LastIntelPull.IsZero() && now.Sub(cfg.LastIntelPull) < 24*time.Hour {
-			return // tried today; do not hammer the server
-		}
+		cacheExists = true
+		cacheAge = now.Sub(st.ModTime())
+	}
+	datasetPresent, _ := intelDatasetPresentAt(cachePath)
+	if !intelRefreshDue(cfg, cacheExists, cacheAge, datasetPresent, now) {
+		return
 	}
 	cfg.LastIntelPull = now
 	if err := agent.SaveConfig(agent.ConfigPath(), cfg); err != nil {
@@ -179,6 +180,24 @@ func maybePullIntel(cfg agent.Config) {
 	if res.Pulled {
 		fmt.Fprintf(os.Stderr, "intelligence snapshot installed from %s (%d bytes)\n", cfg.Server, res.Bytes)
 	}
+}
+
+// intelRefreshDue decides whether the intelligence cache needs a refresh.
+// A fresh FILE is not a fresh DATASET: a first scan creates an empty cache
+// database, and skipping the pull because of that file left endpoints
+// matching against nothing forever. When the dataset is missing, always try —
+// including retrying a pull that failed earlier today.
+func intelRefreshDue(cfg agent.Config, cacheExists bool, cacheAge time.Duration, datasetPresent bool, now time.Time) bool {
+	if datasetPresent {
+		if cacheExists && cacheAge < 7*24*time.Hour && cfg.LastIntelPull.IsZero() {
+			return false // fresh enough and actually holds data
+		}
+		if !cfg.LastIntelPull.IsZero() && now.Sub(cfg.LastIntelPull) < 24*time.Hour {
+			return false // tried today and the dataset is fine
+		}
+		return true // stale or due for the weekly refresh
+	}
+	return true // no dataset: pull now, every time, until it succeeds
 }
 
 func cacheOrDefault(p string) string {

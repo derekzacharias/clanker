@@ -4,6 +4,7 @@ import (
 	"context"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
@@ -65,5 +66,38 @@ func TestIntelDatasetPresentDistinguishesDataFromFile(t *testing.T) {
 	st2.Close()
 	if present, err := intelDatasetPresentAt(cachePath); err != nil || !present {
 		t.Fatalf("seeded cache: present=%v err=%v, want true", present, err)
+	}
+}
+
+// TestIntelRefreshDuePinsDatasetAwareness pins the second half of the rescue
+// fix: a fresh cache FILE with no dataset must still trigger a pull, and a
+// pull that failed earlier today must be retried while the dataset is missing.
+func TestIntelRefreshDuePinsDatasetAwareness(t *testing.T) {
+	now := time.Now()
+	freshFile := 1 * time.Hour
+	staleFile := 8 * 24 * time.Hour
+	cases := []struct {
+		name     string
+		cfg      agent.Config
+		exists   bool
+		age      time.Duration
+		present  bool
+		want     bool
+	}{
+		{"dataset fresh, never pulled", agent.Config{}, true, freshFile, true, false},
+		{"dataset fresh, pulled recently", agent.Config{LastIntelPull: now.Add(-1 * time.Hour)}, true, freshFile, true, false},
+		{"dataset stale, never pulled", agent.Config{}, true, staleFile, true, true},
+		{"dataset stale, pulled long ago", agent.Config{LastIntelPull: now.Add(-48 * time.Hour)}, true, staleFile, true, true},
+		// The regression: an empty cache file from a first scan is not data.
+		{"empty file, never pulled", agent.Config{}, true, freshFile, false, true},
+		{"empty file, failed pull earlier today", agent.Config{LastIntelPull: now.Add(-1 * time.Hour)}, true, freshFile, false, true},
+		{"no file at all", agent.Config{}, false, 0, false, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := intelRefreshDue(tc.cfg, tc.exists, tc.age, tc.present, now); got != tc.want {
+				t.Fatalf("intelRefreshDue = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
