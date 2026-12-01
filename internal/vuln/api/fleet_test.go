@@ -1379,16 +1379,15 @@ func TestAgentArtifactMirrorPinsTheFallbackPath(t *testing.T) {
 	h := srv.Handler()
 	_, token := enrollAgent(t, srv, "mirror01")
 
-	// Without a credential: refused by the auth middleware.
-	if rec := request(t, h, "GET", "/api/agent/download/v0.4.12/SHA256SUMS", "", nil); rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauthenticated mirror = %d, want 401", rec.Code)
+	// Public like the origin itself: installers need it before enrollment.
+	if rec := request(t, h, "GET", "/api/agent/download/v0.4.12/SHA256SUMS", "", nil); rec.Code != 200 {
+		t.Fatalf("mirror = %d: %s", rec.Code, rec.Body.String())
 	}
-	// Agent bearer: proxied from the origin.
 	if rec := request(t, h, "GET", "/api/agent/download/v0.4.12/SHA256SUMS", "", agentHeaders(token)); rec.Code != 200 {
 		t.Fatalf("mirror = %d: %s", rec.Code, rec.Body.String())
 	}
-	if upstreamHits != 1 {
-		t.Fatalf("upstream hits = %d, want 1", upstreamHits)
+	if upstreamHits != 2 {
+		t.Fatalf("upstream hits = %d, want 2 (public and bearer requests)", upstreamHits)
 	}
 	// Malicious path parameters never reach the origin.
 	for _, path := range []string{
@@ -1400,7 +1399,7 @@ func TestAgentArtifactMirrorPinsTheFallbackPath(t *testing.T) {
 			t.Fatalf("path %s = %d, want 400", path, rec.Code)
 		}
 	}
-	if upstreamHits != 1 {
+	if upstreamHits != 2 {
 		t.Fatalf("rejected paths hit the upstream: %d", upstreamHits)
 	}
 }

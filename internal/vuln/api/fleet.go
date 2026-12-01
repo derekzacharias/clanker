@@ -811,10 +811,11 @@ var releaseArtifactName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
 // manifest signature and the SHA-256 itself, so the mirror can carry
 // integrity, never authority.
 func (s *Server) handleAgentArtifactDownload(w http.ResponseWriter, r *http.Request) {
-	ag, ok := s.agentFromRequest(w, r)
-	if !ok {
-		return
-	}
+	// Release assets are public artifacts (anyone can fetch them from the
+	// pinned GitHub origin), so the mirror is public too: installers need it
+	// before enrollment exists, and pre-mirror agent builds have no other
+	// path when the origin is edge-blocked. Path validation keeps this from
+	// becoming a general-purpose proxy.
 	version := r.PathValue("version")
 	asset := r.PathValue("asset")
 	if !releaseArtifactName.MatchString(version) || !releaseArtifactName.MatchString(asset) {
@@ -845,7 +846,7 @@ func (s *Server) handleAgentArtifactDownload(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusBadGateway, "mirror_error", fmt.Sprintf("release origin returned HTTP %d", res.StatusCode))
 		return
 	}
-	s.log.Info("agent artifact mirrored", "agent", ag.ID, "asset", asset, "version", version, "remote", s.clientIP(r))
+	s.log.Info("release artifact mirrored", "asset", asset, "version", version, "remote", s.clientIP(r))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", res.Header.Get("Content-Length"))
 	_, _ = io.Copy(w, res.Body)
