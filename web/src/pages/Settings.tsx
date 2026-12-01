@@ -515,20 +515,6 @@ function AgentsTab() {
               </span>
             )}
               </div>
-              {wantWatch ? (
-                <div className="rounded-md border border-border bg-surface-2 p-3 text-xs text-muted">
-                  <p className="font-medium text-fg">Nothing else to do after the install</p>
-                  <p className="mt-1">
-                    The installer enrolls the endpoint, runs one assessment and installs a background service
-                    (systemd user unit on Linux, LaunchAgent on macOS, logon task on Windows). The endpoint is online
-                    from then on — no unit files to write, no commands to schedule.
-                  </p>
-                  <p className="mt-1">
-                    Remove it at any time with <span className="mono">clanker-guard-agent uninstall --yes</span>, which
-                    stops and deletes the service too.
-                  </p>
-                </div>
-              ) : null}
             </>
           ) : (
             <>
@@ -547,16 +533,6 @@ function AgentsTab() {
               </div>
             </>
           )}
-          <div className="rounded-md border border-border bg-surface-2 p-3 text-xs text-muted">
-            <p className="font-medium text-fg">What the agent sends</p>
-            <p className="mt-1">
-              Package-manager metadata, OS release information and listening package metadata, plus the assessment it
-              derives from them. It sends findings and its own status (what stage it is running) to{" "}
-              <span className="mono">{data.fleet?.server_url || "this dashboard"}</span> and nowhere else; advisory
-              lookups go to api.osv.dev. It never uploads files, credentials or documents, and the server cannot ask it to
-              run anything. Uninstall with <span className="mono">clanker-guard-agent uninstall --yes</span>.
-            </p>
-          </div>
           <p className="text-xs text-muted">{data.managed_note}</p>
         </CardBody>
       </Card>
