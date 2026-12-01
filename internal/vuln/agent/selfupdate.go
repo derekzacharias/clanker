@@ -431,6 +431,9 @@ func (u *Updater) Update(ctx context.Context, targetExe, configPath string) (Upd
 // previous process has exited and the rename succeeds. It is invoked as
 // `clanker-guard-agent update-swap --from staged --to target`.
 func RunSwapHelper(from, to string) error {
+	// On Windows the running watcher locks the target binary; stop it before
+	// renaming so the swap can succeed (off Windows this is a no-op).
+	stopRunningAgent()
 	deadline := time.Now().Add(2 * time.Minute)
 	for {
 		err := os.Rename(from, to)
