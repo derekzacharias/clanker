@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -797,4 +798,55 @@ func (s *Server) handleAgentTaskRequeue(w http.ResponseWriter, r *http.Request) 
 	}
 	s.log.Info("agent requeued interrupted work", "agent", ag.ID, "tasks", n, "remote", s.clientIP(r))
 	writeJSON(w, http.StatusOK, map[string]any{"requeued": n})
+}
+
+// releaseArtifactName bounds the mirror path parameters: only names that
+// could belong to a real release reach the upstream fetch.
+var releaseArtifactName = regexp.MustCompile(`^[A-Za-z0-9._-]{1,80}$`)
+
+// handleAgentArtifactDownload mirrors one release artifact from the pinned
+// origin to an enrolled agent. Endpoint networks sometimes get their GitHub
+// downloads blocked at the edge (HTTP 618); the server's own connection is
+// not affected, so it fetches on the agent's behalf. The agent verifies the
+// manifest signature and the SHA-256 itself, so the mirror can carry
+// integrity, never authority.
+func (s *Server) handleAgentArtifactDownload(w http.ResponseWriter, r *http.Request) {
+	ag, ok := s.agentFromRequest(w, r)
+	if !ok {
+		return
+	}
+	version := r.PathValue("version")
+	asset := r.PathValue("asset")
+	if !releaseArtifactName.MatchString(version) || !releaseArtifactName.MatchString(asset) {
+		writeError(w, http.StatusBadRequest, "invalid_artifact", "artifact or version name is not a release name")
+		return
+	}
+	base := strings.TrimRight(s.opts.ReleaseBase, "/")
+	if base == "" {
+		writeError(w, http.StatusServiceUnavailable, "no_release_base", "this server has no release origin configured")
+		return
+	}
+	upstream := fmt.Sprintf("%s/download/%s/%s", base, version, asset)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, upstream, nil)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "mirror_error", err.Error())
+		return
+	}
+	req.Header.Set("User-Agent", "clanker-guard-server/artifact-mirror")
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, "mirror_error", "could not reach the release origin: "+err.Error())
+		return
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		writeError(w, http.StatusBadGateway, "mirror_error", fmt.Sprintf("release origin returned HTTP %d", res.StatusCode))
+		return
+	}
+	s.log.Info("agent artifact mirrored", "agent", ag.ID, "asset", asset, "version", version, "remote", s.clientIP(r))
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("Content-Length", res.Header.Get("Content-Length"))
+	_, _ = io.Copy(w, res.Body)
 }

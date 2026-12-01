@@ -74,6 +74,12 @@ type Updater struct {
 	RestartWatch func(exePath, configPath string) error
 	// Swapper replaces the running binary (platform-specific).
 	Swapper func(temp, target string) error
+	// MirrorBase and MirrorToken route downloads through the enrolled server
+	// when the direct origin is blocked at the network edge. The manifest
+	// signature and SHA-256 checks still run, so the mirror can never add
+	// authority — only transport.
+	MirrorBase  string
+	MirrorToken string
 }
 
 // UpdateResult reports what one update attempt did.
@@ -226,11 +232,48 @@ func (u *Updater) get(ctx context.Context, url string) ([]byte, error) {
 		if res.StatusCode < 500 {
 			return nil, lastErr // a 4xx answer will not change on retry
 		}
+		// Edge blocks (5xx/6xx, GitHub's 618 among them) can persist much
+		// longer than a retry window. The enrolled server's mirror fetches
+		// the same URL from its own network and streams it back.
+		if u.MirrorBase != "" && attempt == 3 {
+			if mirrored, merr := u.getMirrored(ctx, url); merr == nil {
+				return mirrored, nil
+			}
+		}
 		if attempt < 3 {
 			time.Sleep(time.Duration(attempt) * 2 * time.Second)
 		}
 	}
 	return nil, lastErr
+}
+
+// getMirrored downloads through the enrolled server: the agent asks its own
+// server to fetch the blocked asset on its behalf. Verification still happens
+// locally against the pinned key and checksums.
+func (u *Updater) getMirrored(ctx context.Context, url string) ([]byte, error) {
+	rel := strings.TrimPrefix(strings.TrimPrefix(url, u.base()), "/")
+	rel = strings.TrimPrefix(rel, "download/")
+	if rel == "" || rel == url {
+		return nil, errors.New("not a release asset URL")
+	}
+	mirror := fmt.Sprintf("%s/api/agent/download/%s", strings.TrimRight(u.MirrorBase, "/"), rel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, mirror, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "clanker-guard-agent/selfupdate")
+	if u.MirrorToken != "" {
+		req.Header.Set("Authorization", "Bearer "+u.MirrorToken)
+	}
+	res, err := u.client().Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("mirror download failed: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("mirror download returned HTTP %d", res.StatusCode)
+	}
+	return io.ReadAll(io.LimitReader(res.Body, 128<<20))
 }
 
 // verifyManifest checks the Ed25519 signature over SHA256SUMS.

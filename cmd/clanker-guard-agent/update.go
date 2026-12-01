@@ -37,6 +37,10 @@ func cmdUpdate(args []string) int {
 	updater := &agent.Updater{
 		ReleaseBase: firstNonEmpty(*base, cfg.ReleaseBase),
 		Version:     version,
+		// When the direct origin is edge-blocked, the enrolled server can
+		// fetch on the agent's behalf; verification still happens locally.
+		MirrorBase:  cfg.Server,
+		MirrorToken: cfg.Token,
 		Logf:        func(format string, a ...any) { fmt.Fprintf(os.Stderr, format+"\n", a...) },
 	}
 	ctx := context.Background()

@@ -1350,3 +1350,57 @@ func assetListed(t *testing.T, h http.Handler, host string) bool {
 	}
 	return false
 }
+
+// TestAgentArtifactMirrorPinsTheFallbackPath pins the download mirror: an
+// enrolled agent can fetch a release asset through the server, path
+// parameters are validated, and unauthenticated requests are refused.
+func TestAgentArtifactMirrorPinsTheFallbackPath(t *testing.T) {
+	// Upstream origin faked with a local server.
+	var upstreamHits int
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		if r.URL.Path != "/releases/download/v0.4.12/SHA256SUMS" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte("deadbeef  clanker-guard-agent_linux_amd64"))
+	}))
+	defer upstream.Close()
+
+	srv, err := New(Options{DisableBackgroundJobs: true,
+		CachePath: filepath.Join(t.TempDir(), "intel.db"),
+		Token:     "dash-token",
+		ReleaseBase: upstream.URL + "/releases",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Close()
+	h := srv.Handler()
+	_, token := enrollAgent(t, srv, "mirror01")
+
+	// Without a credential: refused by the auth middleware.
+	if rec := request(t, h, "GET", "/api/agent/download/v0.4.12/SHA256SUMS", "", nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated mirror = %d, want 401", rec.Code)
+	}
+	// Agent bearer: proxied from the origin.
+	if rec := request(t, h, "GET", "/api/agent/download/v0.4.12/SHA256SUMS", "", agentHeaders(token)); rec.Code != 200 {
+		t.Fatalf("mirror = %d: %s", rec.Code, rec.Body.String())
+	}
+	if upstreamHits != 1 {
+		t.Fatalf("upstream hits = %d, want 1", upstreamHits)
+	}
+	// Malicious path parameters never reach the origin.
+	for _, path := range []string{
+		"/api/agent/download/..%2F..%2Fetc/SHA256SUMS",
+		"/api/agent/download/v0.4.12/..%2F..%2Fintel.db",
+		"/api/agent/download/v0.4.12/%20",
+	} {
+		if rec := request(t, h, "GET", path, "", agentHeaders(token)); rec.Code != http.StatusBadRequest {
+			t.Fatalf("path %s = %d, want 400", path, rec.Code)
+		}
+	}
+	if upstreamHits != 1 {
+		t.Fatalf("rejected paths hit the upstream: %d", upstreamHits)
+	}
+}

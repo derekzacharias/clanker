@@ -372,6 +372,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/tasks/claim", s.handleAgentClaimTask)
 	s.mux.HandleFunc("POST /api/agents/tasks/complete", s.handleAgentCompleteTask)
 	s.mux.HandleFunc("POST /api/agents/tasks/requeue", s.handleAgentTaskRequeue)
+	s.mux.HandleFunc("GET /api/agent/download/{version}/{asset}", s.handleAgentArtifactDownload)
 	s.mux.HandleFunc("GET /api/agents/{id}/events", s.handleAgentEvents)
 	s.mux.HandleFunc("POST /api/agents/enroll-token", s.handleEnrollTokenRotate)
 	// Kept as an alias so existing tooling keeps working; both mint a new token.
@@ -423,7 +424,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 		// Liveness and the sign-in endpoints are unauthenticated on purpose: the
 		// login page has to reach them before a session exists. None of them
 		// exposes assessment data.
-		needsAuth := strings.HasPrefix(r.URL.Path, "/api/") && !publicAPIPaths[r.URL.Path]
+		needsAuth := strings.HasPrefix(r.URL.Path, "/api/") && !publicPath(r.URL.Path)
 		if needsAuth && s.authRequired() {
 			method, sess := s.authenticate(r)
 			switch {
@@ -467,8 +468,21 @@ type statusRecorder struct {
 	status int
 }
 
-func (r *statusRecorder) WriteHeader(code int) {
-	r.status = code
+// publicPath matches the public-API allowlist, including wildcard entries
+// that end in "/" (e.g. the agent artifact mirror under /api/agent/download/).
+func publicPath(p string) bool {
+	if publicAPIPaths[p] {
+		return true
+	}
+	for k := range publicAPIPaths {
+		if strings.HasSuffix(k, "/") && strings.HasPrefix(p, k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *statusRecorder) WriteHeader(code int) {	r.status = code
 	r.ResponseWriter.WriteHeader(code)
 }
 

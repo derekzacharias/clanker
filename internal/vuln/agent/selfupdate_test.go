@@ -272,3 +272,44 @@ func TestGetRetriesTransientFailures(t *testing.T) {
 		t.Fatalf("4xx calls = %d, want 1 (no retry)", calls)
 	}
 }
+
+// TestGetMirroredFallsBackToTheServer pins the mirror path: a 618 edge block
+// on the direct origin is answered by the enrolled server's mirror, with the
+// agent bearer attached, and the result is used in place of the blocked
+// download.
+func TestGetMirroredFallsBackToTheServer(t *testing.T) {
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(618)
+	}))
+	defer blocked.Close()
+
+	var mirrorCalls int
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorCalls++
+		if r.URL.Path != "/api/agent/download/v0.4.13/SHA256SUMS" {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer enroll-token" {
+			t.Errorf("mirror request missing agent bearer")
+		}
+		w.Write([]byte("manifest-bytes"))
+	}))
+	defer mirror.Close()
+
+	u := &Updater{
+		ReleaseBase: blocked.URL + "/releases",
+		MirrorBase:  mirror.URL,
+		MirrorToken: "enroll-token",
+	}
+	got, err := u.get(context.Background(), blocked.URL+"/releases/download/v0.4.13/SHA256SUMS")
+	if err != nil {
+		t.Fatalf("mirrored get = %v", err)
+	}
+	if string(got) != "manifest-bytes" {
+		t.Fatalf("got %q", got)
+	}
+	if mirrorCalls != 1 {
+		t.Fatalf("mirror calls = %d, want 1", mirrorCalls)
+	}
+}
