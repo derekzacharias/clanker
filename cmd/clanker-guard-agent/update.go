@@ -58,7 +58,7 @@ func cmdUpdate(args []string) int {
 		var answer string
 		fmt.Fscanln(os.Stdin, &answer)
 		if answer != "y" && answer != "Y" && answer != "yes" {
-			fmt.Println("cancelled")
+			fmt.Println("cancelled: nothing was installed; re-run with --yes to install without asking")
 			return 0
 		}
 	}
