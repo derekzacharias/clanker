@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"sync"
 	"os"
 	"path/filepath"
 	"time"
@@ -154,10 +155,17 @@ func maybeAutoUpdate(cfg agent.Config, exePath string) bool {
 	return res.Updated
 }
 
+// pullMu serialises intelligence pulls. Without it a watcher-start rescue
+// pull and a pre-scan pull can run concurrently and write the same cache
+// file, which makes the scan's own reads of that file block or fail.
+var pullMu sync.Mutex
+
 // maybePullIntel refreshes the intelligence cache from the enrolled server
 // when it is missing or older than a week. Failures are loud but never fatal:
 // the endpoint keeps working with whatever dataset it has.
 func maybePullIntel(cfg agent.Config) {
+	pullMu.Lock()
+	defer pullMu.Unlock()
 	now := time.Now()
 	cachePath := scan.DefaultCachePath()
 	var cacheAge time.Duration

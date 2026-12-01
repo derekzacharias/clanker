@@ -164,11 +164,14 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task) {
 	}
 	// Never scan against an empty dataset: if the startup rescue pull did
 	// not run (or failed), try again right here so the report has real
-	// intelligence behind it. maybePullIntel has its own freshness and
-	// backoff guards, so this cannot hammer the server.
+	// intelligence behind it. The pull is serialised and guarded, and the
+	// dashboard sees exactly what is happening instead of a scan that looks
+	// stuck at 85%.
 	if !intelDatasetPresent() {
+		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 40, Message: "pulling the intelligence snapshot", Version: version})
 		fmt.Fprintf(os.Stderr, "task %s: intelligence dataset missing; pulling before scanning\n", task.ID)
 		maybePullIntel(cfg)
+		_ = client.Checkin(ctx, agent.Status{State: "scanning", Phase: "intelligence", Percent: 55, Message: "intelligence snapshot ready", Version: version})
 	}
 	res, err := scan.Run(ctx, scan.Options{
 		Format:      "json",

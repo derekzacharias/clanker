@@ -843,6 +843,15 @@ function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
                       </span>
                     </span>
                     <span className="flex items-center gap-2">
+                      {status === "done" ? (
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => navigate(`/vulnerabilities?q=${encodeURIComponent(agent.host)}`)}
+                        >
+                          Findings
+                        </Button>
+                      ) : null}
                       {status === "queued" && !agent.watching ? (
                         <CopyButton value="clanker-guard-agent watch" label="Copy the command that makes this endpoint reachable" />
                       ) : null}

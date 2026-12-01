@@ -175,3 +175,33 @@ describe("endpoint scan", () => {
     expect(await screen.findByText(/No endpoints are enrolled yet/i)).toBeInTheDocument();
   });
 });
+
+  it("offers a Findings button for each endpoint whose scan finished", async () => {
+    const finished = JSON.parse(JSON.stringify(agents));
+    finished.fleet.enrolled[0].task = {
+      id: "TASK-1", agent_id: "AGT-1", kind: "scan", status: "done", report_id: "SCAN-9",
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/agents")) {
+        return new Response(JSON.stringify(finished), { status: 200 });
+      }
+      if (url.startsWith("/api/meta")) {
+        return new Response(JSON.stringify({ tool: "clanker-guard", capabilities: {} }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: "not found" }), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    render(<NewScan />);
+
+    // Walk the real flow: pick the endpoint scan, select web01, start it.
+    await userEvent.click(screen.getByRole("button", { name: /Endpoint Scan/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
+    await screen.findByText("web01");
+    await userEvent.click(screen.getByRole("checkbox", { name: /web01/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Continue$/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Start Scan/i }));
+
+    const button = await screen.findByRole("button", { name: "Findings" });
+    expect(button).toBeInTheDocument();
+  });
