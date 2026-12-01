@@ -199,21 +199,38 @@ func (u *Updater) downloadURL(tag, asset string) string {
 	return fmt.Sprintf("%s/download/%s/%s", u.base(), tag, asset)
 }
 
+// get downloads a release asset with bounded retries. Release edges
+// (GitHub included) transiently refuse requests with 5xx/6xx codes; one
+// blocked request must not abort an otherwise valid update.
 func (u *Updater) get(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("User-Agent", "clanker-guard-agent/selfupdate")
+		res, err := u.client().Do(req)
+		if err != nil {
+			return nil, fmt.Errorf("download failed: %w", err)
+		}
+		body, rerr := io.ReadAll(io.LimitReader(res.Body, 128<<20))
+		res.Body.Close()
+		if rerr != nil {
+			return nil, rerr
+		}
+		if res.StatusCode == http.StatusOK {
+			return body, nil
+		}
+		lastErr = fmt.Errorf("download of %s returned HTTP %d", url, res.StatusCode)
+		if res.StatusCode < 500 {
+			return nil, lastErr // a 4xx answer will not change on retry
+		}
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt) * 2 * time.Second)
+		}
 	}
-	req.Header.Set("User-Agent", "clanker-guard-agent/selfupdate")
-	res, err := u.client().Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("download failed: %w", err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download of %s returned HTTP %d", url, res.StatusCode)
-	}
-	return io.ReadAll(io.LimitReader(res.Body, 128<<20))
+	return nil, lastErr
 }
 
 // verifyManifest checks the Ed25519 signature over SHA256SUMS.

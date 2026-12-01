@@ -236,3 +236,39 @@ func TestVerifyManifestAcceptsSPKIPinnedKey(t *testing.T) {
 		t.Fatal("a signature from another key must be refused")
 	}
 }
+
+// TestGetRetriesTransientFailures pins the retry behaviour: a transient 6xx
+// (GitHub edge blocks) is retried and succeeds; a 4xx is not retried.
+func TestGetRetriesTransientFailures(t *testing.T) {
+	var calls int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if calls < 3 {
+			w.WriteHeader(618)
+			return
+		}
+		w.Write([]byte("ok"))
+	}))
+	defer srv.Close()
+	u := &Updater{}
+	got, err := u.get(context.Background(), srv.URL)
+	if err != nil || string(got) != "ok" {
+		t.Fatalf("get = %q %v, want ok", got, err)
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3", calls)
+	}
+
+	calls = 0
+	notFound := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		http.NotFound(w, r)
+	}))
+	defer notFound.Close()
+	if _, err := u.get(context.Background(), notFound.URL); err == nil {
+		t.Fatal("404 must fail")
+	}
+	if calls != 1 {
+		t.Fatalf("4xx calls = %d, want 1 (no retry)", calls)
+	}
+}
