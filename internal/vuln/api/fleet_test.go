@@ -1370,7 +1370,8 @@ func TestAgentArtifactMirrorPinsTheFallbackPath(t *testing.T) {
 	srv, err := New(Options{DisableBackgroundJobs: true,
 		CachePath: filepath.Join(t.TempDir(), "intel.db"),
 		Token:     "dash-token",
-		ReleaseBase: upstream.URL + "/releases",
+		// Deliberately versioned, as the deploy configures it.
+		ReleaseBase: upstream.URL + "/releases/download/v0.4.12",
 	})
 	if err != nil {
 		t.Fatal(err)

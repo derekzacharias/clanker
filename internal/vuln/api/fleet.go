@@ -827,6 +827,12 @@ func (s *Server) handleAgentArtifactDownload(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusServiceUnavailable, "no_release_base", "this server has no release origin configured")
 		return
 	}
+	// The configured base may already include .../releases/download/vX.Y.Z
+	// (that is what installers consume). Derive the origin root so the
+	// mirror never doubles the path.
+	if i := strings.Index(base, "/releases/download/"); i >= 0 {
+		base = base[:i] + "/releases"
+	}
 	upstream := fmt.Sprintf("%s/download/%s/%s", base, version, asset)
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Minute)
 	defer cancel()
