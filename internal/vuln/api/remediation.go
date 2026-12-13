@@ -56,9 +56,15 @@ func (s *Server) reconcileReport(rep model.Report) {
 	// failed inventory or a cancelled stage must never move findings toward
 	// resolution, so absences are only reconciled when the report has no
 	// errors.
-	if len(rep.Metadata.Errors) > 0 {
-		s.log.Info("remediation absences skipped", "report", rep.ReportID,
-			"reason", "incomplete assessment")
+	// Only an explicit, complete coverage verdict may move findings toward
+	// resolution. A report without one (older producers) proves nothing about
+	// what is absent, so its absences are not reconciled either.
+	if len(rep.Metadata.Errors) > 0 || rep.Metadata.Complete == nil || !*rep.Metadata.Complete {
+		reason := "incomplete assessment"
+		if rep.Metadata.Complete == nil {
+			reason = "coverage not declared by the producer"
+		}
+		s.log.Info("remediation absences skipped", "report", rep.ReportID, "reason", reason)
 		return
 	}
 	assets := map[string]bool{rep.Metadata.Host: true}
@@ -481,6 +487,16 @@ func (s *Server) handleRemediationVerify(w http.ResponseWriter, r *http.Request)
 					rec.ID, item.Asset))
 			return
 		}
+	}
+	// Verification needs an assessment that covered what it was asked to. A
+	// partial assessment cannot show that a fix worked: its absences are not evidence.
+	if _, vrep, verr := s.store.AssessmentByID(r.Context(), rec.ID); verr != nil {
+		writeError(w, http.StatusConflict, "verification_report_unreadable", verr.Error())
+		return
+	} else if vrep.Metadata.Complete == nil || !*vrep.Metadata.Complete {
+		writeError(w, http.StatusConflict, "verification_report_incomplete",
+			"the assessment that would verify this fix does not declare complete coverage; run a complete scan")
+		return
 	}
 	updated, err := s.remediate.MarkVerified(r.Context(), item.ID, rec.ID)
 	if err != nil {

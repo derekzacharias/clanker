@@ -347,6 +347,8 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		Scope:           in.Scope,
 		DetectionPolicy: policyNotesFor(engine.PolicyNotes(), ruleID),
 	})
+	complete, reasons := completenessOf(incomplete, errors, in.Inventory.Windows)
+	applyCompleteness(&rep, complete, reasons)
 
 	rec := model.RunRecord{
 		ID:           rep.ReportID,
@@ -379,6 +381,35 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		ExitCode:   report.ExitCode(rep, incomplete),
 		Incomplete: incomplete,
 	}, nil
+}
+
+// completenessOf decides whether a finished assessment covered everything it
+// was asked to. Any pipeline incompleteness or recorded error makes it
+// incomplete, and so does a Windows host whose Update Agent did not run:
+// that is a required check whose result is unknown, not an optional skip.
+// applyCompleteness records the verdict on a report. An incomplete report keeps
+// its new observations, but it cannot claim a finding is resolved: absence from
+// a partial assessment is not evidence of a fix.
+func applyCompleteness(rep *model.Report, complete bool, reasons []string) {
+	rep.Metadata.Complete = &complete
+	rep.Metadata.IncompleteReasons = reasons
+	if !complete && rep.Delta != nil {
+		rep.Delta.ResolvedFindings = nil
+	}
+}
+
+func completenessOf(incomplete bool, errs []string, win *model.WindowsState) (bool, []string) {
+	var reasons []string
+	if incomplete {
+		reasons = append(reasons, "the assessment pipeline reported an incomplete run")
+	}
+	for _, e := range errs {
+		reasons = append(reasons, "error: "+e)
+	}
+	if win != nil && !strings.EqualFold(strings.TrimSpace(win.WUAStatus), "ok") {
+		reasons = append(reasons, "the Windows Update Agent did not run, so missing security updates were not assessed")
+	}
+	return len(reasons) == 0, reasons
 }
 
 func appendUnique(base []string, extra ...string) []string {
@@ -1021,7 +1052,9 @@ const msrcMaxAge = 24 * time.Hour
 // when they are missing or a day old, bounded, and records what happened either way.
 func ensureWindowsAdvisories(ctx context.Context, store *intel.Store, opts Options, in *pipelineInput) {
 	if opts.Offline {
-		in.ExtraErrors = append(in.ExtraErrors,
+		// An offline refresh is an optional skip, not missing required work: the
+		// cached advisories are used and the limitation is stated. It is not an error.
+		in.ExtraLimitations = append(in.ExtraLimitations,
 			"Microsoft advisories were not refreshed because this scan is offline; Windows update findings "+
 				"use whatever advisory data was already cached")
 		return

@@ -77,12 +77,12 @@ func TestIntelRefreshDuePinsDatasetAwareness(t *testing.T) {
 	freshFile := 1 * time.Hour
 	staleFile := 8 * 24 * time.Hour
 	cases := []struct {
-		name     string
-		cfg      agent.Config
-		exists   bool
-		age      time.Duration
-		present  bool
-		want     bool
+		name    string
+		cfg     agent.Config
+		exists  bool
+		age     time.Duration
+		present bool
+		want    bool
 	}{
 		{"dataset fresh, never pulled", agent.Config{}, true, freshFile, true, false},
 		{"dataset fresh, pulled recently", agent.Config{LastIntelPull: now.Add(-1 * time.Hour)}, true, freshFile, true, false},
@@ -99,5 +99,16 @@ func TestIntelRefreshDuePinsDatasetAwareness(t *testing.T) {
 				t.Fatalf("intelRefreshDue = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestTaskDeadlineIsBounded: the watcher bounds each task so a hung scan or
+// download cannot stop the endpoint from claiming new work.
+func TestTaskDeadlineIsBounded(t *testing.T) {
+	if maxTaskDuration <= 0 {
+		t.Fatal("a task must have a deadline")
+	}
+	if maxTaskDuration > 4*time.Hour {
+		t.Fatalf("task deadline %s is too long to protect the loop", maxTaskDuration)
 	}
 }

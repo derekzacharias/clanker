@@ -37,6 +37,7 @@ const STAGES: Stage[] = [
   { name: "done", percent: 100 },
 ];
 
+import { batchSummary } from "../lib/endpointBatch";
 export default function NewScan() {
   const [step, setStep] = useState(1);
   const [kind, setKind] = useState<Kind>("local");
@@ -569,9 +570,13 @@ function TypeCard({
       onClick={onSelect}
       disabled={disabled}
       aria-pressed={selected}
+      // The selected border is also set inline: .card declares border-border in
+      // the same cascade layer as any utility override, so the highlighted
+      // border must not depend on stylesheet ordering to be visible.
+      style={selected ? { borderColor: "var(--accent)" } : undefined}
       className={cn(
         "card p-4 text-left transition-colors",
-        selected && "border-accent ring-1 ring-accent/40",
+        selected && "card-selected",
         disabled ? "cursor-not-allowed opacity-70" : "hover:border-accent/60",
       )}
     >
@@ -804,7 +809,7 @@ function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
   const rows = ids
     .map((id) => (agents ?? []).find((a) => a.id === id))
     .filter((a): a is EnrolledAgent => Boolean(a));
-  const pending = rows.some((a) => !a.task || a.task.status === "queued" || a.task.status === "running");
+  const summary = batchSummary(ids.length, rows, agents !== null);
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
@@ -882,9 +887,7 @@ function QueuedScans({ ids, onNew }: { ids: string[]; onNew: () => void }) {
             </ul>
           )}
           <p className="text-xs text-muted">
-            {pending
-              ? "A reachable endpoint starts the scan immediately. An unreachable one has no agent listening for work: run `clanker-guard-agent watch` on it (copy the command above) and the request starts the moment it connects."
-              : "Finished. The reports are in Reports and the findings are in Vulnerabilities."}
+            {summary.text}
           </p>
           <div className="flex justify-end gap-2">
             <Button onClick={() => navigate("/settings?tab=agents")}>Agent status</Button>

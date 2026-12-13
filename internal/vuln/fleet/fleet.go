@@ -461,12 +461,13 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 	}
 	now := s.now()
 	res, err := s.db.ExecContext(ctx, `UPDATE agents SET
-		state = ?, phase = ?, percent = ?, message = ?, findings = ?,
+		state = ?, phase = ?, percent = ?, message = ?,
+		findings = CASE WHEN ? = ? OR ? > 0 THEN ? ELSE findings END,
 		version = CASE WHEN ? <> '' THEN ? ELSE version END,
 		os = CASE WHEN ? <> '' THEN ? ELSE os END,
 		last_seen = ? WHERE id = ? AND revoked = 0`,
 		ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent), truncate(ci.Message, 500),
-		ci.Findings, truncate(ci.Version, 64), truncate(ci.Version, 64),
+		ci.State, StateReporting, ci.Findings, ci.Findings, truncate(ci.Version, 64), truncate(ci.Version, 64),
 		truncate(ci.OS, 120), truncate(ci.OS, 120), now.Format(time.RFC3339), agentID)
 	if err != nil {
 		return err
@@ -879,24 +880,61 @@ func (s *Store) ClaimTask(ctx context.Context, agentID string) (*Task, error) {
 	}
 	pending.Status = TaskRunning
 	pending.StartedAt = &now
+	// The claim is attempt number Attempts+1; the agent echoes it on completion.
+	pending.Attempts++
 	return pending, nil
 }
 
-// CompleteTask records the outcome of a claimed task.
+// ErrTaskNotRunning means the task exists but was never claimed (or already
+// finished), so the agent cannot report an outcome for it.
+var ErrTaskNotRunning = errors.New("task is not running for this agent")
+
+// ErrStaleAttempt means the outcome is for an earlier claim of the same task:
+// the lease expired and the work was handed out again.
+var ErrStaleAttempt = errors.New("task attempt is stale")
+
+// CompleteTask records the outcome of a claimed task without naming an attempt.
 func (s *Store) CompleteTask(ctx context.Context, agentID, taskID, status, note, reportID string) error {
+	return s.CompleteTaskAttempt(ctx, agentID, taskID, 0, status, note, reportID)
+}
+
+// CompleteTaskAttempt records the outcome of a claimed task. Only a RUNNING
+// claim can complete: a queued task has not been handed to any agent. When
+// attempt is non-zero it must match the claim that is running now, so a late
+// outcome from an obsolete attempt is refused.
+func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string, attempt int, status, note, reportID string) error {
 	if status != TaskDone && status != TaskFailed {
 		return fmt.Errorf("task status must be %q or %q", TaskDone, TaskFailed)
 	}
 	now := s.now()
 	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, report_id = ?,
 		lease_expires_at = NULL
-		WHERE id = ? AND agent_id = ? AND status IN (?, ?)`,
+		WHERE id = ? AND agent_id = ? AND status = ? AND (? = 0 OR attempts = ?)`,
 		status, now.Format(time.RFC3339), truncate(note, 500), truncate(reportID, 120),
-		taskID, agentID, TaskQueued, TaskRunning)
+		taskID, agentID, TaskRunning, attempt, attempt)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
+		var current string
+		var currentAttempts int
+		qerr := s.db.QueryRowContext(ctx, `SELECT status, attempts FROM agent_tasks WHERE id = ? AND agent_id = ?`,
+			taskID, agentID).Scan(&current, &currentAttempts)
+		if errors.Is(qerr, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if qerr != nil {
+			return qerr
+		}
+		// A claim that is running now but belongs to another attempt is stale.
+		if attempt != 0 && current == TaskRunning && currentAttempts != attempt {
+			return ErrStaleAttempt
+		}
+		// Queued means never handed to an agent: the endpoint cannot report it.
+		if current == TaskQueued {
+			return ErrTaskNotRunning
+		}
+		// Finished tasks keep their existing contract: not found as running work.
 		return ErrNotFound
 	}
 	msg := "scan finished"
@@ -914,7 +952,7 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 		limit = 10
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC LIMIT ?`, agentID, limit)
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT ?`, agentID, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -933,7 +971,7 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 // LatestTask is the newest task for an endpoint, or nil when it never had one.
 func (s *Store) LatestTask(ctx context.Context, agentID string) (*Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC LIMIT 1`, agentID)
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1`, agentID)
 	t, err := scanTask(row)
 	if errors.Is(err, ErrNotFound) {
 		return nil, nil
@@ -946,7 +984,7 @@ func (s *Store) LatestTask(ctx context.Context, agentID string) (*Task, error) {
 
 func (s *Store) pendingTask(ctx context.Context, agentID string) (*Task, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
-		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?) ORDER BY requested_at LIMIT 1`,
+		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? AND status IN (?, ?) ORDER BY requested_at, rowid LIMIT 1`,
 		agentID, TaskQueued, TaskRunning)
 	t, err := scanTask(row)
 	if errors.Is(err, ErrNotFound) {
@@ -1069,13 +1107,15 @@ func (s *Store) RequeueInterrupted(ctx context.Context, agentID string) (int, er
 func (s *Store) reapExpiredLeases(ctx context.Context) {
 	now := s.now().Format(time.RFC3339)
 	// Retry while attempts remain...
+	// Attempts count CLAIMS only (ClaimTask increments them). The reaper must not
+	// count again, or every expiry would consume two attempts of the budget.
 	_, _ = s.db.ExecContext(ctx, `UPDATE agent_tasks
-		SET status = ?, lease_expires_at = NULL, attempts = attempts + 1, note = ?
-		WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ? AND attempts + 1 < ?`,
+		SET status = ?, lease_expires_at = NULL, note = ?
+		WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ? AND attempts < ?`,
 		TaskQueued, "lease expired; requeued", TaskRunning, now, maxTaskAttempts)
 	// ...and give up afterwards, recording why rather than leaving it running forever.
 	_, _ = s.db.ExecContext(ctx, `UPDATE agent_tasks
-		SET status = ?, lease_expires_at = NULL, attempts = attempts + 1, finished_at = ?, note = ?
-		WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ? AND attempts + 1 >= ?`,
+		SET status = ?, lease_expires_at = NULL, finished_at = ?, note = ?
+		WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ? AND attempts >= ?`,
 		TaskFailed, now, "lease expired: the agent did not report back", TaskRunning, now, maxTaskAttempts)
 }
