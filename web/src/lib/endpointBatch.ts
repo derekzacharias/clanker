@@ -41,6 +41,7 @@ export async function queueBatch(
     chunks.push(unique.slice(start, start + BATCH_CHUNK));
   }
   const outcomes: EndpointBatch[] = new Array(chunks.length);
+  const batchIds = new Set<string>();
   let nextChunk = 0;
   const worker = async () => {
     for (;;) {
@@ -53,7 +54,7 @@ export async function queueBatch(
         if (!response || !Array.isArray(response.accepted) || !Array.isArray(response.errors)) {
           throw new Error("The server did not return a batch result.");
         }
-        if (response.batch_id && !result.batchId) result.batchId = response.batch_id;
+        if (response.batch_id) batchIds.add(response.batch_id);
         for (const item of response.accepted) {
           if (!item?.agent_id || !item?.task_id) {
             local.errors.push({ agentId: item?.agent_id ?? "unknown", message: "The server did not confirm this request." });
@@ -90,8 +91,11 @@ export async function queueBatch(
     if (!outcome) continue;
     result.accepted.push(...outcome.accepted);
     result.errors.push(...outcome.errors);
-    if (outcome.batchId) result.batchId = outcome.batchId;
   }
+  // A durable batch ID covers exactly one request chunk; use it only when the
+  // selection produced one batch. Multiple chunks fall back to task-ID status
+  // polling so no chunk is missed.
+  if (batchIds.size === 1) result.batchId = Array.from(batchIds)[0];
   return result;
 }
 
