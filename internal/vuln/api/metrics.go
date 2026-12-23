@@ -122,12 +122,13 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Units against findings: if this ratio stays near 1, the queue is a list, not work.
-	if groups, err := s.remediate.Groups(ctx, policy); err == nil {
-		out.Units = len(groups)
-		for _, g := range groups {
-			out.Findings += g.Items
-		}
+	// Units against findings: if this ratio stays near 1, the queue is a list,
+	// not work. Reuse the items already loaded above instead of re-reading the
+	// full remediation table.
+	groups := s.remediate.GroupItems(items)
+	out.Units = len(groups)
+	for _, g := range groups {
+		out.Findings += g.Items
 	}
 	writeJSON(w, http.StatusOK, out)
 }

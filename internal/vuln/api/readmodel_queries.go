@@ -17,6 +17,18 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 )
 
+// analystOverlayPresent reports whether any analyst review exists. When none
+// does (the common case), queries skip the LEFT JOIN and let SQLite use the
+// ordered effective/risk indexes directly. On a query error we keep the join
+// so correctness never depends on a failed optimization probe.
+func analystOverlayPresent(ctx context.Context, db *sql.DB) bool {
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM read_model_analyst)`).Scan(&n); err != nil {
+		return true
+	}
+	return n != 0
+}
+
 func (s *Server) analystStates(ctx context.Context) map[string]improve.State {
 	if s.improve == nil {
 		return nil
@@ -30,7 +42,7 @@ func (s *Server) analystStates(ctx context.Context) map[string]improve.State {
 
 func (s *Server) loadProjectedHost(ctx context.Context, host string) (*hostView, []vulnRow, bool, error) {
 	var summaryJSON, packagesJSON, finishedAt string
-	err := s.store.DB().QueryRowContext(ctx, `SELECT summary_json, packages_json, finished_at
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT summary_json, packages_json, finished_at
 		FROM read_model_hosts WHERE host = ?`, host).Scan(&summaryJSON, &packagesJSON, &finishedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil, false, nil
@@ -54,7 +66,7 @@ func (s *Server) loadProjectedHost(ctx context.Context, host string) (*hostView,
 	// read_model_findings; SQLite has max one connection and a nested query
 	// while rows are open would block until timeout.
 	states := s.analystStates(ctx)
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT r.row_json FROM read_model_findings f
+	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT r.row_json FROM read_model_findings f
 		JOIN read_model_finding_rows r ON r.finding_id = f.id
 		WHERE f.host = ? ORDER BY f.position, f.id`, host)
 	if err != nil {
@@ -85,7 +97,7 @@ func (s *Server) loadProjectedHost(ctx context.Context, host string) (*hostView,
 
 func (s *Server) loadProjectedFinding(ctx context.Context, id string) (*vulnRow, bool, error) {
 	var raw string
-	err := s.store.DB().QueryRowContext(ctx, `SELECT row_json FROM read_model_finding_rows WHERE finding_id = ?`, id).Scan(&raw)
+	err := s.store.ReadDB().QueryRowContext(ctx, `SELECT row_json FROM read_model_finding_rows WHERE finding_id = ?`, id).Scan(&raw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, false, nil
 	}
@@ -136,9 +148,8 @@ func (s *Server) handleAssetsFast(w http.ResponseWriter, r *http.Request) {
 	aggs := map[string]agg{}
 	// Apply the analyst overlay to the precomputed scanner aggregates. Overlay
 	// rows are rare (human reviews), so querying only the differing rows is cheap.
-	overlayRows, err := s.store.DB().QueryContext(ctx, `SELECT f.host, f.effective, f.severity, f.kev, a.applicability
-		FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
-		WHERE a.applicability <> '' AND a.applicability <> f.effective`)
+	db := s.store.ReadDB()
+	hasOverlay := analystOverlayPresent(ctx, db)
 	adjust := func(host, affected, severity string, kev int, sign int) {
 		a := aggs[host]
 		if !model.IsNotAffectedApplicability(affected) {
@@ -158,24 +169,34 @@ func (s *Server) handleAssetsFast(w http.ResponseWriter, r *http.Request) {
 		}
 		aggs[host] = a
 	}
-	if err != nil {
-		s.writeDatasetError(w, err)
-		return
-	}
-	for overlayRows.Next() {
-		var host, baseAffected, severity, newAffected string
-		var kev int
-		if err := overlayRows.Scan(&host, &baseAffected, &severity, &kev, &newAffected); err != nil {
+	if hasOverlay {
+		overlayRows, err := db.QueryContext(ctx, `SELECT f.host, f.effective, f.severity, f.kev, a.applicability
+			FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
+			WHERE a.applicability <> '' AND a.applicability <> f.effective`)
+		if err != nil {
+			s.writeDatasetError(w, err)
+			return
+		}
+		for overlayRows.Next() {
+			var host, baseAffected, severity, newAffected string
+			var kev int
+			if err := overlayRows.Scan(&host, &baseAffected, &severity, &kev, &newAffected); err != nil {
+				overlayRows.Close()
+				s.writeDatasetError(w, err)
+				return
+			}
+			adjust(host, baseAffected, severity, kev, -1)
+			adjust(host, newAffected, severity, kev, 1)
+		}
+		if err := overlayRows.Err(); err != nil {
 			overlayRows.Close()
 			s.writeDatasetError(w, err)
 			return
 		}
-		adjust(host, baseAffected, severity, kev, -1)
-		adjust(host, newAffected, severity, kev, 1)
+		overlayRows.Close()
 	}
-	overlayRows.Close()
 
-	hostRows, err := s.store.DB().QueryContext(ctx, `SELECT host, report_id, finished_at, tool_version, mode,
+	hostRows, err := db.QueryContext(ctx, `SELECT host, report_id, finished_at, tool_version, mode,
 		os, os_version, arch, is_container, package_count,
 		asset_findings, asset_actionable, asset_critical, asset_high, asset_kev FROM read_model_hosts`)
 	if err != nil {
@@ -430,9 +451,14 @@ func (s *Server) handleVulnerabilitiesFast(w http.ResponseWriter, r *http.Reques
 	if state.Order == "" {
 		state.Order = "desc"
 	}
-	db := s.store.DB()
-	const eff = `COALESCE(NULLIF(a.applicability,''), f.effective)`
-	const from = ` FROM read_model_findings f LEFT JOIN read_model_analyst a ON a.finding_id = f.id`
+	db := s.store.ReadDB()
+	hasOverlay := analystOverlayPresent(ctx, db)
+	eff := `f.effective`
+	from := ` FROM read_model_findings f`
+	if hasOverlay {
+		eff = `COALESCE(NULLIF(a.applicability,''), f.effective)`
+		from = ` FROM read_model_findings f LEFT JOIN read_model_analyst a ON a.finding_id = f.id`
+	}
 
 	// Facets are computed over the full projected finding set, matching the
 	// original in-memory implementation (facets describe the corpus, not the
@@ -465,38 +491,45 @@ func (s *Server) handleVulnerabilitiesFast(w http.ResponseWriter, r *http.Reques
 	catCounts := map[string]int{"os": catOS, "application": catApplication, "service": catService}
 	// Adjust applicability facets for analyst corrections (rare). Effective
 	// changes do not alter severity/category/KEV/fix-available totals.
-	overlayRows, err := db.QueryContext(ctx, `SELECT f.effective, a.applicability, f.kev, f.fixed_version <> ''
-		FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
-		WHERE a.applicability <> '' AND a.applicability <> f.effective`)
-	if err != nil {
-		s.writeDatasetError(w, err)
-		return
-	}
-	for overlayRows.Next() {
-		var baseAffected, newAffected string
-		var kev, fix int
-		if err := overlayRows.Scan(&baseAffected, &newAffected, &kev, &fix); err != nil {
+	if hasOverlay {
+		overlayRows, err := db.QueryContext(ctx, `SELECT f.effective, a.applicability, f.kev, f.fixed_version <> ''
+			FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
+			WHERE a.applicability <> '' AND a.applicability <> f.effective`)
+		if err != nil {
+			s.writeDatasetError(w, err)
+			return
+		}
+		for overlayRows.Next() {
+			var baseAffected, newAffected string
+			var kev, fix int
+			if err := overlayRows.Scan(&baseAffected, &newAffected, &kev, &fix); err != nil {
+				overlayRows.Close()
+				s.writeDatasetError(w, err)
+				return
+			}
+			appCounts[baseAffected]--
+			appCounts[newAffected]++
+			baseActive, newActive := 0, 0
+			if !model.IsNotAffectedApplicability(baseAffected) {
+				baseActive = 1
+			}
+			if !model.IsNotAffectedApplicability(newAffected) {
+				newActive = 1
+			}
+			if kev != 0 {
+				kevTotal += newActive - baseActive
+			}
+			if fix != 0 {
+				fixTotal += newActive - baseActive
+			}
+		}
+		if err := overlayRows.Err(); err != nil {
 			overlayRows.Close()
 			s.writeDatasetError(w, err)
 			return
 		}
-		appCounts[baseAffected]--
-		appCounts[newAffected]++
-		baseActive, newActive := 0, 0
-		if !model.IsNotAffectedApplicability(baseAffected) {
-			baseActive = 1
-		}
-		if !model.IsNotAffectedApplicability(newAffected) {
-			newActive = 1
-		}
-		if kev != 0 {
-			kevTotal += newActive - baseActive
-		}
-		if fix != 0 {
-			fixTotal += newActive - baseActive
-		}
+		overlayRows.Close()
 	}
-	overlayRows.Close()
 	for _, sev := range []string{"critical", "high", "medium", "low", "unknown"} {
 		facets.Severity = append(facets.Severity, countRow{Key: sev, Count: sevCounts[sev]})
 	}
@@ -588,20 +621,23 @@ func (s *Server) handleVulnerabilitiesFast(w http.ResponseWriter, r *http.Reques
 		dir = "ASC"
 	}
 	rank := "CASE f.severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 WHEN 'low' THEN 2 WHEN 'unknown' THEN 1 ELSE 0 END"
-	orderBy := "f.risk_score " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+	// f.id is the primary key, so once it is in the ORDER BY the result is
+	// already deterministic. Keeping only the indexed key + id lets SQLite use
+	// the composite indexes without a temp sort for the common risk page.
+	orderBy := "f.risk_score " + dir + ", f.id ASC"
 	switch state.Sort {
 	case "severity":
-		orderBy = rank + " " + dir + ", f.risk_score " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+		orderBy = rank + " " + dir + ", f.risk_score " + dir + ", f.id ASC"
 	case "epss":
-		orderBy = "f.epss_score " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+		orderBy = "f.epss_score " + dir + ", f.id ASC"
 	case "kev":
-		orderBy = "f.kev " + dir + ", f.risk_score " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+		orderBy = "f.kev " + dir + ", f.risk_score " + dir + ", f.id ASC"
 	case "first_seen":
-		orderBy = "f.first_seen " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+		orderBy = "f.first_seen " + dir + ", f.id ASC"
 	case "cve":
-		orderBy = "f.cve " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+		orderBy = "f.cve " + dir + ", f.id ASC"
 	case "asset":
-		orderBy = "f.asset " + dir + ", f.id ASC, f.cve ASC, f.asset ASC"
+		orderBy = "f.asset " + dir + ", f.id ASC"
 	}
 	pageArgs := append(append([]any{}, args...), limit, offset)
 	idRows, err := db.QueryContext(ctx, `SELECT f.id`+from+` WHERE `+whereSQL+` ORDER BY `+orderBy+` LIMIT ? OFFSET ?`, pageArgs...) // #nosec G202 -- from/where/order are fixed SQL fragments and generated placeholders; all values are bound parameters
@@ -751,6 +787,21 @@ func addOverviewContrib(m *overviewMetrics, sev map[string]int, c overviewContri
 	}
 }
 
+// decodeCompactStringList avoids the allocation/reflection cost of JSON
+// unmarshalling for the overwhelmingly common empty-list case across thousands
+// of projected hosts.
+func decodeCompactStringList(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return nil
+	}
+	var out []string
+	if err := json.Unmarshal([]byte(trimmed), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
 // handleOverviewFast computes the dashboard summary from precomputed host
 // aggregates plus a small top-N priority query instead of rebuilding the full
 // fleet dataset in memory.
@@ -760,7 +811,8 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 		s.writeDatasetError(w, err)
 		return
 	}
-	db := s.store.DB()
+	db := s.store.ReadDB()
+	hasOverlay := analystOverlayPresent(ctx, db)
 	removed := map[string]bool{}
 	live := map[string]bool{}
 	if s.fleet != nil {
@@ -856,15 +908,9 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 			appsAgg.AppsWithFindings += appWF
 			appsAgg.NVDMissing += appNVD
 		}
-		if err := json.Unmarshal([]byte(limJSON), &hi.limitations); err != nil {
-			hi.limitations = nil
-		}
-		if err := json.Unmarshal([]byte(errJSON), &hi.errors); err != nil {
-			hi.errors = nil
-		}
-		if err := json.Unmarshal([]byte(incJSON), &hi.incomplete); err != nil {
-			hi.incomplete = nil
-		}
+		hi.limitations = decodeCompactStringList(limJSON)
+		hi.errors = decodeCompactStringList(errJSON)
+		hi.incomplete = decodeCompactStringList(incJSON)
 		for _, l := range hi.limitations {
 			limitations[l] = true
 		}
@@ -882,36 +928,43 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 
 	// Reviewed counts every active analyst overlay on a projected finding,
 	// matching the original loop (which incremented before applicability).
-	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_model_analyst a
-		JOIN read_model_findings f ON f.id = a.finding_id`).Scan(&resp.Reviewed); err != nil {
-		s.writeDatasetError(w, err)
-		return
-	}
-	// Apply analyst overlay deltas only for rows whose effective classification
-	// actually changes.
-	ovRows, err := db.QueryContext(ctx, `SELECT f.host, f.effective, a.applicability, f.severity, f.kev, f.category, f.product
-		FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
-		WHERE a.applicability <> '' AND a.applicability <> f.effective`)
-	if err != nil {
-		s.writeDatasetError(w, err)
-		return
-	}
 	affectedAppHosts := map[string]bool{}
-	for ovRows.Next() {
-		var host, baseAff, newAff, severity, category, product string
-		var kev int
-		if err := ovRows.Scan(&host, &baseAff, &newAff, &severity, &kev, &category, &product); err != nil {
+	if hasOverlay {
+		if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_model_analyst a
+			JOIN read_model_findings f ON f.id = a.finding_id`).Scan(&resp.Reviewed); err != nil {
+			s.writeDatasetError(w, err)
+			return
+		}
+		// Apply analyst overlay deltas only for rows whose effective classification
+		// actually changes.
+		ovRows, err := db.QueryContext(ctx, `SELECT f.host, f.effective, a.applicability, f.severity, f.kev, f.category, f.product
+			FROM read_model_findings f JOIN read_model_analyst a ON a.finding_id = f.id
+			WHERE a.applicability <> '' AND a.applicability <> f.effective`)
+		if err != nil {
+			s.writeDatasetError(w, err)
+			return
+		}
+		for ovRows.Next() {
+			var host, baseAff, newAff, severity, category, product string
+			var kev int
+			if err := ovRows.Scan(&host, &baseAff, &newAff, &severity, &kev, &category, &product); err != nil {
+				ovRows.Close()
+				s.writeDatasetError(w, err)
+				return
+			}
+			addOverviewContrib(&resp.Metrics, sevCounts, overviewContribution(baseAff, severity, kev != 0, category), -1)
+			addOverviewContrib(&resp.Metrics, sevCounts, overviewContribution(newAff, severity, kev != 0, category), 1)
+			if category == "application" {
+				affectedAppHosts[host] = true
+			}
+		}
+		if err := ovRows.Err(); err != nil {
 			ovRows.Close()
 			s.writeDatasetError(w, err)
 			return
 		}
-		addOverviewContrib(&resp.Metrics, sevCounts, overviewContribution(baseAff, severity, kev != 0, category), -1)
-		addOverviewContrib(&resp.Metrics, sevCounts, overviewContribution(newAff, severity, kev != 0, category), 1)
-		if category == "application" {
-			affectedAppHosts[host] = true
-		}
+		ovRows.Close()
 	}
-	ovRows.Close()
 	for host := range affectedAppHosts {
 		var n int
 		if err := db.QueryRowContext(ctx, `SELECT COUNT(DISTINCT f.product) FROM read_model_findings f
@@ -921,7 +974,6 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 			s.writeDatasetError(w, err)
 			return
 		}
-		// Replace this host's base app_with_findings with the overlay-aware value.
 		var base int
 		_ = db.QueryRowContext(ctx, `SELECT app_with_findings FROM read_model_hosts WHERE host = ?`, host).Scan(&base)
 		appsAgg.AppsWithFindings += n - base
@@ -934,11 +986,14 @@ func (s *Server) handleOverviewFast(w http.ResponseWriter, r *http.Request) {
 		resp.Severity = append(resp.Severity, countRow{Key: sev, Count: sevCounts[sev]})
 	}
 
-	// Priority: top active findings by risk, with analyst overlay applied.
-	prioRows, err := db.QueryContext(ctx, `SELECT f.id FROM read_model_findings f
-		LEFT JOIN read_model_analyst a ON a.finding_id = f.id
-		WHERE COALESCE(NULLIF(a.applicability,''), f.effective) <> 'not_affected'
-		ORDER BY f.risk_score DESC, f.id ASC LIMIT 8`)
+	// Priority: top active findings by risk, with analyst overlay applied when present.
+	prioFrom := ` FROM read_model_findings f`
+	prioWhere := `f.effective <> 'not_affected'`
+	if hasOverlay {
+		prioFrom = ` FROM read_model_findings f LEFT JOIN read_model_analyst a ON a.finding_id = f.id`
+		prioWhere = `COALESCE(NULLIF(a.applicability,''), f.effective) <> 'not_affected'`
+	}
+	prioRows, err := db.QueryContext(ctx, `SELECT f.id`+prioFrom+` WHERE `+prioWhere+` ORDER BY f.risk_score DESC, f.id ASC LIMIT 8`)
 	if err != nil {
 		s.writeDatasetError(w, err)
 		return

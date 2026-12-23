@@ -240,3 +240,18 @@ func TestSARIFEmptyFindingsUsesEmptyResultsArray(t *testing.T) {
 		t.Fatalf("SARIF results must be an empty array, got null:\n%s", buf.String())
 	}
 }
+
+func TestGeneratedReportIDsAreUniqueForSameHostAndStart(t *testing.T) {
+	started := time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC)
+	seen := map[string]bool{}
+	for i := 0; i < 100; i++ {
+		id := newID("same-host", started)
+		if seen[id] {
+			t.Fatalf("duplicate generated report ID %q for same host/start", id)
+		}
+		seen[id] = true
+		if !strings.HasPrefix(id, "SCAN-20261223T120000Z-") || len(id) != len("SCAN-20261223T120000Z-")+8 {
+			t.Fatalf("unexpected report ID format: %q", id)
+		}
+	}
+}

@@ -94,7 +94,10 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
   results** and quick selections resolve every matching endpoint ID across all pages
   through `ids_only=1`, and `POST /api/agents/scan-batch` queues the chosen endpoints
   in bounded chunks with per-endpoint errors and one pending task per endpoint.
-  Selections survive pagination, filter changes and stepping back from Review.
+  Selections survive pagination, filter changes and stepping back from Review;
+  search inputs are debounced (200ms), and background polling pauses while the
+  browser tab is hidden. A returned `batch_id` is polled through one durable
+  batch status request instead of per-task requests.
   Asset groups come from the ownership team; tags are the ownership attributes
   (`environment:`, `service:`, `criticality:`, `exposure:`). Filters, sorting and
   pagination are performed by the server, so a 10,000-endpoint fleet does not

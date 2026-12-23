@@ -225,9 +225,12 @@ func BenchmarkReadModelVulnerabilityQuery(b *testing.B) {
 				"fixed_version": "2.0",
 			})
 			if _, err := tx.ExecContext(ctx, `INSERT INTO read_model_findings
-				(id, host, report_id, cve, asset, severity, affected, effective, category, risk_score, fixed_version, search_text, row_json)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, host, "SCAN-"+host, fmt.Sprintf("CVE-2026-%05d", i*5+j), host,
-				sev, "confirmed_applicability", "confirmed_applicability", "application", 5.0+float64(j), "2.0", id, string(raw)); err != nil {
+				(id, host, report_id, cve, asset, severity, affected, effective, category, risk_score, fixed_version, search_text)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, id, host, "SCAN-"+host, fmt.Sprintf("CVE-2026-%05d", i*5+j), host,
+				sev, "confirmed_applicability", "confirmed_applicability", "application", 5.0+float64(j), "2.0", id); err != nil {
+				b.Fatal(err)
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO read_model_finding_rows (finding_id, row_json) VALUES (?,?)`, id, string(raw)); err != nil {
 				b.Fatal(err)
 			}
 		}

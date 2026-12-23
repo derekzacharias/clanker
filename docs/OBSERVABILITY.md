@@ -37,6 +37,51 @@ Core metrics:
 | `clanker_guard_intel_last_sync_timestamp_seconds{source}` | gauge | last recorded sync per normalized source |
 | `clanker_guard_intel_snapshot{state="building"}` | gauge | snapshot build state |
 | `clanker_guard_intel_snapshot_size_bytes`, `clanker_guard_intel_snapshot_age_seconds` | gauge | current snapshot size/age |
+| `clanker_guard_http_route_requests_total{route,method,status_class}` | counter | requests by bounded routed pattern (never raw IDs/paths) |
+| `clanker_guard_http_route_request_duration_seconds_{bucket,count,sum}{route,method}` | histogram | per-route latency histogram; use `histogram_quantile(0.5|0.95|0.99, ...)` for p50/p95/p99 |
+| `clanker_guard_goroutines`, `clanker_guard_memory_alloc_bytes`, `clanker_guard_memory_sys_bytes` | gauge | runtime goroutine/heap/OS memory |
+| `clanker_guard_process_cpu_seconds_total` | counter | Unix process CPU seconds; omitted on Windows |
+| `clanker_guard_db_pool_{open,in_use,idle}_connections{pool}` | gauge | SQLite writer/reader pool state |
+| `clanker_guard_db_pool_wait_count_total{pool}`, `clanker_guard_db_pool_wait_seconds_total{pool}` | counter | SQLite connection wait count/time |
+| `clanker_guard_scan_queue_depth{status}` | gauge | endpoint scan tasks by status (queued/running/done/failed) |
+| `clanker_guard_scan_queue_oldest_seconds` | gauge | age of the oldest queued endpoint scan |
+| `clanker_guard_scan_queue_wait_seconds_{bucket,count,sum}` | histogram | requested→claimed wait time |
+| `clanker_guard_agent_reports_total` | counter | agent report ingest requests |
+| `clanker_guard_agent_report_ingest_seconds_{bucket,count,sum}` | histogram | agent report ingest duration |
+| `clanker_guard_read_model_pending`, `clanker_guard_read_model_generation` | gauge | projection backlog and current generation |
+| `clanker_guard_read_model_projections_total` | counter | completed read-model projection sweeps |
+| `clanker_guard_read_model_projection_seconds_{bucket,count,sum}` | histogram | projection sweep duration |
+| `clanker_guard_intel_cache_lookups_total{result="hit|miss"}` | counter | advisory cache lookup outcomes |
+| `clanker_guard_background_loop_failures{loop}`, `clanker_guard_background_loop_panics_total{loop}` | gauge/counter | supervised background loop failures/panics |
+
+Latency quantiles are computed from the histograms, for example:
+
+```promql
+histogram_quantile(0.50, sum by (le) (rate(clanker_guard_http_route_request_duration_seconds_bucket{route="GET /api/overview"}[5m])))
+histogram_quantile(0.95, sum by (le) (rate(clanker_guard_http_route_request_duration_seconds_bucket[5m])))
+histogram_quantile(0.99, sum by (le) (rate(clanker_guard_http_request_duration_seconds_bucket[5m])))
+```
+
+Metrics are single-process counters/gauges; in a multi-replica deployment
+aggregate by `instance` in Prometheus. No credential, hostname, finding, URL or
+query string is exposed as a label.
+
+## Profiling (disabled by default)
+
+`/api/operations/pprof/` and its named handlers (`goroutine`, `heap`, `profile`,
+`trace`, `cmdline`, `symbol`, and other Go pprof names) are registered only for
+explicit diagnostics. They are disabled unless the operator passes
+`--enable-pprof` (or `CLANKER_GUARD_ENABLE_PPROF=1`) and are always
+administrator-only (viewers/operators receive 403 even when enabled). Disabled
+requests return 404 rather than the dashboard shell. Do not enable this on a
+public or shared listener; collect profiles only for an agreed diagnostic
+window:
+
+```bash
+clanker vuln serve --enable-pprof ...
+curl -fsS -H "X-Guard-Token: $CLANKER_GUARD_TOKEN" \
+  "https://guard.example/api/operations/pprof/goroutine?debug=1"
+```
 
 Example scrape with the deployment token:
 
@@ -62,6 +107,10 @@ them before someone opens the UI.
 | HTTP server errors | `sum(rate(clanker_guard_http_requests_total{status_class="5xx"}[5m])) > 0` | Correlate `X-Request-ID` with server logs; check `/api/ready` |
 | Snapshot stale | `clanker_guard_intel_snapshot_age_seconds > 48*3600` | Check intelligence sync and snapshot build logs |
 | Scan failures/incomplete | `clanker_guard_scan_jobs{status="failed"} > 5` in a day | Review the incomplete report and coverage limitations |
+| DB writer contention | `rate(clanker_guard_db_pool_wait_seconds_total{pool="writer"}[5m]) > 0.1` or growing wait count | Check long transactions/backups and read-pool usage; project backlog `/api/meta` |
+| Scan queue backlog | `clanker_guard_scan_queue_oldest_seconds > 300` or rising `clanker_guard_scan_queue_depth{status="queued"}` | Check offline endpoints, batch queue errors, and endpoint connectivity |
+| Read-model lag | `clanker_guard_read_model_pending > 0` for > 2m | Repair failed projection/report JSON; reads return 503 rather than zeros |
+| Report ingest errors/latency | p95 `clanker_guard_agent_report_ingest_seconds` above target or loop failures > 0 | Check writer wait/backlog, report size, derivation outbox and logs |
 
 ## Audit export and SIEM shipping
 

@@ -41,3 +41,20 @@ permission) queues up to 10,000 endpoints, de-duplicates IDs and returns
 `POST /api/agents/scan-status` (read permission) returns compact status rows for
 up to 10,000 tasks. The selectors read `/api/scan-targets` fields declared in
 `contract-fields.json`.
+
+Bulk scan durability and performance: `POST /api/agents/scan-batch` returns a
+`batch_id` plus the existing accepted/errors counts. `GET /api/scan-batches/{id}`
+(read permission) returns batch metadata and current item statuses from one
+joined query; `POST /api/scan-batches/{id}/cancel` (write) cancels queued tasks
+and `POST /api/scan-batches/{id}/retry` (write) queues failed/cancelled endpoints
+as a fresh batch. `POST /api/agents/scan-status` remains supported for older
+clients and uses bounded batched queries. Batch endpoints preserve the
+one-pending-scan-per-endpoint rule.
+
+Storage and observability: SQLite uses WAL `synchronous=NORMAL` with a separate
+query-only read pool (`Store.ReadDB`); reads never mutate schema. Administrator
+metrics now include route latency histograms, DB pool wait stats, runtime and
+process gauges, scan queue/read-model backlog, cache lookups, report ingestion
+and background loop failures with fixed bounded labels. Profiling endpoints at
+`/api/operations/pprof/` require `--enable-pprof` and administrator permission;
+they return 404 when disabled. See [OBSERVABILITY.md](OBSERVABILITY.md).

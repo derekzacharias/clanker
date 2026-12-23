@@ -46,7 +46,55 @@ func DefaultRiskWeights() RiskWeights {
 	}
 }
 
+func findingCVEs(f *model.Finding) []string {
+	cves := f.Aliases
+	if len(cves) == 0 && f.VulnerabilityID != "" {
+		cves = []string{f.VulnerabilityID}
+	}
+	out := make([]string, 0, len(cves))
+	for _, id := range cves {
+		if len(id) >= 5 && id[:4] == "CVE-" {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// loadEnrichment batches KEV and EPSS lookups across every finding in one pass.
+func (e *Engine) loadEnrichment(ctx context.Context, findings []model.Finding) (map[string]intel.KEVEntry, map[string]intel.EPSSEntry) {
+	if e.Store == nil || len(findings) == 0 {
+		return nil, nil
+	}
+	var cves []string
+	seen := map[string]bool{}
+	for i := range findings {
+		if findings[i].Affected == model.ApplicabilityNotAffected {
+			continue
+		}
+		for _, id := range findingCVEs(&findings[i]) {
+			if !seen[id] {
+				seen[id] = true
+				cves = append(cves, id)
+			}
+		}
+	}
+	if len(cves) == 0 {
+		return nil, nil
+	}
+	kev, _ := e.Store.KEVForMany(ctx, cves)
+	epss, _ := e.Store.EPSSForMany(ctx, cves)
+	return kev, epss
+}
+
 func (e *Engine) enrich(ctx context.Context, f *model.Finding) {
+	if e.Store == nil || f.Affected == model.ApplicabilityNotAffected {
+		return
+	}
+	kev, epss := e.loadEnrichment(ctx, []model.Finding{*f})
+	e.enrichMaps(f, kev, epss)
+}
+
+func (e *Engine) enrichMaps(f *model.Finding, kev map[string]intel.KEVEntry, epss map[string]intel.EPSSEntry) {
 	if e.Store == nil {
 		return
 	}
@@ -63,11 +111,11 @@ func (e *Engine) enrich(ctx context.Context, f *model.Finding) {
 		if len(id) < 5 || id[:4] != "CVE-" {
 			continue
 		}
-		if kev, ok, err := e.Store.KEVFor(ctx, id); err == nil && ok {
+		if k, ok := kev[id]; ok {
 			f.CISAKEV = true
 			f.KEV = &model.KEVInfo{
-				CVEID: kev.CVEID, DateAdded: kev.DateAdded, Vendor: kev.Vendor,
-				Product: kev.Product, Name: kev.Name, Ransomware: kev.Ransomware,
+				CVEID: k.CVEID, DateAdded: k.DateAdded, Vendor: k.Vendor,
+				Product: k.Product, Name: k.Name, Ransomware: k.Ransomware,
 			}
 			break
 		}
@@ -76,8 +124,8 @@ func (e *Engine) enrich(ctx context.Context, f *model.Finding) {
 		if len(id) < 5 || id[:4] != "CVE-" {
 			continue
 		}
-		if epss, ok, err := e.Store.EPSSFor(ctx, id); err == nil && ok {
-			f.EPSS = &model.EPSS{Score: epss.Score, Percentile: epss.Percentile, Model: epss.Model, ScoreDate: epss.ScoreDate}
+		if v, ok := epss[id]; ok {
+			f.EPSS = &model.EPSS{Score: v.Score, Percentile: v.Percentile, Model: v.Model, ScoreDate: v.ScoreDate}
 			break
 		}
 	}
@@ -167,8 +215,9 @@ func round1(v float64) float64 {
 func (e *Engine) EnrichOnly(ctx context.Context, findings []model.Finding) []model.Finding {
 	out := make([]model.Finding, len(findings))
 	copy(out, findings)
+	kev, epss := e.loadEnrichment(ctx, out)
 	for i := range out {
-		e.enrich(ctx, &out[i])
+		e.enrichMaps(&out[i], kev, epss)
 		e.score(&out[i])
 	}
 	return out

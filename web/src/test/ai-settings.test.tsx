@@ -135,10 +135,14 @@ describe("AI settings", () => {
       </ToastProvider>,
     );
     const select = (await screen.findByLabelText("AI model")) as HTMLSelectElement;
-    const options = Array.from(select.options).map((o) => o.value);
-    expect(options).toContain("gpt-4o-mini");
-    expect(options).toContain("gpt-4o");
-    expect(options).not.toContain("text-embedding-3-large");
+    // The select renders with an empty catalog before the settings response
+    // arrives; wait for the loaded options instead of racing the render.
+    await waitFor(() => {
+      const options = Array.from(select.options).map((o) => o.value);
+      expect(options).toContain("gpt-4o-mini");
+      expect(options).toContain("gpt-4o");
+      expect(options).not.toContain("text-embedding-3-large");
+    });
   });
 
   it("loads the model list as soon as a credential is saved", async () => {

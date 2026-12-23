@@ -1325,6 +1325,13 @@ func (s *Store) GroupsFiltered(ctx context.Context, filter Filter, policy Policy
 	if err != nil {
 		return nil, err
 	}
+	return s.GroupItems(items), nil
+}
+
+// GroupItems folds an already-loaded work-item slice into remediation units.
+// Callers that already loaded items (for example /api/metrics) avoid a second
+// full table read.
+func (s *Store) GroupItems(items []Item) []Group {
 	now := s.now()
 	byKey := map[string]*Group{}
 	for _, item := range items {
@@ -1389,5 +1396,5 @@ func (s *Store) GroupsFiltered(ctx context.Context, filter Filter, policy Policy
 		}
 		return out[i].Asset < out[j].Asset
 	})
-	return out, nil
+	return out
 }

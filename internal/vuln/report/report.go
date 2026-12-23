@@ -5,6 +5,7 @@
 package report
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -258,8 +259,15 @@ func newID(host string, started time.Time) string {
 	if started.IsZero() {
 		started = time.Now().UTC()
 	}
-	h := sha256.Sum256([]byte(host + started.UTC().Format(time.RFC3339Nano)))
-	return "SCAN-" + started.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(h[:4])
+	// Include random entropy: concurrent scans on the same host can share the
+	// wall-clock timestamp (coarse timers/VMs), and a deterministic host+time
+	// hash made them overwrite each other's stored report ID.
+	suffix := make([]byte, 4)
+	if _, err := rand.Read(suffix); err != nil {
+		h := sha256.Sum256([]byte(host + started.UTC().Format(time.RFC3339Nano)))
+		copy(suffix, h[:4])
+	}
+	return "SCAN-" + started.UTC().Format("20060102T150405Z") + "-" + hex.EncodeToString(suffix)
 }
 
 // Render writes the report in the requested format.

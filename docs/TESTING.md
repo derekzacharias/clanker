@@ -44,6 +44,7 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `assets.spec.ts` | inventory parity; search + filters; detail (packages disclosure, coverage, history); unknown asset error; long host names |
 | `scans.spec.ts` | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
 | `scan-selection.spec.ts` | Endpoint Scan target selector at **300 / 1,000 / 10,000 assets**: server pagination, filtering, sorting, cross-page quick selection, selection persistence, exact batch submission bodies, IP/severity/connectivity filters and an explicit target-load error state |
+| Performance harnesses (Go; opt-in workloads) | `TestReadModelScale` (100–10k endpoints / 100k findings read SLO), `TestScanBatchAndTargetsScale` (100–10k durable batch queue/status/targets), `TestAgentFleetSteadyState` (10k check-in/claim), microbenchmarks for assessment/batch/status, and the SQLite query-plan/read-pool/index tests. Results: [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md). |
 | `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
 | `settings.spec.ts` | four tabs; policy persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback |
 | `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
@@ -53,21 +54,26 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `responsive.spec.ts` | 1920/1366/768/390/320 × five pages: no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-23, server `0.15.70`, agent `0.4.31`):
+Latest local results (2026-12-23, server `0.15.71`, agent `0.4.31`):
 
 - **Go:** all packages pass (`go test ./... -count=1`), including the new
-  scan-target 300 / 1,000 / 10,000 pagination, batch-queue and permission tests
-  (`internal/vuln/api` 128.6s, `internal/vuln/fleet` 9.9s).
-- **Web unit tests:** **41 files / 183 tests passed** (`npx vitest run --maxWorkers=2`),
-  including the bulk-selection, chunked batch-queue fallback and status-polling tests.
+  durable scan-batch/status/cancel/retry tests, read-pool concurrency test,
+  performance metrics/pprof tests, 450-package batch-vs-single equivalence tests,
+  and the 300 / 1,000 / 10,000 target/batch tests.
+- **Web unit tests:** **41 files / 184 tests passed** (`npx vitest run --maxWorkers=2`),
+  including the bulk-selection, single-request durable batch status, bounded
+  batch-chunk, scan target and URL-filter/debounce tests.
 - **Playwright Chromium full suite:** **162 passed, 0 skipped** (including the
-  new `scan-selection.spec.ts` cases at 300, 1,000 and 10,000 assets, exact
-  submitted target sets, filter/sort selection persistence and target-load error);
-  this also exercised the deterministic offline local scan after the fixture
-  gained a non-matching sentinel advisory.
+  scan-selection cases at 300, 1,000 and 10,000 assets, exact submitted target
+  sets, filter/sort selection persistence and target-load error).
+- **Performance harnesses (opt-in):** read-model 100 / 300 / 1,000 / 5,000 / 10,000
+  endpoint runs, scan-batch scale 100–10,000, assessment/batch/status benchmarks
+  and 10,000-agent steady state were executed; before/after results are recorded
+  in [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md) and
+  `docs/quality/performance/`.
 - TypeScript/lint (`npm run lint`), production build and docs/version consistency
-  passed locally; `go vet`, gosec, shell installer/deploy/workflow checks and the
-  full Chromium/Firefox/WebKit matrix run in CI.
+  passed locally; `go vet`, gosec, race detection, shell installer/deploy/workflow
+  checks and the full Chromium/Firefox/WebKit matrix run in CI.
 - CI runs the complete browser suite for Chromium, Firefox and WebKit; see the
   latest green PR/master run for the current browser matrix evidence.
 

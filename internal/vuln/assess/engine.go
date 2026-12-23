@@ -192,18 +192,30 @@ func (e *Engine) Assess(ctx context.Context, inv model.Inventory) (Result, error
 		osvMatched = matched
 	}
 
-	// 2) cached advisory fallback (also the entire offline path)
-	if e.Store != nil {
+	// 2) cached advisory fallback (also the entire offline path). One bounded
+	// batch lookup replaces one query/JSON parse per package.
+	if e.Store != nil && len(candidates) > 0 {
+		queries := make([]intel.AdvisoryQuery, 0, len(candidates))
+		seenQuery := map[string]bool{}
 		for _, p := range candidates {
-			key := pkgKey(p)
-			cached, err := e.Store.AdvisoriesFor(ctx, p.Ecosystem, p.Name)
-			if err != nil {
-				e.stats.Errors = append(e.stats.Errors, "cache read failed: "+err.Error())
+			key := intel.AdvisoryCacheKey(p.Ecosystem, p.Name)
+			if seenQuery[key] {
 				continue
 			}
-			advisoriesByPackage[key] = mergeAdvisories(advisoriesByPackage[key], cached)
-			if len(cached) > 0 {
-				e.stats.AdvisoriesCached += len(cached)
+			seenQuery[key] = true
+			queries = append(queries, intel.AdvisoryQuery{Ecosystem: p.Ecosystem, Name: p.Name})
+		}
+		cachedByPackage, err := e.Store.AdvisoriesForPackages(ctx, queries)
+		if err != nil {
+			e.stats.Errors = append(e.stats.Errors, "cache read failed: "+err.Error())
+		} else {
+			for _, p := range candidates {
+				cached := cachedByPackage[intel.AdvisoryCacheKey(p.Ecosystem, p.Name)]
+				key := pkgKey(p)
+				advisoriesByPackage[key] = mergeAdvisories(advisoriesByPackage[key], cached)
+				if len(cached) > 0 {
+					e.stats.AdvisoriesCached += len(cached)
+				}
 			}
 		}
 	}
@@ -276,9 +288,11 @@ func (e *Engine) Finalize(ctx context.Context, findings []model.Finding) []model
 		return findings // caller checks ctx and aborts; partial output is discarded
 	}
 
-	// 5) enrich with KEV / EPSS and score risk
+	// 5) enrich with KEV / EPSS and score risk. Load each referenced CVE once
+	// in bounded queries instead of two queries per finding.
+	kevByCVE, epssByCVE := e.loadEnrichment(ctx, findings)
 	for i := range findings {
-		e.enrich(ctx, &findings[i])
+		e.enrichMaps(&findings[i], kevByCVE, epssByCVE)
 		e.score(&findings[i])
 	}
 	e.progress("enrichment", fmt.Sprintf("%d findings scored", len(findings)))
@@ -355,13 +369,19 @@ func (e *Engine) fetchOnline(ctx context.Context, pkgs []model.Package) (map[str
 	sem := make(chan struct{}, e.Concurrency)
 	var wg sync.WaitGroup
 	now := e.now()
+	cachedByID := map[string]intel.Advisory{}
+	if e.Store != nil && len(ids) > 0 {
+		if loaded, err := e.Store.AdvisoriesByIDs(ctx, ids); err == nil {
+			cachedByID = loaded
+		}
+	}
 
 	for _, id := range ids {
 		ref := refByID[id]
 		var cached intel.Advisory
 		var hasCached bool
 		if e.Store != nil {
-			if got, ok, err := e.Store.AdvisoryByID(ctx, id); err == nil && ok {
+			if got, ok := cachedByID[id]; ok {
 				cached, hasCached = got, true
 				if e.advisoryCacheUsable(cached, ref, now) {
 					details[id] = cached

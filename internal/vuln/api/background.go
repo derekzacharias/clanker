@@ -156,7 +156,9 @@ func (s *Server) backgroundStatusNow() map[string]any {
 	defer s.bgLoopMu.Unlock()
 	out := map[string]any{}
 	for name, st := range s.bgLoops {
-		out[name] = st
+		// Copy while holding the lock: callers serialize/read the map after this
+		// function returns, while the supervised loop may update the live struct.
+		out[name] = *st
 	}
 	return out
 }

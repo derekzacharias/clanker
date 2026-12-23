@@ -35,8 +35,18 @@ export default function Scans({ initialTab = "activity" }: { initialTab?: "activ
   // not go stale, and stop automatically once nothing is running.
   useEffect(() => {
     if (!data || (data.active === 0 && !activeJobs)) return;
-    const timer = window.setInterval(() => reload(), 1200);
-    return () => window.clearInterval(timer);
+    const tick = () => {
+      if (document.visibilityState === "visible") reload();
+    };
+    const timer = window.setInterval(tick, 1500);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reload();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [data, activeJobs, reload]);
   async function cancelJob(id: string) {
     try {

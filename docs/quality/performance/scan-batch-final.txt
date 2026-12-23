@@ -1,0 +1,5 @@
+SCAN_SCALE agents=100 queue_ms=19 batch_status_ms=5 task_status_ms=4 targets_page_ms=10 targets_ids_ms=5
+SCAN_SCALE agents=300 queue_ms=38 batch_status_ms=11 task_status_ms=8 targets_page_ms=15 targets_ids_ms=14
+SCAN_SCALE agents=1000 queue_ms=131 batch_status_ms=30 task_status_ms=37 targets_page_ms=48 targets_ids_ms=52
+SCAN_SCALE agents=5000 queue_ms=889 batch_status_ms=140 task_status_ms=166 targets_page_ms=220 targets_ids_ms=226
+SCAN_SCALE agents=10000 queue_ms=1881 batch_status_ms=429 task_status_ms=495 targets_page_ms=421 targets_ids_ms=421

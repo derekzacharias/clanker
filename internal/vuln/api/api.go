@@ -92,6 +92,9 @@ type Options struct {
 	MaxConcurrentScans int
 	// DisableBackgroundJobs stops the maintenance ticker (tests and one-shot CLIs).
 	DisableBackgroundJobs bool
+	// EnablePprof exposes administrator-only /api/operations/pprof handlers.
+	// Off by default; never enable it on an untrusted or public listener.
+	EnablePprof bool
 	// Logger receives request and job logs.
 	Logger *slog.Logger
 	// Now is injectable for tests.
@@ -165,6 +168,11 @@ type Server struct {
 	getenv func(string) string
 	// metrics holds bounded-cardinality HTTP request counters/histograms.
 	metrics *httpMetrics
+	domain  *domainMetrics
+	// NVD read schema is created once per process instead of running DDL on
+	// every overview/asset request.
+	feedSchemaMu sync.Mutex
+	feedSchemaOK bool
 }
 
 // New opens the store and returns a ready server.
@@ -244,6 +252,7 @@ func New(opts Options) (*Server, error) {
 		presence:       newPresence(),
 		trustedProxies: trustedProxies,
 		metrics:        newHTTPMetrics(),
+		domain:         newDomainMetrics(),
 	}
 	s.bgCtx, s.bgCancel = context.WithCancel(context.Background())
 	// The fleet registry lives in the same SQLite file as scan history, so an
@@ -253,6 +262,7 @@ func New(opts Options) (*Server, error) {
 		store.Close()
 		return nil, fmt.Errorf("initialise fleet registry: %w", err)
 	}
+	fleetStore.SetReadDB(store.ReadDB())
 	s.fleet = fleetStore
 	// Mirror existing endpoint tasks and stored reports into the scan-job
 	// timeline so historical scans do not vanish from the dashboard after this
@@ -416,6 +426,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/remediation/groups", s.handleRemediationGroups)
 	s.mux.HandleFunc("GET /api/metrics", s.handleMetrics)
 	s.mux.HandleFunc("GET /api/operations/metrics", s.handleOperationalMetrics)
+	// Registered unconditionally so the disabled state returns an explicit 404
+	// instead of falling through to the SPA shell; the handler also checks the
+	// opt-in flag and the permission table restricts both routes to admins.
+	s.mux.HandleFunc("GET /api/operations/pprof/", s.handleOperationalPprof)
+	s.mux.HandleFunc("GET /api/operations/pprof/{name}", s.handleOperationalPprof)
 	s.mux.HandleFunc("GET /api/remediation/policy", s.handleRemediationPolicy)
 	s.mux.HandleFunc("PUT /api/remediation/policy", s.handleRemediationPolicy)
 	s.mux.HandleFunc("GET /api/remediation/{id}", s.handleRemediationGet)
@@ -490,6 +505,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/agents/{id}", s.handleAgentRemove)
 	s.mux.HandleFunc("POST /api/agents/scan-batch", s.handleQueueScanBatch)
 	s.mux.HandleFunc("POST /api/agents/scan-status", s.handleAgentTaskStatus)
+	s.mux.HandleFunc("GET /api/scan-batches/{id}", s.handleScanBatchStatus)
+	s.mux.HandleFunc("POST /api/scan-batches/{id}/cancel", s.handleScanBatchCancel)
+	s.mux.HandleFunc("POST /api/scan-batches/{id}/retry", s.handleScanBatchRetry)
 	s.mux.HandleFunc("POST /api/agents/{id}/scan", s.handleAgentQueueScan)
 	s.mux.HandleFunc("POST /api/agents/{id}/scan/cancel", s.handleAgentCancelScan)
 	s.mux.HandleFunc("POST /api/agents/tasks/claim", s.handleAgentClaimTask)
@@ -586,6 +604,7 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			duration := time.Since(start)
 			if s.metrics != nil {
 				s.metrics.observe(r.Method, rec.status, duration)
+				s.metrics.observeRoute(r.Method, metricRoute(r), rec.status, duration)
 			}
 			s.log.Debug("http", "request_id", requestID, "method", r.Method, "path", r.URL.Path, "status", rec.status,
 				"duration_ms", duration.Milliseconds())
