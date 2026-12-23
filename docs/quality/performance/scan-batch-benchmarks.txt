@@ -1,0 +1,32 @@
+Scan batch benchmarks (final, 2026-12-23)
+time=2026-12-23T18:32:17.935Z level=INFO msg="sweep: no distribution-managed Python duplicates in stored reports"
+time=2026-12-23T18:32:18.143Z level=INFO msg="agent scan batch queued" batch=BATCH-4145bf3963d6f9cb requested=1000 created=1000 already_pending=0 failed=0 remote=127.0.0.1
+goos: linux
+goarch: amd64
+pkg: github.com/bgdnvk/clanker/internal/vuln/api
+cpu: Intel(R) Xeon(R) CPU           X5660  @ 2.80GHz
+BenchmarkScanBatchQueue1000-8   	time=2026-12-23T18:32:18.275Z level=INFO msg="sweep: no distribution-managed Python duplicates in stored reports"
+time=2026-12-23T18:32:18.495Z level=INFO msg="agent scan batch queued" batch=BATCH-6f2fde977b785952 requested=1000 created=1000 already_pending=0 failed=0 remote=127.0.0.1
+time=2026-12-23T18:32:18.581Z level=INFO msg="agent scan batch queued" batch=BATCH-eea08d87d6fdc427 requested=1000 created=0 already_pending=1000 failed=0 remote=127.0.0.1
+       2	 138150360 ns/op	 3460996 B/op	   56273 allocs/op
+time=2026-12-23T18:32:18.718Z level=INFO msg="sweep: no distribution-managed Python duplicates in stored reports"
+time=2026-12-23T18:32:18.908Z level=INFO msg="agent scan batch queued" batch=BATCH-ef48fdc762f5808e requested=1000 created=1000 already_pending=0 failed=0 remote=127.0.0.1
+BenchmarkScanStatus1000-8       	time=2026-12-23T18:32:19.084Z level=INFO msg="sweep: no distribution-managed Python duplicates in stored reports"
+time=2026-12-23T18:32:19.318Z level=INFO msg="agent scan batch queued" batch=BATCH-3f03a523ee89fe5d requested=1000 created=1000 already_pending=0 failed=0 remote=127.0.0.1
+       2	  67437902 ns/op	 2483812 B/op	   37424 allocs/op
+PASS
+ok  	github.com/bgdnvk/clanker/internal/vuln/api	1.645s
+
+Scan batch benchmarks (baseline, 2026-12-23)
+time=2026-12-23T18:24:21.893Z level=INFO msg="sweep: no distribution-managed Python duplicates in stored reports"
+time=2026-12-23T18:24:27.944Z level=INFO msg="agent scan batch queued" requested=1000 created=1000 already_pending=0 failed=0 remote=127.0.0.1
+goos: linux
+goarch: amd64
+pkg: github.com/bgdnvk/clanker/internal/vuln/api
+cpu: Intel(R) Xeon(R) CPU           X5660  @ 2.80GHz
+BenchmarkScanBatchQueue1000-8   	       1	5965449109 ns/op	11548472 B/op	  235102 allocs/op
+time=2026-12-23T18:24:28.241Z level=INFO msg="sweep: no distribution-managed Python duplicates in stored reports"
+time=2026-12-23T18:24:34.310Z level=INFO msg="agent scan batch queued" requested=1000 created=1000 already_pending=0 failed=0 remote=127.0.0.1
+BenchmarkScanStatus1000-8       	       1	 216125726 ns/op	 3177048 B/op	   67557 allocs/op
+PASS
+ok  	github.com/bgdnvk/clanker/internal/vuln/api	12.947s

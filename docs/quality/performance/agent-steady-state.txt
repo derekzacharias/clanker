@@ -1,0 +1,4 @@
+Agent steady-state baseline
+    AGENT_SCALE agents=10000 workers=64 enroll_ms=30478 checkin_p50=95.6ms checkin_p95=306.3ms claim_p50=256.6ms claim_p95=618.6ms
+Agent steady-state final
+    AGENT_SCALE agents=10000 workers=64 enroll_ms=7341 checkin_p50=50.4ms checkin_p95=143.7ms claim_p50=137.2ms claim_p95=278.7ms

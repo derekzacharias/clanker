@@ -1,0 +1,19 @@
+Assessment benchmarks (final, 2026-12-23)
+goos: linux
+goarch: amd64
+pkg: github.com/bgdnvk/clanker/internal/vuln/assess
+cpu: Intel(R) Xeon(R) CPU           X5660  @ 2.80GHz
+BenchmarkAssessOfflineCachedInventory-8   	       3	 230924190 ns/op	25522650 B/op	  238612 allocs/op
+BenchmarkAssessEnrichOnly-8               	       3	  21610179 ns/op	 1262661 B/op	   14628 allocs/op
+PASS
+ok  	github.com/bgdnvk/clanker/internal/vuln/assess	1.813s
+
+Assessment benchmarks (baseline, 2026-12-23)
+goos: linux
+goarch: amd64
+pkg: github.com/bgdnvk/clanker/internal/vuln/assess
+cpu: Intel(R) Xeon(R) CPU           X5660  @ 2.80GHz
+BenchmarkAssessOfflineCachedInventory-8   	       2	 762285128 ns/op	25228808 B/op	  281083 allocs/op
+BenchmarkAssessEnrichOnly-8               	       2	 128260098 ns/op	 1427464 B/op	   31505 allocs/op
+PASS
+ok  	github.com/bgdnvk/clanker/internal/vuln/assess	4.031s
