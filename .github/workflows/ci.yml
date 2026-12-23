@@ -108,6 +108,10 @@ jobs:
         shell: pwsh
         run: pwsh -NoProfile -File scripts/install-agent.test.ps1
 
+      - name: Run PowerShell installer regressions on Windows PowerShell 5.1
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/install-agent.test.ps1
+
       - name: Run Windows agent, watcher and service tests
         shell: pwsh
         run: go test -count=1 -timeout=8m ./cmd/clanker-guard-agent ./internal/vuln/service ./internal/vuln/agent

@@ -146,13 +146,13 @@ installers are published at
 # verifies the published SHA-256 and signature, enrolls, scans and reports back
 # (paste the command from Fleet: it carries --server and the
 # enrollment token for your dashboard)
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31/install-agent.sh \
-  | bash -s -- --version 0.4.31 --server http://<dashboard>:8787 --enroll-token <token> --watch
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.sh \
+  | bash -s -- --version 0.4.32 --server http://<dashboard>:8787 --enroll-token <token> --watch
 
 # Windows (PowerShell)
-iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31/install-agent.ps1 `
+iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.ps1 `
   -OutFile "$env:TEMP\install-agent.ps1" -UseBasicParsing
-& "$env:TEMP\install-agent.ps1" -Version 0.4.31 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
+& "$env:TEMP\install-agent.ps1" -Version 0.4.32 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
 ```
 
 An installed endpoint enrolls once (exchanging the enrollment token for its own
@@ -183,7 +183,7 @@ Point the dashboard at the same host to show these commands in Fleet:
 # the published tag when building (a default build reports "dev")
 go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.71" -o bin/clanker .
 
-CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31 \
+CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32 \
   clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist
 ```
 

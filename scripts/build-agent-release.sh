@@ -93,10 +93,9 @@ cp "$ROOT/scripts/uninstall-agent.sh" "$OUT/uninstall-agent.sh"
 ( cd "$OUT" && openssl pkeyutl -sign -inkey "$CLANKER_GUARD_SIGNING_KEY" -rawin \
     -in SHA256SUMS -out SHA256SUMS.sig )
 echo "signed SHA256SUMS -> SHA256SUMS.sig"
-# Windows PowerShell 5.1 cannot verify raw Ed25519 signatures, but Windows 10/11
-# ships ssh-keygen. Emit a standard SSHSIG over the same manifest with the same
-# pinned Ed25519 key so the PowerShell installer can verify it before trusting
-# the checksum manifest.
+# Emit a standard SSHSIG over the same manifest as well for OpenSSH clients.
+# The PowerShell installer verifies the raw SHA256SUMS.sig in-process so it
+# works on Windows Server 2019 (OpenSSH 7.7 has no `ssh-keygen -Y` verifier).
 ssh_sig_dir="$(mktemp -d)"
 trap 'rm -rf "$ssh_sig_dir"' EXIT
 python3 - "$CLANKER_GUARD_SIGNING_KEY" "$ssh_sig_dir/key" <<'PY'
