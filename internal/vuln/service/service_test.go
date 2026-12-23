@@ -335,7 +335,10 @@ func TestWindowsScheduledTaskInstallWaitsForWatcherLock(t *testing.T) {
 	unlocked := make(chan func(), 1)
 	go func() {
 		time.Sleep(120 * time.Millisecond)
-		unlock, err := agent.LockConfig(context.Background(), cfg, "watch", 0)
+		// Wait briefly for the liveness probe to release its read handle; on
+		// Windows a zero-wait lock attempt can race that probe and look like a
+		// failed watcher even though the watcher is starting normally.
+		unlock, err := agent.LockConfig(context.Background(), cfg, "watch", 1000)
 		if err != nil {
 			unlocked <- nil
 			return
