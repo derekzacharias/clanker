@@ -42,6 +42,7 @@ export default function Vulnerabilities() {
   const sort = params.get("sort") ?? "risk";
   const offset = Math.max(0, Number(params.get("offset") ?? "0") || 0);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [searchInput, setSearchInput] = useState(query);
   const PAGE_SIZE = 100;
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -51,6 +52,16 @@ export default function Vulnerabilities() {
     },
     [updateParams],
   );
+  // Keep the input in sync when the URL changes externally (back/forward,
+  // clear, deep link), but only commit typing to the URL after a short pause.
+  useEffect(() => {
+    setSearchInput(query);
+  }, [query]);
+  useEffect(() => {
+    if (searchInput === query) return;
+    const timer = window.setTimeout(() => setFilter("q", searchInput || null), 200);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, query, setFilter]);
 
   const fetcher = useCallback(
     () =>
@@ -85,6 +96,7 @@ export default function Vulnerabilities() {
     severities.length + applicability.length + (category ? 1 : 0) + (kevOnly ? 1 : 0) + (fix !== "all" ? 1 : 0) + (asset !== "all" ? 1 : 0);
 
   function clearFilters() {
+    setSearchInput("");
     updateParams({
       q: null,
       severity: null,
@@ -125,8 +137,8 @@ export default function Vulnerabilities() {
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden="true" />
                 <Input
                   id="vuln-search"
-                  value={query}
-                  onChange={(e) => setFilter("q", e.target.value || null)}
+                  value={searchInput}
+                  onChange={(e) => setSearchInput(e.target.value)}
                   placeholder="CVE, package, host or advisory ID…"
                   className="pl-8"
                 />

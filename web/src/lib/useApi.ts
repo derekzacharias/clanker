@@ -51,3 +51,13 @@ export function useAsync<T>(fn: (signal?: AbortSignal) => Promise<T>, deps: unkn
   const reload = useCallback(() => setNonce((n) => n + 1), []);
   return { data, error, loading, reload };
 }
+
+/** Debounce a fast-changing input value so filters do not fetch on every keystroke. */
+export function useDebouncedValue<T>(value: T, delayMs = 200): T {
+  const [debounced, setDebounced] = useState(value);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebounced(value), delayMs);
+    return () => window.clearTimeout(timer);
+  }, [value, delayMs]);
+  return debounced;
+}

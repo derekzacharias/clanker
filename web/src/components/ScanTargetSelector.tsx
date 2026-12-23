@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Loader2, Search } from "lucide-react";
 import { api, type ScanTarget, type ScanTargetQuery } from "../lib/api";
-import { useAsync } from "../lib/useApi";
+import { useAsync, useDebouncedValue } from "../lib/useApi";
 import { formatDate, relativeTime } from "../lib/format";
 import { Card, CardBody, CardHeader } from "./ui/Card";
 import { Badge } from "./ui/Badge";
@@ -19,7 +19,6 @@ type ScanTargetSelectorProps = {
 };
 
 type FilterState = {
-  q: string;
   os: string;
   group: string;
   tag: string;
@@ -32,7 +31,6 @@ type FilterState = {
 };
 
 const EMPTY_FILTERS: FilterState = {
-  q: "",
   os: "",
   group: "",
   tag: "",
@@ -44,9 +42,9 @@ const EMPTY_FILTERS: FilterState = {
   order: "asc",
 };
 
-function queryFromFilters(filters: FilterState, page: number, pageSize: number): ScanTargetQuery {
+function queryFromFilters(filters: FilterState, search: string, page: number, pageSize: number): ScanTargetQuery {
   return {
-    q: filters.q.trim() || undefined,
+    q: search.trim() || undefined,
     os: filters.os || undefined,
     group: filters.group || undefined,
     tag: filters.tag || undefined,
@@ -114,13 +112,15 @@ function facetOptions(facets: { value: string; count: number }[] | undefined, cu
 
 export function ScanTargetSelector({ selected, onChange, onReview }: ScanTargetSelectorProps) {
   const [filters, setFilters] = useState<FilterState>(EMPTY_FILTERS);
+  const [searchInput, setSearchInput] = useState("");
+  const debouncedSearch = useDebouncedValue(searchInput, 200);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState<number>(25);
   const [quickDays, setQuickDays] = useState(30);
   const [selectingAll, setSelectingAll] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
 
-  const query = useMemo(() => queryFromFilters(filters, page, pageSize), [filters, page, pageSize]);
+  const query = useMemo(() => queryFromFilters(filters, debouncedSearch, page, pageSize), [filters, debouncedSearch, page, pageSize]);
   const queryKey = JSON.stringify(query);
   const { data, error, loading, reload } = useAsync(() => api.scanTargets(query), [queryKey]);
 
@@ -137,6 +137,7 @@ export function ScanTargetSelector({ selected, onChange, onReview }: ScanTargetS
 
   function clearFilters() {
     setSelectionError(null);
+    setSearchInput("");
     setFilters((cur) => ({ ...EMPTY_FILTERS, sort: cur.sort, order: cur.order }));
     setPage(1);
   }
@@ -174,7 +175,7 @@ export function ScanTargetSelector({ selected, onChange, onReview }: ScanTargetS
     try {
       const nextFilters = override ? { ...EMPTY_FILTERS, ...override } : filters;
       const idsQuery: ScanTargetQuery = {
-        q: nextFilters.q.trim() || undefined,
+        q: override ? "" : debouncedSearch.trim() || undefined,
         os: nextFilters.os || undefined,
         group: nextFilters.group || undefined,
         tag: nextFilters.tag || undefined,
@@ -223,6 +224,7 @@ export function ScanTargetSelector({ selected, onChange, onReview }: ScanTargetS
         return;
     }
     const merged = { ...EMPTY_FILTERS, sort: filters.sort, order: filters.order, ...next };
+    setSearchInput("");
     setFilters(merged);
     setPage(1);
     void selectAllFiltered(merged);
@@ -283,8 +285,12 @@ export function ScanTargetSelector({ selected, onChange, onReview }: ScanTargetS
                       <Search className="pointer-events-none absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-subtle" aria-hidden="true" />
                       <Input
                         id="scan-target-search"
-                        value={filters.q}
-                        onChange={(e) => changeFilter("q", e.target.value)}
+                        value={searchInput}
+                        onChange={(e) => {
+                          setSelectionError(null);
+                          setSearchInput(e.target.value);
+                          setPage(1);
+                        }}
                         placeholder="e.g. web-01 or 192.168.1.20"
                         className="pl-8"
                       />

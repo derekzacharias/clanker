@@ -747,49 +747,67 @@ function ScanProgress({ job, onCancel, error }: { job: Job; onCancel: () => void
  * offline; the panel says that instead of showing a progress bar that never moves.
  */
 function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void }) {
+  const [activeBatch, setActiveBatch] = useState<EndpointBatch>(batch);
   const [agents, setAgents] = useState<EnrolledAgent[] | null>(null);
   const [cancelling, setCancelling] = useState<string | null>(null);
+  const [batchAction, setBatchAction] = useState<"cancel" | "retry" | null>(null);
   const [cancelError, setCancelError] = useState("");
+
+  useEffect(() => {
+    setActiveBatch(batch);
+  }, [batch]);
 
   useEffect(() => {
     let cancelled = false;
     let timer: number | undefined;
     let previous: EnrolledAgent[] = [];
+    setAgents(null);
     const load = async () => {
+      if (document.visibilityState === "hidden") {
+        // Do not spend requests while the tab is in the background; resume
+        // quickly once the operator returns.
+        timer = window.setTimeout(() => void load(), 4000);
+        return;
+      }
       const next =
-        batch.accepted.length > 10
-          ? await pollBatchStatus(batch, previous, api.agentTaskStatus)
-          : await pollBatch(batch, previous, api.agentEvents);
+        activeBatch.accepted.length > 10
+          ? await pollBatchStatus(activeBatch, previous, api.agentTaskStatus, activeBatch.batchId ? api.agentBatchStatus : undefined)
+          : await pollBatch(activeBatch, previous, api.agentEvents);
       if (cancelled) return;
       previous = next;
       setAgents(next);
-      if (["pending", "missing"].includes(batchSummary(batch.accepted.length, next, true).kind)) {
+      if (["pending", "missing"].includes(batchSummary(activeBatch.accepted.length, next, true).kind)) {
         timer = window.setTimeout(load, 4000);
       }
     };
     void load();
+    const onVisible = () => {
+      if (document.visibilityState === "visible" && !cancelled) void load();
+    };
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVisible);
       window.clearTimeout(timer);
     };
-  }, [batch]);
+  }, [activeBatch]);
 
   const rows = agents ?? [];
-  const summary = batchSummary(batch.accepted.length, rows, agents !== null);
+  const summary = batchSummary(activeBatch.accepted.length, rows, agents !== null);
 
   return (
     <div className="mx-auto max-w-2xl space-y-4">
       <PageHeader
-        title={batch.errors.length ? "Endpoint scan requests" : "Endpoint scan queued"}
+        title={activeBatch.errors.length ? "Endpoint scan requests" : "Endpoint scan queued"}
         description="Scans start as soon as the request reaches a reachable endpoint; it uploads the report itself."
       />
       <Card>
         <CardBody className="space-y-3">
-          {batch.errors.map(({ agentId, message }) => (
+          {activeBatch.errors.map(({ agentId, message }) => (
             <p key={agentId} className="text-sm text-critical">{agentId} · Request unconfirmed · {message}</p>
           ))}
           {cancelError && <p className="text-sm text-critical">{cancelError}</p>}
-          {agents && batch.accepted.filter((req) => !rows.some((a) => a.task?.id === req.taskId)).map((req) => (
+          {agents && activeBatch.accepted.filter((req) => !rows.some((a) => a.task?.id === req.taskId)).map((req) => (
             <p key={req.taskId} className="text-sm text-muted">{req.agentId} · {req.taskId} · Status unknown</p>
           ))}
           {rows.length > 100 ? (
@@ -875,9 +893,54 @@ function QueuedScans({ batch, onNew }: { batch: EndpointBatch; onNew: () => void
             </ul>
           )}
           <p className="text-xs text-muted">
-            {batch.errors.length > 0 && batch.accepted.length > 0 ? "Confirmed requests · " : ""}{summary.text}
+            {activeBatch.errors.length > 0 && activeBatch.accepted.length > 0 ? "Confirmed requests · " : ""}{summary.text}
           </p>
-          <div className="flex justify-end gap-2">
+          <div className="flex flex-wrap justify-end gap-2">
+            {activeBatch.batchId ? (
+              <>
+                <Button
+                  variant="ghost"
+                  disabled={batchAction !== null || !rows.some((a) => a.task?.status === "queued")}
+                  onClick={async () => {
+                    if (!activeBatch.batchId) return;
+                    setCancelError("");
+                    setBatchAction("cancel");
+                    try {
+                      await api.cancelAgentScanBatch(activeBatch.batchId);
+                    } catch (err) {
+                      setCancelError(err instanceof Error ? err.message : "Could not cancel the queued requests");
+                    } finally {
+                      setBatchAction(null);
+                    }
+                  }}
+                >
+                  {batchAction === "cancel" ? "Cancelling…" : "Cancel queued"}
+                </Button>
+                <Button
+                  variant="ghost"
+                  disabled={batchAction !== null || !rows.some((a) => a.task?.status === "failed")}
+                  onClick={async () => {
+                    if (!activeBatch.batchId) return;
+                    setCancelError("");
+                    setBatchAction("retry");
+                    try {
+                      const retry = await api.retryAgentScanBatch(activeBatch.batchId);
+                      setActiveBatch({
+                        batchId: retry.batch_id,
+                        accepted: retry.accepted.map((item) => ({ agentId: item.agent_id, taskId: item.task_id })),
+                        errors: retry.errors.map((item) => ({ agentId: item.agent_id, message: item.message })),
+                      });
+                    } catch (err) {
+                      setCancelError(err instanceof Error ? err.message : "Could not retry the failed requests");
+                    } finally {
+                      setBatchAction(null);
+                    }
+                  }}
+                >
+                  {batchAction === "retry" ? "Retrying…" : "Retry failed"}
+                </Button>
+              </>
+            ) : null}
             <Button onClick={() => navigate("/fleet")}>Fleet</Button>
             <Button variant="primary" onClick={onNew}>
               New scan

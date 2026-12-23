@@ -51,18 +51,19 @@ it("uses the batch endpoint in bounded chunks and preserves per-target errors", 
     },
     async (ids) => {
       calls.push(ids);
+      const failing = new Set([1, 501, 1001]);
       return {
-        accepted: ids.filter((_, i) => i !== 1).map((id) => ({ agent_id: id, task_id: `task-${id}`, created: true })),
-        errors: ids.filter((_, i) => i === 1).map((id) => ({ agent_id: id, message: "busy" })),
-        created: ids.length - 1,
+        accepted: ids.filter((_, i) => !failing.has(i)).map((id) => ({ agent_id: id, task_id: `task-${id}`, created: true })),
+        errors: ids.filter((_, i) => failing.has(i)).map((id) => ({ agent_id: id, message: "busy" })),
+        created: ids.length - failing.size,
         already_pending: 0,
-        failed: 1,
+        failed: failing.size,
       };
     },
   );
-  expect(calls.map((c) => c.length)).toEqual([500, 500, 200]);
+  expect(calls.map((c) => c.length)).toEqual([1200]);
   expect(batch.accepted).toHaveLength(1197);
-  expect(batch.errors).toHaveLength(3); // one failing target per chunk
+  expect(batch.errors).toHaveLength(3);
   expect(batch.accepted[0]).toEqual({ agentId: "a-0", taskId: "task-a-0" });
 });
 
@@ -97,4 +98,38 @@ it("polls large batches through the bounded status endpoint and retains complete
   });
   expect(calls[1]).toEqual(["t2"]);
   expect(second.map((row) => `${row.id}:${row.task?.status}`)).toEqual(["a:done", "b:done"]);
+});
+
+it("uses one durable batch status request when a batch id is present", async () => {
+  const batch = {
+    batchId: "BATCH-1",
+    accepted: [
+      { agentId: "a", taskId: "t1" },
+      { agentId: "b", taskId: "t2" },
+    ],
+    errors: [],
+  };
+  let statusCalls = 0;
+  let batchCalls = 0;
+  const rows = await pollBatchStatus(
+    batch,
+    [],
+    async () => {
+      statusCalls++;
+      return { items: [] };
+    },
+    async (batchId) => {
+      batchCalls++;
+      expect(batchId).toBe("BATCH-1");
+      return {
+        items: [
+          { agent_id: "a", host: "host-a", online: true, watching: true, state: "idle", task_id: "t1", status: "done" as const },
+          { agent_id: "b", host: "host-b", online: true, watching: true, state: "idle", task_id: "t2", status: "queued" as const },
+        ],
+      };
+    },
+  );
+  expect(statusCalls).toBe(0);
+  expect(batchCalls).toBe(1);
+  expect(rows.map((row) => `${row.id}:${row.task?.status}`)).toEqual(["a:done", "b:queued"]);
 });

@@ -861,6 +861,7 @@ export interface ScanTargetSummary {
 }
 
 export interface ScanBatchResponse {
+  batch_id?: string;
   accepted: { agent_id: string; task_id: string; created: boolean }[];
   errors: { agent_id: string; message: string }[];
   created: number;
@@ -1631,6 +1632,12 @@ export const api = {
     }),
   queueAgentScan: (id: string) =>
     request<{ task: AgentTask; created: boolean }>(`/api/agents/${encodeURIComponent(id)}/scan`, { method: "POST" }),
+  agentBatchStatus: (batchId: string) =>
+    request<{ items: AgentTaskStatus[] }>(`/api/scan-batches/${encodeURIComponent(batchId)}`),
+  cancelAgentScanBatch: (batchId: string) =>
+    request<{ cancelled: number }>(`/api/scan-batches/${encodeURIComponent(batchId)}/cancel`, { method: "POST" }),
+  retryAgentScanBatch: (batchId: string) =>
+    request<ScanBatchResponse>(`/api/scan-batches/${encodeURIComponent(batchId)}/retry`, { method: "POST" }),
   queueAgentScanBatch: (agentIds: string[]) =>
     request<ScanBatchResponse>("/api/agents/scan-batch", {
       method: "POST",
