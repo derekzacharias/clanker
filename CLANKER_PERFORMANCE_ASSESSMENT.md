@@ -116,7 +116,7 @@ Each completed issue below has source file/function, root cause, fix, risk, meas
 ## 4. Correctness and security regression evidence
 
 - Existing vulnerability matching/backport/Windows/MSRC/OSV cache tests pass unchanged; new equivalence tests compare batch vs point lookups and batched vs single enrichment.
-- Scoped evidence completeness, host binding, immutable findings, replay protection and remediation closure rules are untouched; existing suite passes.
+- Scoped evidence completeness, host binding, immutable findings, replay protection and remediation closure rules are untouched; existing suite passes. The concurrent-load CI gate exposed a report-ID collision when two scans on one host shared a coarse clock timestamp; `newID` now includes crypto-random entropy while preserving the `SCAN-<timestamp>-<hex>` format, with a uniqueness regression test.
 - New routes have explicit permissions: batch status read, batch cancel/retry write, pprof admin-only; route inventory test fails on unlisted routes.
 - Metrics tests assert no hostnames, usernames, raw paths/query strings or forbidden admin path labels appear in output.
 - Full Go suite, full web unit suite, production build, lint, docs/version consistency, and Playwright browser checks are rerun after changes; exact final counts are in `CLANKER_BENCHMARK_RESULTS.md` and `docs/TESTING.md`.
