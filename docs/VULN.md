@@ -305,6 +305,9 @@ report, it cannot ask the endpoint to do anything.
   against a pinned public key over HTTPS; the Linux/macOS installer fails closed
   when the signature is missing (there is no unsigned or per-artifact checksum
   fallback), and `scripts/build-agent-release.sh` refuses to build unsigned.
+  The Windows installer verifies raw `SHA256SUMS.sig` in-process with the pinned
+  key and does not depend on `ssh-keygen -Y`, so Windows Server 2019's OpenSSH
+  7.7 works; `.sshsig` remains published for OpenSSH clients.
 - **Self-update and in-place upgrades**: the agent can replace itself, but only
   from the pinned signed release origin (Ed25519 + SHA-256 verified, atomic
   swap). Installing an update or running `clanker-guard-agent update` restarts
@@ -554,20 +557,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.4.31      # linux/darwin/windows × amd64/arm64
-# -> dist/v0.4.31/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.4.32      # linux/darwin/windows × amd64/arm64
+# -> dist/v0.4.32/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
 The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
-Publish the directory as a release (tag `v0.4.31`) under
-`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31`.
+Publish the directory as a release (tag `v0.4.32`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32`.
 The installers default to that base URL and verify the published checksum before
 installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
 preflight before writing anything if `curl` is missing; `openssl` and
 `sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31/install-agent.sh | bash -s -- --version 0.4.31
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.sh | bash -s -- --version 0.4.32
 ```
 
 Verified locally in this build: install from a release base directory, version

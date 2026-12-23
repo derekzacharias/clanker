@@ -22,7 +22,7 @@ cd web && npm run build && cd ..
 
 # 2. deploy to docker4 (builds static binary + UI, ships, restarts, verifies)
 ./scripts/deploy-docker4.sh --version 0.15.71 \
-    --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.31
+    --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32
 
 # 3. verify from the inside and the outside
 curl -sS http://127.0.0.1:8787/api/health

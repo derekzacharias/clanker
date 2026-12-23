@@ -53,12 +53,13 @@ $artifact = "clanker-guard-agent_windows_${arch}.exe"
 # --- progress helpers -------------------------------------------------------
 # Count only the operations selected for this install. PowerShell 5.1-safe.
 $script:Stage = 0
-# Pinned release key and SSHSIG metadata. The same Ed25519 key is pinned in
-# install-agent.sh; Windows verifies SHA256SUMS.sshsig via the built-in OpenSSH
-# ssh-keygen before trusting any artifact checksum.
+# Pinned release key. The same Ed25519 key is pinned in install-agent.sh.
+# Windows verifies the raw SHA256SUMS.sig in-process with the pinned key: the
+# built-in OpenSSH on Windows Server 2019 is 7.7 and has no `ssh-keygen -Y`
+# SSHSIG verifier, so relying on it broke Server 2019 installs. The manifest is
+# verified before any artifact checksum is trusted, on every supported Windows
+# version, with no OpenSSH dependency.
 $SigningPubKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHXWpN5vI8O6o81KXsjq6IFqxT+jcbheTB7+w4+en6sf'
-$SigningPrincipal = 'clanker-guard-release'
-$SigningNamespace = 'clanker-guard'
 $runScan = $Scan -and -not $NoScan
 $installService = $Server -and -not $Watch -and -not $NoService
 $script:StageTotal = 4  # download, verify, install, done
@@ -172,45 +173,274 @@ function Complete-AgentInstall {
     }
 }
 
+$script:Ed25519TypeSource = @'
+using System;
+using System.Numerics;
+using System.Security.Cryptography;
+
+public static class ClankerReleaseVerify
+{
+    private static readonly BigInteger P;
+    private static readonly BigInteger L;
+    private static readonly BigInteger D;
+    private static readonly BigInteger I;
+    private static readonly Point BasePoint;
+
+    private sealed class Point
+    {
+        public BigInteger X, Y, Z, T;
+        public Point(BigInteger x, BigInteger y, BigInteger z, BigInteger t)
+        {
+            X = x; Y = y; Z = z; T = t;
+        }
+    }
+
+    static ClankerReleaseVerify()
+    {
+        P = (BigInteger.One << 255) - 19;
+        L = (BigInteger.One << 252) + BigInteger.Parse("27742317777372353535851937790883648493");
+        D = Mod(BigInteger.Parse("-121665") * Inv(121666));
+        I = BigInteger.ModPow(new BigInteger(2), (P - 1) / 4, P);
+        Point bp;
+        if (!Lift(Mod(new BigInteger(4) * Inv(5)), 0, out bp))
+        {
+            throw new Exception("invalid Ed25519 base point");
+        }
+        BasePoint = bp;
+    }
+
+    private static BigInteger Mod(BigInteger a)
+    {
+        a = a % P;
+        if (a < 0) a += P;
+        return a;
+    }
+
+    private static BigInteger Mul(BigInteger a, BigInteger b)
+    {
+        return Mod(a * b);
+    }
+
+    private static BigInteger Inv(BigInteger a)
+    {
+        return BigInteger.ModPow(Mod(a), P - 2, P);
+    }
+
+    private static BigInteger FromLittleEndian(byte[] bytes)
+    {
+        byte[] tmp = new byte[bytes.Length + 1];
+        Array.Copy(bytes, tmp, bytes.Length);
+        return new BigInteger(tmp);
+    }
+
+    private static byte[] ToLittleEndian32(BigInteger v)
+    {
+        byte[] raw = v.ToByteArray();
+        byte[] outb = new byte[32];
+        int n = raw.Length < 32 ? raw.Length : 32;
+        Array.Copy(raw, outb, n);
+        return outb;
+    }
+
+    private static bool Sqrt(BigInteger a, out BigInteger root)
+    {
+        a = Mod(a);
+        BigInteger x = BigInteger.ModPow(a, (P + 3) / 8, P);
+        if (Mod(x * x) != a) x = Mod(x * I);
+        if (Mod(x * x) != a)
+        {
+            root = BigInteger.Zero;
+            return false;
+        }
+        root = x;
+        return true;
+    }
+
+    private static bool Lift(BigInteger y, int sign, out Point result)
+    {
+        result = null;
+        if (y < 0 || y >= P) return false;
+        BigInteger y2 = Mod(y * y);
+        BigInteger u = Mod(y2 - 1);
+        BigInteger v = Mod(D * y2 + 1);
+        BigInteger x;
+        if (!Sqrt(Mul(u, Inv(v)), out x)) return false;
+        if (x == 0 && sign == 1) return false;
+        if ((int)(x & 1) != sign) x = P - x;
+        if (x < 0 || x >= P) return false;
+        result = new Point(x, y, BigInteger.One, Mul(x, y));
+        return true;
+    }
+
+    private static Point Decode(byte[] enc)
+    {
+        if (enc == null || enc.Length != 32) return null;
+        byte[] yb = new byte[32];
+        Array.Copy(enc, yb, 32);
+        int sign = (yb[31] >> 7) & 1;
+        yb[31] = (byte)(yb[31] & 0x7f);
+        Point p;
+        if (!Lift(FromLittleEndian(yb), sign, out p)) return null;
+        return p;
+    }
+
+    private static Point Add(Point p1, Point p2)
+    {
+        BigInteger A = Mul(Mod(p1.Y - p1.X), Mod(p2.Y - p2.X));
+        BigInteger B = Mul(Mod(p1.Y + p1.X), Mod(p2.Y + p2.X));
+        BigInteger C = Mul(Mul(p1.T, p2.T), Mod(new BigInteger(2) * D));
+        BigInteger Dd = Mul(Mul(p1.Z, p2.Z), new BigInteger(2));
+        BigInteger E = Mod(B - A);
+        BigInteger F = Mod(Dd - C);
+        BigInteger G = Mod(Dd + C);
+        BigInteger H = Mod(B + A);
+        return new Point(Mul(E, F), Mul(G, H), Mul(F, G), Mul(E, H));
+    }
+
+    private static Point Double(Point p)
+    {
+        BigInteger A = Mul(p.X, p.X);
+        BigInteger B = Mul(p.Y, p.Y);
+        BigInteger C = Mul(new BigInteger(2), Mul(p.Z, p.Z));
+        BigInteger H = Mod(A + B);
+        BigInteger s = Mod(p.X + p.Y);
+        BigInteger E = Mod(H - Mul(s, s));
+        BigInteger G = Mod(A - B);
+        BigInteger F = Mod(C + G);
+        return new Point(Mul(E, F), Mul(G, H), Mul(F, G), Mul(E, H));
+    }
+
+    private static Point ScalarMult(byte[] scalar, Point p)
+    {
+        Point result = new Point(BigInteger.Zero, BigInteger.One, BigInteger.One, BigInteger.Zero);
+        Point addend = p;
+        for (int i = 0; i < 256; i++)
+        {
+            if (((scalar[i >> 3] >> (i & 7)) & 1) != 0)
+            {
+                result = Add(result, addend);
+            }
+            addend = Double(addend);
+        }
+        return result;
+    }
+
+    private static bool Same(Point a, Point b)
+    {
+        return Mod(a.X * b.Z - b.X * a.Z) == 0 && Mod(a.Y * b.Z - b.Y * a.Z) == 0;
+    }
+
+    public static bool Verify(byte[] publicKey, byte[] message, byte[] signature)
+    {
+        if (publicKey == null || publicKey.Length != 32) return false;
+        if (message == null) return false;
+        if (signature == null || signature.Length != 64) return false;
+        Point A = Decode(publicKey);
+        if (A == null) return false;
+        byte[] rBytes = new byte[32];
+        byte[] sBytes = new byte[32];
+        Array.Copy(signature, 0, rBytes, 0, 32);
+        Array.Copy(signature, 32, sBytes, 0, 32);
+        BigInteger S = FromLittleEndian(sBytes);
+        if (S < 0 || S >= L) return false;
+        Point R = Decode(rBytes);
+        if (R == null) return false;
+        byte[] all = new byte[32 + 32 + message.Length];
+        Array.Copy(rBytes, 0, all, 0, 32);
+        Array.Copy(publicKey, 0, all, 32, 32);
+        Array.Copy(message, 0, all, 64, message.Length);
+        byte[] hash;
+        using (SHA512 sha = SHA512.Create())
+        {
+            hash = sha.ComputeHash(all);
+        }
+        BigInteger k = FromLittleEndian(hash) % L;
+        byte[] kBytes = ToLittleEndian32(k);
+        Point SB = ScalarMult(sBytes, BasePoint);
+        Point kA = ScalarMult(kBytes, A);
+        return Same(SB, Add(R, kA));
+    }
+}
+'@
+
+function Initialize-ReleaseVerifier {
+    if ('ClankerReleaseVerify' -as [type]) { return }
+    $numericAssembly = $null
+    try {
+        Add-Type -AssemblyName System.Numerics -ErrorAction Stop
+    } catch {
+    }
+    try {
+        $numericAssembly = [System.Numerics.BigInteger].Assembly.Location
+    } catch {
+        $numericAssembly = $null
+    }
+    $attempts = @()
+    if ($numericAssembly) {
+        $attempts += ,@('-ReferencedAssemblies', $numericAssembly)
+    }
+    $attempts += ,@('-ReferencedAssemblies', 'System.Numerics')
+    $attempts += ,@()
+    $lastError = $null
+    foreach ($extra in $attempts) {
+        try {
+            $params = @{
+                TypeDefinition = $script:Ed25519TypeSource
+                Language = 'CSharp'
+                ErrorAction = 'Stop'
+            }
+            if ($extra.Count -gt 0) {
+                $params['ReferencedAssemblies'] = $extra[1]
+            }
+            Add-Type @params
+            return
+        } catch {
+            $lastError = $_
+        }
+    }
+    throw ("could not load the built-in Ed25519 release verifier: " + $lastError)
+}
+
+function Get-Ed25519RawPublicKey {
+    param([string]$SshPublicKey)
+    $parts = @($SshPublicKey.Trim() -split '\s+')
+    if ($parts.Count -lt 2 -or $parts[0] -ne 'ssh-ed25519') {
+        throw 'pinned release key is not an ssh-ed25519 key'
+    }
+    $blob = [Convert]::FromBase64String($parts[1])
+    if ($blob.Length -lt 8) { throw 'pinned release key is truncated' }
+    $algLen = ([int]$blob[0] -shl 24) -bor ([int]$blob[1] -shl 16) -bor ([int]$blob[2] -shl 8) -bor [int]$blob[3]
+    if ($algLen -ne 11) { throw 'pinned release key has an unexpected algorithm length' }
+    $alg = [System.Text.Encoding]::ASCII.GetString($blob, 4, $algLen)
+    if ($alg -ne 'ssh-ed25519') { throw 'pinned release key has an unexpected algorithm' }
+    $keyLenOffset = 4 + $algLen
+    if ($blob.Length -lt $keyLenOffset + 4) { throw 'pinned release key is truncated' }
+    $keyLen = ([int]$blob[$keyLenOffset] -shl 24) -bor ([int]$blob[$keyLenOffset + 1] -shl 16) -bor ([int]$blob[$keyLenOffset + 2] -shl 8) -bor [int]$blob[$keyLenOffset + 3]
+    if ($keyLen -ne 32 -or $blob.Length -ne $keyLenOffset + 4 + 32) {
+        throw 'pinned release key does not contain a 32-byte Ed25519 key'
+    }
+    $raw = New-Object byte[] 32
+    [Array]::Copy($blob, $keyLenOffset + 4, $raw, 0, 32)
+    return $raw
+}
+
 function Test-ManifestSignature {
     param([string]$ManifestPath, [string]$SignaturePath)
-    $keygen = Join-Path $env:SystemRoot 'System32\OpenSSH\ssh-keygen.exe'
-    if (-not (Test-Path $keygen)) {
-        $found = Get-Command ssh-keygen -ErrorAction SilentlyContinue
-        if (-not $found) {
-            throw 'release manifest signature requires Windows OpenSSH ssh-keygen; cannot verify SHA256SUMS.sshsig'
-        }
-        $keygen = $found.Source
-    }
-    $allowed = Join-Path ([System.IO.Path]::GetTempPath()) ('clanker-allowed-' + [guid]::NewGuid().ToString('N'))
     try {
-        Set-Content -Path $allowed -Value ("$SigningPrincipal " + $SigningPubKey) -Encoding ascii
-        $psi = New-Object System.Diagnostics.ProcessStartInfo
-        $psi.FileName = $keygen
-        $psi.Arguments = '-Y verify -f "' + $allowed + '" -I "' + $SigningPrincipal + '" -n "' + $SigningNamespace + '" -s "' + $SignaturePath + '"'
-        $psi.UseShellExecute = $false
-        $psi.RedirectStandardInput = $true
-        $psi.RedirectStandardOutput = $true
-        $psi.RedirectStandardError = $true
-        $psi.CreateNoWindow = $true
-        $proc = New-Object System.Diagnostics.Process
-        $proc.StartInfo = $psi
-        [void]$proc.Start()
-        $bytes = [System.IO.File]::ReadAllBytes($ManifestPath)
-        $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-        $proc.StandardInput.Close()
-        $out = $proc.StandardOutput.ReadToEnd()
-        $errText = $proc.StandardError.ReadToEnd()
-        $proc.WaitForExit()
-        if ($proc.ExitCode -ne 0) {
-            $script:SignatureVerifyDetail = "keygen=$keygen exit=$($proc.ExitCode) " + (($out + " " + $errText).Trim())
-            Write-Verbose ("signature verification output: " + $script:SignatureVerifyDetail)
-            return $false
+        Initialize-ReleaseVerifier
+        $publicKey = Get-Ed25519RawPublicKey $SigningPubKey
+        $message = [System.IO.File]::ReadAllBytes($ManifestPath)
+        $signature = [System.IO.File]::ReadAllBytes($SignaturePath)
+        if ([ClankerReleaseVerify]::Verify($publicKey, $message, $signature)) {
+            $script:SignatureVerifyDetail = ""
+            return $true
         }
-        $script:SignatureVerifyDetail = ""
-        return $true
-    } finally {
-        Remove-Item -Path $allowed -Force -ErrorAction SilentlyContinue
+        $script:SignatureVerifyDetail = "signature does not match the pinned Ed25519 release key"
+        return $false
+    } catch {
+        $script:SignatureVerifyDetail = "verifier error: $($_.Exception.Message)"
+        Write-Verbose ("signature verification output: " + $script:SignatureVerifyDetail)
+        return $false
     }
 }
 
@@ -262,17 +492,17 @@ try {
     # A per-artifact checksum beside an unsigned manifest could be swapped together
     # with the artifact, so the signed manifest is required and verified first.
     $sumsPath = Join-Path $work "SHA256SUMS"
-    $sshSigPath = Join-Path $work "SHA256SUMS.sshsig"
+    $rawSigPath = Join-Path $work "SHA256SUMS.sig"
     try {
         Invoke-WebRequest -Uri "$urlBase/SHA256SUMS" -OutFile $sumsPath -UseBasicParsing
-        Invoke-WebRequest -Uri "$urlBase/SHA256SUMS.sshsig" -OutFile $sshSigPath -UseBasicParsing
+        Invoke-WebRequest -Uri "$urlBase/SHA256SUMS.sig" -OutFile $rawSigPath -UseBasicParsing
     } catch {
         throw "Release signature files are missing for $urlBase; refusing to install an unverified release."
     }
-    if (-not (Test-ManifestSignature -ManifestPath $sumsPath -SignaturePath $sshSigPath)) {
-        throw "Release manifest signature verification failed for $urlBase/SHA256SUMS.sshsig (pinned key mismatch or tampered manifest): $script:SignatureVerifyDetail; refusing to install."
+    if (-not (Test-ManifestSignature -ManifestPath $sumsPath -SignaturePath $rawSigPath)) {
+        throw "Release manifest signature verification failed for $urlBase/SHA256SUMS.sig (pinned key mismatch or tampered manifest): $script:SignatureVerifyDetail; refusing to install."
     }
-    Write-Host "  verified release signature (Ed25519 SSHSIG)"
+    Write-Host "  verified release signature (Ed25519)"
     $shaPath = $sumsPath
 
     $lines = Get-Content $shaPath
