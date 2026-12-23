@@ -10,7 +10,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite" // pure-Go SQLite (no cgo): the agent must cross-compile
@@ -25,8 +27,15 @@ import (
 // SQLite is used because the agent must work offline and on Windows/macOS
 // without a service. Schema is created idempotently on open.
 type Store struct {
-	db   *sql.DB
-	Path string
+	db *sql.DB
+	// readDB is a separate bounded pool for dashboard reads. WAL lets readers
+	// run while the single writer serializes mutations; keeping the pools apart
+	// stops a long dashboard query from blocking writes (and vice versa).
+	readDB *sql.DB
+	Path   string
+	// Advisory cache lookup counters exposed on the operational metrics route.
+	cacheHits   atomic.Int64
+	cacheMisses atomic.Int64
 }
 
 const schema = `
@@ -111,6 +120,7 @@ CREATE TABLE IF NOT EXISTS runs (
   report      TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_runs_host_finished ON runs(host, finished_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_runs_finished ON runs(finished_at DESC, id DESC);
 
 -- Materialized read model: derived, rebuildable projections of runs so
 -- dashboard reads do not parse every historical report JSON on each request.
@@ -212,10 +222,14 @@ CREATE TABLE IF NOT EXISTS read_model_finding_rows (
 );
 CREATE INDEX IF NOT EXISTS idx_rm_findings_host ON read_model_findings(host, position);
 CREATE INDEX IF NOT EXISTS idx_rm_findings_effective ON read_model_findings(effective);
-CREATE INDEX IF NOT EXISTS idx_rm_findings_severity ON read_model_findings(severity);
 CREATE INDEX IF NOT EXISTS idx_rm_findings_category ON read_model_findings(category);
 CREATE INDEX IF NOT EXISTS idx_rm_findings_kev ON read_model_findings(kev);
-CREATE INDEX IF NOT EXISTS idx_rm_findings_risk ON read_model_findings(risk_score DESC);
+-- Partial indexes cover the common active-finding queries (where the effective
+-- applicability excludes not_affected). They are smaller than full indexes,
+-- covering for counts, and already ordered for the default page. Queries with
+-- an analyst overlay or include_not_affected fall back to the general tables.
+CREATE INDEX IF NOT EXISTS idx_rm_findings_active_risk ON read_model_findings(risk_score DESC, id ASC) WHERE effective <> 'not_affected';
+CREATE INDEX IF NOT EXISTS idx_rm_findings_active_severity_risk ON read_model_findings(severity, risk_score DESC, id ASC) WHERE effective <> 'not_affected';
 CREATE INDEX IF NOT EXISTS idx_rm_findings_asset ON read_model_findings(asset);
 CREATE INDEX IF NOT EXISTS idx_rm_findings_fix ON read_model_findings(fixed_version);
 CREATE TABLE IF NOT EXISTS read_model_analyst (
@@ -261,11 +275,17 @@ func OpenStore(path string) (*Store, error) {
 			return nil, fmt.Errorf("create cache dir: %w", err)
 		}
 	}
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)")
+	// WAL + synchronous=NORMAL is SQLite's recommended durable configuration for
+	// a WAL database: commits do not fsync on every request (checkpointing still
+	// does), which removes the dominant per-report write cost. One writer
+	// connection preserves SQLite's write serialization; readDB below carries
+	// concurrent reads.
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(30000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=temp_store(MEMORY)")
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1) // SQLite writer; keeps the file portable across OSes
+	db.SetMaxIdleConns(1)
 	if err := schemapkg.CheckNotNewer(context.Background(), db); err != nil {
 		db.Close()
 		return nil, err
@@ -273,6 +293,20 @@ func OpenStore(path string) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("initialise cache: %w", err)
+	}
+	// The composite (risk_score, id) and (severity, risk_score, id) indexes
+	// supersede these single-column indexes; keeping both only slows projection
+	// writes and wastes disk on upgraded databases.
+	for _, stmt := range []string{
+		`DROP INDEX IF EXISTS idx_rm_findings_risk`,
+		`DROP INDEX IF EXISTS idx_rm_findings_severity`,
+		`DROP INDEX IF EXISTS idx_rm_findings_risk_id`,
+		`DROP INDEX IF EXISTS idx_rm_findings_severity_risk`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("replace read-model index: %w", err)
+		}
 	}
 	if err := migrateLegacyKeys(db); err != nil {
 		db.Close()
@@ -295,7 +329,22 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("initialise schema version: %w", err)
 	}
-	return &Store{db: db, Path: path}, nil
+	var readDB *sql.DB
+	if path != ":memory:" && !strings.HasPrefix(path, "file:") {
+		readDB, err = sql.Open("sqlite", path+"?_pragma=busy_timeout(30000)&_pragma=query_only(1)&_pragma=temp_store(MEMORY)")
+		if err != nil {
+			db.Close()
+			return nil, fmt.Errorf("open read pool: %w", err)
+		}
+		readDB.SetMaxOpenConns(4)
+		readDB.SetMaxIdleConns(4)
+		if err := readDB.Ping(); err != nil {
+			readDB.Close()
+			db.Close()
+			return nil, fmt.Errorf("open read pool: %w", err)
+		}
+	}
+	return &Store{db: db, readDB: readDB, Path: path}, nil
 }
 
 // AuditEntry is one durable record of who did what.
@@ -560,17 +609,50 @@ func (s *Store) LatestReportFor(ctx context.Context, host string) (model.RunReco
 	return s.AssessmentByID(ctx, id)
 }
 
-// DB exposes the underlying handle for subsystems that own their own tables
-// (the improvement engine). Sharing one connection keeps SQLite writes
-// serialised across the whole process.
+// DB exposes the write handle for subsystems that own their own tables (the
+// improvement engine). Sharing one connection keeps SQLite writes serialised
+// across the whole process.
 func (s *Store) DB() *sql.DB { return s.db }
 
-// Close releases the database handle.
-func (s *Store) Close() error {
-	if s == nil || s.db == nil {
+// ReadDB returns the bounded read pool. Readers see committed WAL snapshots
+// without competing with the writer connection.
+func (s *Store) ReadDB() *sql.DB {
+	if s == nil {
 		return nil
 	}
-	return s.db.Close()
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
+}
+
+// CacheStats reports advisory cache lookup hits and misses since process start.
+func (s *Store) CacheStats() (hits, misses int64) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.cacheHits.Load(), s.cacheMisses.Load()
+}
+
+// Close releases both database pools.
+func (s *Store) Close() error {
+	if s == nil {
+		return nil
+	}
+	var firstErr error
+	if s.readDB != nil {
+		if err := s.readDB.Close(); err != nil {
+			firstErr = err
+		}
+		s.readDB = nil
+	}
+	if s.db != nil {
+		if err := s.db.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		s.db = nil
+	}
+	return firstErr
 }
 
 // SaveAdvisories upserts advisories and their ecosystem/package index rows.
@@ -634,7 +716,7 @@ func nullTime(t time.Time) any {
 // AdvisoriesFor returns every cached advisory that mentions the package in the
 // given ecosystem. Offline scans use this as their complete candidate set.
 func (s *Store) AdvisoriesFor(ctx context.Context, ecosystem, name string) ([]Advisory, error) {
-	rows, err := s.db.QueryContext(ctx, `
+	rows, err := s.ReadDB().QueryContext(ctx, `
 		SELECT a.payload FROM advisory_packages p
 		JOIN advisories a ON a.source = p.source AND a.advisory_id = p.advisory_id
 		WHERE p.ecosystem = ? AND p.package = ?`, ecosystem, normalizeKey(name))
@@ -654,14 +736,199 @@ func (s *Store) AdvisoriesFor(ctx context.Context, ecosystem, name string) ([]Ad
 		}
 		out = append(out, a)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if len(out) > 0 {
+		s.cacheHits.Add(1)
+	} else {
+		s.cacheMisses.Add(1)
+	}
+	return out, nil
+}
+
+// AdvisoryQuery identifies one ecosystem/package cache key.
+type AdvisoryQuery struct {
+	Ecosystem string
+	Name      string
+}
+
+// AdvisoryCacheKey is the normalized package key used by AdvisoriesForPackages
+// and callers that need to look up a batch result.
+func AdvisoryCacheKey(ecosystem, name string) string {
+	return ecosystem + "\x00" + normalizeKey(name)
+}
+
+func advisoryQueryKey(ecosystem, name string) string { return AdvisoryCacheKey(ecosystem, name) }
+
+// AdvisoriesForPackages loads cached advisories for many packages in bounded
+// IN queries and parses each distinct advisory payload once. This replaces the
+// per-package N+1 lookup that dominated offline assessment latency.
+func (s *Store) AdvisoriesForPackages(ctx context.Context, queries []AdvisoryQuery) (map[string][]Advisory, error) {
+	out := make(map[string][]Advisory, len(queries))
+	if len(queries) == 0 {
+		return out, nil
+	}
+	byEco := map[string][]string{}
+	seen := map[string]map[string]bool{}
+	for _, q := range queries {
+		key := advisoryQueryKey(q.Ecosystem, q.Name)
+		if _, exists := out[key]; exists {
+			continue
+		}
+		out[key] = nil
+		if seen[q.Ecosystem] == nil {
+			seen[q.Ecosystem] = map[string]bool{}
+		}
+		pkg := normalizeKey(q.Name)
+		if !seen[q.Ecosystem][pkg] {
+			seen[q.Ecosystem][pkg] = true
+			byEco[q.Ecosystem] = append(byEco[q.Ecosystem], pkg)
+		}
+	}
+	db := s.ReadDB()
+	parsed := map[string]*Advisory{}
+	const chunk = 400
+	for ecosystem, packages := range byEco {
+		sort.Strings(packages)
+		for start := 0; start < len(packages); start += chunk {
+			end := start + chunk
+			if end > len(packages) {
+				end = len(packages)
+			}
+			list := packages[start:end]
+			ph := make([]string, len(list))
+			args := make([]any, 0, len(list)+1)
+			args = append(args, ecosystem)
+			for i, pkg := range list {
+				ph[i] = "?"
+				args = append(args, pkg)
+			}
+			// #nosec G202 -- only generated "?" placeholders are interpolated; values are bound.
+			rows, err := db.QueryContext(ctx, `SELECT p.ecosystem, p.package, a.source, a.advisory_id, a.payload
+				FROM advisory_packages p
+				JOIN advisories a ON a.source = p.source AND a.advisory_id = p.advisory_id
+				WHERE p.ecosystem = ? AND p.package IN (`+strings.Join(ph, ",")+`)`, args...)
+			if err != nil {
+				return nil, err
+			}
+			for rows.Next() {
+				var rowEco, pkg, source, advID, payload string
+				if err := rows.Scan(&rowEco, &pkg, &source, &advID, &payload); err != nil {
+					rows.Close()
+					return nil, err
+				}
+				pk := source + "\x00" + advID
+				adv := parsed[pk]
+				if adv == nil {
+					var decoded Advisory
+					if err := json.Unmarshal([]byte(payload), &decoded); err != nil {
+						continue
+					}
+					parsed[pk] = &decoded
+					adv = &decoded
+				}
+				key := advisoryQueryKey(rowEco, pkg)
+				out[key] = append(out[key], *adv)
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			rows.Close()
+		}
+	}
+	for key, list := range out {
+		if len(list) == 0 {
+			s.cacheMisses.Add(1)
+		} else {
+			s.cacheHits.Add(1)
+			sort.SliceStable(list, func(i, j int) bool {
+				if list[i].Source != list[j].Source {
+					return list[i].Source < list[j].Source
+				}
+				return list[i].ID < list[j].ID
+			})
+			out[key] = list
+		}
+	}
+	return out, nil
+}
+
+// AdvisoriesByIDs loads many cached advisories in bounded IN queries. Online
+// assessment uses it to decide cache freshness without one query per advisory.
+func (s *Store) AdvisoriesByIDs(ctx context.Context, ids []string) (map[string]Advisory, error) {
+	out := make(map[string]Advisory, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	unique := make([]string, 0, len(ids))
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		unique = append(unique, id)
+	}
+	sort.Strings(unique)
+	db := s.ReadDB()
+	const chunk = 500
+	for start := 0; start < len(unique); start += chunk {
+		end := start + chunk
+		if end > len(unique) {
+			end = len(unique)
+		}
+		list := unique[start:end]
+		ph := make([]string, len(list))
+		args := make([]any, len(list))
+		for i, id := range list {
+			ph[i] = "?"
+			args[i] = id
+		}
+		// #nosec G202 -- only generated "?" placeholders are interpolated; values are bound.
+		rows, err := db.QueryContext(ctx, `SELECT advisory_id, payload FROM advisories
+			WHERE advisory_id IN (`+strings.Join(ph, ",")+`) ORDER BY source, advisory_id`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var id, payload string
+			if err := rows.Scan(&id, &payload); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if _, exists := out[id]; exists {
+				continue
+			}
+			var adv Advisory
+			if err := json.Unmarshal([]byte(payload), &adv); err != nil {
+				continue
+			}
+			out[id] = adv
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	for _, id := range unique {
+		if _, ok := out[id]; ok {
+			s.cacheHits.Add(1)
+		} else {
+			s.cacheMisses.Add(1)
+		}
+	}
+	return out, nil
 }
 
 // AdvisoryByID loads a cached advisory.
 func (s *Store) AdvisoryByID(ctx context.Context, id string) (Advisory, bool, error) {
 	var payload string
-	err := s.db.QueryRowContext(ctx, `SELECT payload FROM advisories WHERE advisory_id = ? LIMIT 1`, id).Scan(&payload)
+	err := s.ReadDB().QueryRowContext(ctx, `SELECT payload FROM advisories WHERE advisory_id = ? ORDER BY source LIMIT 1`, id).Scan(&payload)
 	if err == sql.ErrNoRows {
+		s.cacheMisses.Add(1)
 		return Advisory{}, false, nil
 	}
 	if err != nil {
@@ -671,6 +938,7 @@ func (s *Store) AdvisoryByID(ctx context.Context, id string) (Advisory, bool, er
 	if err := json.Unmarshal([]byte(payload), &a); err != nil {
 		return Advisory{}, false, err
 	}
+	s.cacheHits.Add(1)
 	return a, true, nil
 }
 
@@ -793,6 +1061,103 @@ func (s *Store) EPSSFor(ctx context.Context, cve string) (*EPSSEntry, bool, erro
 		return nil, false, err
 	}
 	return &e, true, nil
+}
+
+// KEVForMany returns cached KEV entries for many CVEs in bounded IN queries.
+func (s *Store) KEVForMany(ctx context.Context, cves []string) (map[string]KEVEntry, error) {
+	out := make(map[string]KEVEntry, len(cves))
+	unique := uniqueNonEmpty(cves)
+	db := s.ReadDB()
+	const chunk = 500
+	for start := 0; start < len(unique); start += chunk {
+		end := start + chunk
+		if end > len(unique) {
+			end = len(unique)
+		}
+		list := unique[start:end]
+		ph := make([]string, len(list))
+		args := make([]any, len(list))
+		for i, cve := range list {
+			ph[i] = "?"
+			args[i] = cve
+		}
+		// #nosec G202 -- only generated "?" placeholders are interpolated; values are bound.
+		rows, err := db.QueryContext(ctx, `SELECT cve, COALESCE(date_added,''), COALESCE(vendor,''),
+			COALESCE(product,''), COALESCE(name,''), COALESCE(ransomware,''), COALESCE(url,'')
+			FROM kev WHERE cve IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var e KEVEntry
+			if err := rows.Scan(&e.CVEID, &e.DateAdded, &e.Vendor, &e.Product, &e.Name, &e.Ransomware, &e.URL); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[e.CVEID] = e
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+// EPSSForMany returns cached EPSS estimates for many CVEs in bounded IN queries.
+func (s *Store) EPSSForMany(ctx context.Context, cves []string) (map[string]EPSSEntry, error) {
+	out := make(map[string]EPSSEntry, len(cves))
+	unique := uniqueNonEmpty(cves)
+	db := s.ReadDB()
+	const chunk = 500
+	for start := 0; start < len(unique); start += chunk {
+		end := start + chunk
+		if end > len(unique) {
+			end = len(unique)
+		}
+		list := unique[start:end]
+		ph := make([]string, len(list))
+		args := make([]any, len(list))
+		for i, cve := range list {
+			ph[i] = "?"
+			args[i] = cve
+		}
+		// #nosec G202 -- only generated "?" placeholders are interpolated; values are bound.
+		rows, err := db.QueryContext(ctx, `SELECT cve, score, percentile, COALESCE(model,''), COALESCE(score_date,'')
+			FROM epss WHERE cve IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			var e EPSSEntry
+			if err := rows.Scan(&e.CVE, &e.Score, &e.Percentile, &e.Model, &e.ScoreDate); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			out[e.CVE] = e
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+	}
+	return out, nil
+}
+
+func uniqueNonEmpty(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, v := range in {
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
 }
 
 // EPSSCount returns the number of cached EPSS rows.

@@ -288,6 +288,19 @@ func (s *Server) readDatasetReport(ctx context.Context, id string) (reportDoc, e
 	return rep, nil
 }
 
+func (s *Server) ensureNVDReadSchema() error {
+	s.feedSchemaMu.Lock()
+	defer s.feedSchemaMu.Unlock()
+	if s.feedSchemaOK {
+		return nil
+	}
+	if err := nvd.EnsureSchema(s.store.DB()); err != nil {
+		return err
+	}
+	s.feedSchemaOK = true
+	return nil
+}
+
 func (s *Server) feedRows(ctx context.Context) ([]feedRow, error) {
 	states, err := s.store.SyncStates(ctx)
 	if err != nil {
@@ -309,8 +322,8 @@ func (s *Server) feedRows(ctx context.Context) ([]feedRow, error) {
 	// records), so its freshness is reported from there. Record counts come
 	// from the history totals, never from COUNT(*) over the multi-million-row
 	// dataset — those scans made the overview take seconds per request.
-	if err := nvd.EnsureSchema(s.store.DB()); err == nil {
-		ns := nvd.NewStore(s.store.DB())
+	if err := s.ensureNVDReadSchema(); err == nil {
+		ns := nvd.NewStore(s.store.ReadDB())
 		if st, ok, err := ns.LastSuccessfulSync(ctx, "cves"); err == nil && ok && !st.FinishedAt.IsZero() {
 			row := feedRow{Source: "NVD CVEs", Records: st.Imported + st.Updated, Stale: true}
 			row.LastSync = st.FinishedAt.UTC().Format(time.RFC3339)

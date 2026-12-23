@@ -176,12 +176,27 @@ const enrollTokenKey = "agents.enroll_token"
 
 // Store owns the fleet tables inside the shared cache database.
 type Store struct {
-	db  *sql.DB
-	now func() time.Time
+	db *sql.DB
+	// readDB is the optional WAL read pool supplied by the server. Reads use it
+	// when present so dashboard polling does not queue behind writes; writes and
+	// transactions always use db.
+	readDB *sql.DB
+	now    func() time.Time
 	// mu serialises enrollment so a check-then-insert race cannot create two
 	// active agents for the same hostname within one process. The partial unique
 	// index below is the database-level backstop across processes.
 	mu sync.Mutex
+}
+
+// SetReadDB attaches the server's bounded read pool. Passing nil keeps the
+// writer handle for standalone CLI/test use.
+func (s *Store) SetReadDB(db *sql.DB) { s.readDB = db }
+
+func (s *Store) reader() *sql.DB {
+	if s.readDB != nil {
+		return s.readDB
+	}
+	return s.db
 }
 
 type sqlQuerier interface {
@@ -216,6 +231,9 @@ func New(db *sql.DB) (*Store, error) {
 	}
 	if _, err := db.Exec(taskIndexes); err != nil {
 		return nil, fmt.Errorf("initialise agent task indexes: %w", err)
+	}
+	if _, err := db.Exec(batchSchema); err != nil {
+		return nil, fmt.Errorf("initialise agent scan batch tables: %w", err)
 	}
 	if err := migrateActiveHostUniqueness(db); err != nil {
 		return nil, err
@@ -488,7 +506,7 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 // agentByHost returns the newest non-revoked record for a hostname, if any.
 // Hostname comparison is case-insensitive.
 func (s *Store) agentByHost(ctx context.Context, host string) (*Agent, error) {
-	return s.agentByHostQ(ctx, s.db, host)
+	return s.agentByHostQ(ctx, s.reader(), host)
 }
 
 func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*Agent, error) {
@@ -686,7 +704,7 @@ func (s *Store) ReleaseEnrollToken(ctx context.Context, token, usedBy string) er
 
 // List returns every enrolled agent, newest activity first.
 func (s *Store) List(ctx context.Context) ([]Agent, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
+	rows, err := s.reader().QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
 		findings, last_report_id, enrolled_at, last_seen, revoked FROM agents
 		ORDER BY COALESCE(last_seen, enrolled_at) DESC`)
 	if err != nil {
@@ -706,7 +724,7 @@ func (s *Store) List(ctx context.Context) ([]Agent, error) {
 
 // Get returns one agent by id.
 func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
+	row := s.reader().QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
 		findings, last_report_id, enrolled_at, last_seen, revoked FROM agents WHERE id = ?`, id)
 	return scanAgent(row)
 }
@@ -748,7 +766,7 @@ func (s *Store) UnmarkAssetRemoved(ctx context.Context, host string) error {
 
 // RemovedHosts returns the lowercased hosts hidden from the assets list.
 func (s *Store) RemovedHosts(ctx context.Context) (map[string]bool, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT host FROM removed_assets`)
+	rows, err := s.reader().QueryContext(ctx, `SELECT host FROM removed_assets`)
 	if err != nil {
 		return nil, err
 	}
@@ -964,6 +982,29 @@ CREATE INDEX IF NOT EXISTS idx_agent_tasks_status ON agent_tasks(agent_id, statu
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease ON agent_tasks(status, lease_expires_at);
 `
 
+const batchSchema = `
+CREATE TABLE IF NOT EXISTS agent_scan_batches (
+  id              TEXT PRIMARY KEY,
+  created_at      TEXT NOT NULL,
+  requested       INTEGER NOT NULL DEFAULT 0,
+  created_count   INTEGER NOT NULL DEFAULT 0,
+  already_pending INTEGER NOT NULL DEFAULT 0,
+  failed          INTEGER NOT NULL DEFAULT 0,
+  cancelled_at    TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE IF NOT EXISTS agent_scan_batch_items (
+  batch_id TEXT NOT NULL,
+  position INTEGER NOT NULL DEFAULT 0,
+  agent_id TEXT NOT NULL,
+  task_id  TEXT NOT NULL DEFAULT '',
+  created  INTEGER NOT NULL DEFAULT 0,
+  error    TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (batch_id, agent_id)
+);
+CREATE INDEX IF NOT EXISTS idx_agent_scan_batch_items_task ON agent_scan_batch_items(task_id);
+CREATE INDEX IF NOT EXISTS idx_agent_scan_batch_items_batch_pos ON agent_scan_batch_items(batch_id, position);
+`
+
 // QueueScanResult is one endpoint's outcome from a batch scan request.
 type QueueScanResult struct {
 	AgentID string
@@ -973,16 +1014,379 @@ type QueueScanResult struct {
 }
 
 // QueueScans queues work for several endpoints while preserving the same
-// one-pending-task-per-endpoint rule as QueueScan. Expired leases are reaped
-// once instead of once per endpoint so a large batch stays bounded.
+// one-pending-task-per-endpoint rule as QueueScan.
 func (s *Store) QueueScans(ctx context.Context, agentIDs []string) []QueueScanResult {
-	s.reapExpiredLeases(ctx)
-	out := make([]QueueScanResult, 0, len(agentIDs))
-	for _, id := range agentIDs {
-		task, created, err := s.queueScan(ctx, id)
-		out = append(out, QueueScanResult{AgentID: id, Task: task, Created: created, Err: err})
+	_, out, err := s.QueueScansBatch(ctx, agentIDs)
+	if err != nil {
+		seen := map[string]bool{}
+		fallback := make([]QueueScanResult, 0, len(agentIDs))
+		for _, id := range agentIDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			fallback = append(fallback, QueueScanResult{AgentID: id, Err: err})
+		}
+		return fallback
 	}
 	return out
+}
+
+// QueueScansBatch queues a durable scan batch in one transaction. It resolves
+// agents and existing pending tasks with bounded IN queries, inserts new tasks
+// and their events with prepared statements, and records the batch plus one
+// item per requested endpoint. The one-pending-task-per-endpoint invariant is
+// preserved, so retries and duplicate selections cannot stack work.
+func (s *Store) QueueScansBatch(ctx context.Context, agentIDs []string) (string, []QueueScanResult, error) {
+	s.reapExpiredLeases(ctx)
+	// Deduplicate while preserving caller order.
+	seen := map[string]bool{}
+	ids := make([]string, 0, len(agentIDs))
+	for _, raw := range agentIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	batchID, err := scanBatchID()
+	if err != nil {
+		return "", nil, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", nil, err
+	}
+	defer tx.Rollback()
+
+	agents := map[string]Agent{}
+	if err := forEachChunk(ids, 500, func(chunk []string) error {
+		ph := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			ph[i] = "?"
+			args[i] = id
+		}
+		// #nosec G202 -- only generated "?" placeholders are interpolated; IDs are bound.
+		rows, err := tx.QueryContext(ctx, `SELECT id, revoked FROM agents WHERE id IN (`+strings.Join(ph, ",")+`)`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			var revoked int
+			if err := rows.Scan(&id, &revoked); err != nil {
+				return err
+			}
+			agents[id] = Agent{ID: id, Revoked: revoked != 0}
+		}
+		return rows.Err()
+	}); err != nil {
+		return "", nil, err
+	}
+
+	pendingByAgent := map[string]Task{}
+	if len(ids) > 0 {
+		if err := forEachChunk(ids, 500, func(chunk []string) error {
+			ph := make([]string, len(chunk))
+			args := make([]any, 0, len(chunk)+2)
+			for i, id := range chunk {
+				ph[i] = "?"
+				args = append(args, id)
+			}
+			args = append(args, TaskQueued, TaskRunning)
+			// #nosec G202 -- only generated "?" placeholders are interpolated; IDs are bound.
+			rows, err := tx.QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
+				attempts, lease_expires_at FROM agent_tasks
+				WHERE agent_id IN (`+strings.Join(ph, ",")+`) AND status IN (?, ?)
+				ORDER BY agent_id, CASE status WHEN 'queued' THEN 0 ELSE 1 END, requested_at, rowid`, args...)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				task, err := scanTask(rows)
+				if err != nil {
+					rows.Close()
+					return err
+				}
+				if _, exists := pendingByAgent[task.AgentID]; !exists {
+					pendingByAgent[task.AgentID] = task
+				}
+			}
+			if err := rows.Err(); err != nil {
+				rows.Close()
+				return err
+			}
+			rows.Close()
+			return nil
+		}); err != nil {
+			return "", nil, err
+		}
+	}
+
+	nowTime := s.now()
+	now := nowTime.Format(time.RFC3339)
+	insertTask, err := tx.PrepareContext(ctx, `INSERT INTO agent_tasks
+		(id, agent_id, kind, status, requested_at) VALUES (?,?,?,?,?)`)
+	if err != nil {
+		return "", nil, err
+	}
+	defer insertTask.Close()
+	insertEvent, err := tx.PrepareContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+		VALUES (?,?,?,?,?,?)`)
+	if err != nil {
+		return "", nil, err
+	}
+	defer insertEvent.Close()
+	insertItem, err := tx.PrepareContext(ctx, `INSERT INTO agent_scan_batch_items
+		(batch_id, position, agent_id, task_id, created, error) VALUES (?,?,?,?,?,?)`)
+	if err != nil {
+		return "", nil, err
+	}
+	defer insertItem.Close()
+
+	results := make([]QueueScanResult, 0, len(ids))
+	createdCount, alreadyPending, failedCount := 0, 0, 0
+	for i, id := range ids {
+		ag, ok := agents[id]
+		if !ok {
+			err := ErrNotFound
+			results = append(results, QueueScanResult{AgentID: id, Err: err})
+			failedCount++
+			if _, ierr := insertItem.ExecContext(ctx, batchID, i, id, "", 0, err.Error()); ierr != nil {
+				return "", nil, ierr
+			}
+			continue
+		}
+		if ag.Revoked {
+			err := ErrRevoked
+			results = append(results, QueueScanResult{AgentID: id, Err: err})
+			failedCount++
+			if _, ierr := insertItem.ExecContext(ctx, batchID, i, id, "", 0, err.Error()); ierr != nil {
+				return "", nil, ierr
+			}
+			continue
+		}
+		if pending, ok := pendingByAgent[id]; ok {
+			results = append(results, QueueScanResult{AgentID: id, Task: pending, Created: false})
+			alreadyPending++
+			if _, ierr := insertItem.ExecContext(ctx, batchID, i, id, pending.ID, 0, ""); ierr != nil {
+				return "", nil, ierr
+			}
+			continue
+		}
+		idNew, err := taskID()
+		if err != nil {
+			return "", nil, err
+		}
+		task := Task{ID: idNew, AgentID: id, Kind: TaskScan, Status: TaskQueued, RequestedAt: nowTime.UTC()}
+		if _, err := insertTask.ExecContext(ctx, task.ID, task.AgentID, task.Kind, task.Status, now); err != nil {
+			return "", nil, err
+		}
+		if _, err := insertEvent.ExecContext(ctx, id, now, StateIdle, "queued", 0, "scan requested from the dashboard"); err != nil {
+			return "", nil, err
+		}
+		results = append(results, QueueScanResult{AgentID: id, Task: task, Created: true})
+		createdCount++
+		if _, err := insertItem.ExecContext(ctx, batchID, i, id, task.ID, 1, ""); err != nil {
+			return "", nil, err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_scan_batches
+		(id, created_at, requested, created_count, already_pending, failed) VALUES (?,?,?,?,?,?)`,
+		batchID, now, len(ids), createdCount, alreadyPending, failedCount); err != nil {
+		return "", nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", nil, err
+	}
+	return batchID, results, nil
+}
+
+func forEachChunk(ids []string, size int, fn func([]string) error) error {
+	for start := 0; start < len(ids); start += size {
+		end := start + size
+		if end > len(ids) {
+			end = len(ids)
+		}
+		if err := fn(ids[start:end]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// BatchInfo is the durable metadata for a submitted scan batch.
+type BatchInfo struct {
+	ID             string
+	CreatedAt      time.Time
+	Requested      int
+	Created        int
+	AlreadyPending int
+	Failed         int
+	CancelledAt    string
+	Items          []BatchTask
+}
+
+// BatchTask is one endpoint result within a batch, enriched with its current
+// task and agent state for status polling.
+type BatchTask struct {
+	AgentID    string
+	Host       string
+	OS         string
+	TaskID     string
+	TaskStatus string
+	ReportID   string
+	Note       string
+	State      string
+	Phase      string
+	Percent    int
+	Created    bool
+	Error      string
+	LastSeen   *time.Time
+	Revoked    bool
+	Attempts   int
+	Requested  *time.Time
+}
+
+// GetBatch returns one durable scan batch and its item states with a single
+// join, avoiding one status query per endpoint.
+func (s *Store) GetBatch(ctx context.Context, batchID string) (*BatchInfo, error) {
+	var b BatchInfo
+	var created string
+	err := s.reader().QueryRowContext(ctx, `SELECT id, created_at, requested, created_count, already_pending, failed,
+		COALESCE(cancelled_at,'') FROM agent_scan_batches WHERE id = ?`, batchID).
+		Scan(&b.ID, &created, &b.Requested, &b.Created, &b.AlreadyPending, &b.Failed, &b.CancelledAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	b.CreatedAt, _ = time.Parse(time.RFC3339, created)
+	rows, err := s.reader().QueryContext(ctx, `SELECT i.agent_id, i.task_id, i.created, COALESCE(i.error,''),
+		COALESCE(t.status,''), COALESCE(t.report_id,''), COALESCE(t.note,''), COALESCE(t.attempts,0), t.requested_at,
+		COALESCE(a.host,''), COALESCE(a.os,''), COALESCE(a.state,''), COALESCE(a.phase,''), COALESCE(a.percent,0),
+		a.last_seen, COALESCE(a.revoked,0)
+		FROM agent_scan_batch_items i
+		LEFT JOIN agent_tasks t ON t.id = i.task_id
+		LEFT JOIN agents a ON a.id = i.agent_id
+		WHERE i.batch_id = ? ORDER BY i.position`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	b.Items = []BatchTask{}
+	for rows.Next() {
+		var it BatchTask
+		var createdInt, revokedInt, attempts int
+		var requestedRaw, lastSeenRaw sql.NullString
+		if err := rows.Scan(&it.AgentID, &it.TaskID, &createdInt, &it.Error,
+			&it.TaskStatus, &it.ReportID, &it.Note, &attempts, &requestedRaw,
+			&it.Host, &it.OS, &it.State, &it.Phase, &it.Percent, &lastSeenRaw, &revokedInt); err != nil {
+			return nil, err
+		}
+		it.Created = createdInt != 0
+		it.Revoked = revokedInt != 0
+		it.Attempts = attempts
+		if requestedRaw.Valid {
+			if ts := parseTime(requestedRaw.String); !ts.IsZero() {
+				it.Requested = &ts
+			}
+		}
+		if lastSeenRaw.Valid {
+			if ts := parseTime(lastSeenRaw.String); !ts.IsZero() {
+				it.LastSeen = &ts
+			}
+		}
+		b.Items = append(b.Items, it)
+	}
+	return &b, rows.Err()
+}
+
+func parseTime(raw string) time.Time {
+	t, _ := time.Parse(time.RFC3339, raw)
+	return t.UTC()
+}
+
+// CancelBatch withdraws queued tasks belonging to a batch. Running scans keep
+// their existing semantics: the server cannot interrupt them.
+func (s *Store) CancelBatch(ctx context.Context, batchID string) (int, error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	var exists int
+	if err := tx.QueryRowContext(ctx, `SELECT 1 FROM agent_scan_batches WHERE id = ?`, batchID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return 0, ErrNotFound
+		}
+		return 0, err
+	}
+	now := s.now().Format(time.RFC3339)
+	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+		SELECT t.agent_id, ?, ?, ?, 0, ?
+		FROM agent_tasks t JOIN agent_scan_batch_items i ON i.task_id = t.id
+		WHERE i.batch_id = ? AND t.status = ?`,
+		now, StateIdle, "cancelled", "queued scan cancelled by operator", batchID, TaskQueued); err != nil {
+		return 0, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?
+		WHERE id IN (SELECT task_id FROM agent_scan_batch_items WHERE batch_id = ? AND task_id <> '')
+		  AND status = ?`, TaskFailed, now, "cancelled by operator", batchID, TaskQueued)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	if n > 0 {
+		if _, err := tx.ExecContext(ctx, `UPDATE agent_scan_batches SET cancelled_at = ? WHERE id = ?`, now, batchID); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return int(n), nil
+}
+
+// RetryBatch returns the agent IDs whose task in this batch failed (including
+// cancelled queued tasks) so the caller can queue a fresh durable batch. It
+// does not mutate the old batch or task history.
+func (s *Store) RetryBatch(ctx context.Context, batchID string) ([]string, error) {
+	var exists int
+	if err := s.reader().QueryRowContext(ctx, `SELECT 1 FROM agent_scan_batches WHERE id = ?`, batchID).Scan(&exists); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, err
+	}
+	rows, err := s.reader().QueryContext(ctx, `SELECT DISTINCT i.agent_id
+		FROM agent_scan_batch_items i JOIN agent_tasks t ON t.id = i.task_id
+		WHERE i.batch_id = ? AND t.status = ? ORDER BY i.position`, batchID, TaskFailed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func scanBatchID() (string, error) {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate batch id: %w", err)
+	}
+	return "BATCH-" + hex.EncodeToString(b), nil
 }
 
 // QueueScan asks an endpoint for a scan. Re-queueing while one is still pending
@@ -1145,7 +1549,7 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
+	rows, err := s.reader().QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
 		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT ?`, agentID, limit)
 	if err != nil {
 		return nil, err
@@ -1166,7 +1570,7 @@ func (s *Store) Tasks(ctx context.Context, agentID string, limit int) ([]Task, e
 // used by scan-target listings so a page of thousands of assets does not issue
 // one query per endpoint.
 func (s *Store) LatestTasks(ctx context.Context) (map[string]Task, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
+	rows, err := s.reader().QueryContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
 		attempts, lease_expires_at FROM (
 		SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
 			attempts, lease_expires_at,
@@ -1190,7 +1594,7 @@ func (s *Store) LatestTasks(ctx context.Context) (map[string]Task, error) {
 
 // LatestTask is the newest task for an endpoint, or nil when it never had one.
 func (s *Store) LatestTask(ctx context.Context, agentID string) (*Task, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
+	row := s.reader().QueryRowContext(ctx, `SELECT id, agent_id, kind, status, requested_at, started_at, finished_at, note, report_id,
 		attempts, lease_expires_at FROM agent_tasks WHERE agent_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1`, agentID)
 	t, err := scanTask(row)
 	if errors.Is(err, ErrNotFound) {

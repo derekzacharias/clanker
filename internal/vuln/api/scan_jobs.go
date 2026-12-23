@@ -65,7 +65,41 @@ func (s *Server) syncAgentScanJobs(ctx context.Context, agentID, taskID string) 
 		args = append(args, taskID)
 	}
 	query += " ORDER BY t.requested_at DESC, t.rowid DESC"
+	return s.syncAgentScanJobsQuery(ctx, query, args...)
+}
 
+func (s *Server) syncAgentScanJobsForIDs(ctx context.Context, taskIDs []string) error {
+	if s.fleet == nil || len(taskIDs) == 0 {
+		return nil
+	}
+	const chunkSize = 500
+	for start := 0; start < len(taskIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(taskIDs) {
+			end = len(taskIDs)
+		}
+		chunk := taskIDs[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			ph[i] = "?"
+			args[i] = id
+		}
+		// #nosec G202 -- only generated "?" placeholders are interpolated; task IDs are bound.
+		query := `SELECT t.id, t.agent_id, t.status, t.requested_at, t.started_at, t.finished_at,
+			COALESCE(t.note,''), COALESCE(t.report_id,''), COALESCE(a.host,''),
+			COALESCE(a.phase,''), COALESCE(a.percent,0), COALESCE(a.message,'')
+			FROM agent_tasks t LEFT JOIN agents a ON a.id = t.agent_id
+			WHERE t.kind = 'scan' AND t.id IN (` + strings.Join(ph, ",") + `)
+			ORDER BY t.requested_at DESC, t.rowid DESC`
+		if err := s.syncAgentScanJobsQuery(ctx, query, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *Server) syncAgentScanJobsQuery(ctx context.Context, query string, args ...any) error {
 	rows, err := s.store.DB().QueryContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -215,9 +249,9 @@ func (s *Server) reconcileActiveAgentJobs(ctx context.Context) {
 		}
 	}
 	rows.Close()
-	for _, id := range ids {
-		if err := s.syncAgentScanJobs(ctx, "", id); err != nil {
-			s.log.Debug("reconcile active agent job failed", "id", id, "err", err)
+	if len(ids) > 0 {
+		if err := s.syncAgentScanJobsForIDs(ctx, ids); err != nil {
+			s.log.Debug("reconcile active agent jobs failed", "count", len(ids), "err", err)
 		}
 	}
 }

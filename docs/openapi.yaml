@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Clanker Guard API
-  version: 0.15.70
+  version: 0.15.71
   description: >
     Contract for the Clanker Guard dashboard API. The web client's read fields
     are tracked in web/src/lib/contract-fields.json and checked against live
@@ -61,6 +61,21 @@ paths:
     post:
       summary: Compact queued scan task statuses (read permission)
       responses: { "200": { description: Task status rows } }
+  /api/scan-batches/{id}:
+    get:
+      summary: Durable scan batch metadata and item/task statuses (read permission)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Scan batch status }, "404": { description: Batch not found } }
+  /api/scan-batches/{id}/cancel:
+    post:
+      summary: Cancel queued tasks in a scan batch (write permission)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Cancelled task count }, "404": { description: Batch not found } }
+  /api/scan-batches/{id}/retry:
+    post:
+      summary: Queue failed or cancelled batch endpoints as a fresh durable batch (write permission)
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: New ScanBatchResponse }, "404": { description: Batch not found }, "409": { description: No failed tasks } }
   /api/settings:
     get:
       summary: Operational policy and capability settings

@@ -248,6 +248,13 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 // handleAgentReport ingests a finished report and stores it exactly like a local
 // scan, so remote endpoints appear in every existing screen without special cases.
 func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
+	reportStart := time.Now()
+	if s.domain != nil {
+		defer func() {
+			s.domain.add("agent_reports_total", 1)
+			s.domain.observe("agent_report_ingest_seconds", time.Since(reportStart))
+		}()
+	}
 	ag, ok := s.agentFromRequest(w, r)
 	if !ok {
 		return
@@ -659,6 +666,9 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if task != nil {
+			if !task.RequestedAt.IsZero() && s.domain != nil {
+				s.domain.observe("scan_queue_wait_seconds", s.opts.Now().Sub(task.RequestedAt))
+			}
 			s.log.Info("agent claimed task", "agent", ag.ID, "task", task.ID)
 			s.syncAgentTaskJobs(ctx, ag.ID, task.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"task": task})

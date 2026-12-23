@@ -187,7 +187,7 @@ func parseScanTargetFilter(r *http.Request) (scanTargetFilter, error) {
 }
 
 func (s *Server) loadScanTargetReports(ctx context.Context) (map[string]scanTargetReport, error) {
-	rows, err := s.store.DB().QueryContext(ctx, `SELECT host, report_id, finished_at, tool_version, mode,
+	rows, err := s.store.ReadDB().QueryContext(ctx, `SELECT host, report_id, finished_at, tool_version, mode,
 		os, os_version, arch, complete_state, asset_findings, asset_actionable, asset_critical, asset_high,
 		asset_kev, severity_critical, severity_high, severity_medium, severity_low
 		FROM read_model_hosts`)
@@ -624,6 +624,62 @@ func (s *Server) handleScanTargetSummary(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, out)
 }
 
+type scanBatchAccepted struct {
+	AgentID string `json:"agent_id"`
+	TaskID  string `json:"task_id"`
+	Created bool   `json:"created"`
+}
+
+type scanBatchFailed struct {
+	AgentID string `json:"agent_id"`
+	Message string `json:"message"`
+}
+
+type scanBatchHTTPResponse struct {
+	BatchID        string              `json:"batch_id,omitempty"`
+	Accepted       []scanBatchAccepted `json:"accepted"`
+	Errors         []scanBatchFailed   `json:"errors"`
+	Created        int                 `json:"created"`
+	AlreadyPending int                 `json:"already_pending"`
+	Failed         int                 `json:"failed"`
+}
+
+func (s *Server) queueScanBatch(ctx context.Context, ids []string) (scanBatchHTTPResponse, error) {
+	batchID, results, err := s.fleet.QueueScansBatch(ctx, ids)
+	if err != nil {
+		return scanBatchHTTPResponse{}, err
+	}
+	resp := scanBatchHTTPResponse{
+		BatchID:  batchID,
+		Accepted: []scanBatchAccepted{},
+		Errors:   []scanBatchFailed{},
+	}
+	for _, result := range results {
+		if result.Err != nil {
+			msg := result.Err.Error()
+			switch {
+			case errors.Is(result.Err, fleet.ErrNotFound):
+				msg = "no such agent"
+			case errors.Is(result.Err, fleet.ErrRevoked):
+				msg = "this endpoint was revoked; it cannot be asked to scan"
+			}
+			resp.Errors = append(resp.Errors, scanBatchFailed{AgentID: result.AgentID, Message: msg})
+			resp.Failed++
+			continue
+		}
+		resp.Accepted = append(resp.Accepted, scanBatchAccepted{AgentID: result.AgentID, TaskID: result.Task.ID, Created: result.Created})
+		if result.Created {
+			resp.Created++
+			if s.presence != nil {
+				s.presence.notify(result.AgentID, result.Task)
+			}
+		} else {
+			resp.AlreadyPending++
+		}
+	}
+	return resp, nil
+}
+
 func (s *Server) handleQueueScanBatch(w http.ResponseWriter, r *http.Request) {
 	ids, err := decodeAgentIDs(w, r, 2<<20)
 	if err != nil {
@@ -638,52 +694,108 @@ func (s *Server) handleQueueScanBatch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "too_many_targets", "at most 10,000 endpoints can be queued in one request")
 		return
 	}
-	results := s.fleet.QueueScans(r.Context(), ids)
-	type accepted struct {
-		AgentID string `json:"agent_id"`
-		TaskID  string `json:"task_id"`
-		Created bool   `json:"created"`
+	resp, err := s.queueScanBatch(r.Context(), ids)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+		return
 	}
-	type failed struct {
-		AgentID string `json:"agent_id"`
-		Message string `json:"message"`
-	}
-	resp := struct {
-		Accepted       []accepted `json:"accepted"`
-		Errors         []failed   `json:"errors"`
-		Created        int        `json:"created"`
-		AlreadyPending int        `json:"already_pending"`
-		Failed         int        `json:"failed"`
-	}{Accepted: []accepted{}, Errors: []failed{}}
-	for _, result := range results {
-		if result.Err != nil {
-			msg := result.Err.Error()
-			switch {
-			case errors.Is(result.Err, fleet.ErrNotFound):
-				msg = "no such agent"
-			case errors.Is(result.Err, fleet.ErrRevoked):
-				msg = "this endpoint was revoked; it cannot be asked to scan"
-			}
-			resp.Errors = append(resp.Errors, failed{AgentID: result.AgentID, Message: msg})
-			resp.Failed++
-			continue
-		}
-		resp.Accepted = append(resp.Accepted, accepted{AgentID: result.AgentID, TaskID: result.Task.ID, Created: result.Created})
-		if result.Created {
-			resp.Created++
-			if s.presence != nil {
-				s.presence.notify(result.AgentID, result.Task)
-			}
-			s.syncAgentTaskJobs(r.Context(), result.AgentID, result.Task.ID)
-		} else {
-			resp.AlreadyPending++
-		}
-	}
-	s.log.Info("agent scan batch queued", "requested", len(ids), "created", resp.Created,
+	s.log.Info("agent scan batch queued", "batch", resp.BatchID, "requested", len(ids), "created", resp.Created,
 		"already_pending", resp.AlreadyPending, "failed", resp.Failed, "remote", s.clientIP(r))
 	s.audit(r, "agent.scan_batch_requested", fmt.Sprintf("%d endpoints", len(ids)),
-		fmt.Sprintf("created=%d already_pending=%d failed=%d", resp.Created, resp.AlreadyPending, resp.Failed))
+		fmt.Sprintf("batch=%s created=%d already_pending=%d failed=%d", resp.BatchID, resp.Created, resp.AlreadyPending, resp.Failed))
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleScanBatchStatus(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	b, err := s.fleet.GetBatch(r.Context(), id)
+	switch {
+	case errors.Is(err, fleet.ErrNotFound):
+		writeError(w, http.StatusNotFound, "batch_not_found", "no such scan batch")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+		return
+	}
+	now := s.opts.Now()
+	items := make([]agentTaskStatusItem, 0, len(b.Items))
+	for _, it := range b.Items {
+		watching := s.presence != nil && s.presence.online(it.AgentID)
+		lastSeen := time.Time{}
+		if it.LastSeen != nil {
+			lastSeen = *it.LastSeen
+		}
+		online := !it.Revoked && (watching || (!lastSeen.IsZero() && now.Sub(lastSeen) < fleet.ReachableWindow &&
+			(it.TaskStatus == fleet.TaskRunning || it.State == fleet.StateScanning || it.State == fleet.StateReporting)))
+		items = append(items, agentTaskStatusItem{
+			AgentID: it.AgentID, Host: it.Host, OS: it.OS, Online: online, Watching: watching,
+			State: it.State, Phase: it.Phase, Percent: it.Percent, TaskID: it.TaskID,
+			Status: it.TaskStatus, ReportID: it.ReportID, Note: it.Note, Error: it.Error,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"batch_id": b.ID, "created_at": b.CreatedAt.UTC().Format(time.RFC3339),
+		"requested": b.Requested, "created": b.Created, "already_pending": b.AlreadyPending,
+		"failed": b.Failed, "cancelled_at": b.CancelledAt, "items": items,
+	})
+}
+
+func (s *Server) handleScanBatchCancel(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	n, err := s.fleet.CancelBatch(r.Context(), id)
+	switch {
+	case errors.Is(err, fleet.ErrNotFound):
+		writeError(w, http.StatusNotFound, "batch_not_found", "no such scan batch")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+		return
+	}
+	s.log.Info("queued agent scan batch cancelled", "batch", id, "cancelled", n, "remote", s.clientIP(r))
+	s.audit(r, "agent.scan_batch_cancelled", id, fmt.Sprintf("cancelled=%d", n))
+	writeJSON(w, http.StatusOK, map[string]any{"cancelled": n})
+}
+
+func (s *Server) handleScanBatchRetry(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	ids, err := s.fleet.RetryBatch(r.Context(), id)
+	switch {
+	case errors.Is(err, fleet.ErrNotFound):
+		writeError(w, http.StatusNotFound, "batch_not_found", "no such scan batch")
+		return
+	case err != nil:
+		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+		return
+	}
+	if len(ids) == 0 {
+		writeError(w, http.StatusConflict, "no_failed_tasks", "this batch has no failed tasks to retry")
+		return
+	}
+	resp, err := s.queueScanBatch(r.Context(), ids)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+		return
+	}
+	s.log.Info("agent scan batch retried", "batch", id, "retry_batch", resp.BatchID, "requested", len(ids),
+		"created", resp.Created, "failed", resp.Failed, "remote", s.clientIP(r))
+	s.audit(r, "agent.scan_batch_retried", id, fmt.Sprintf("retry_batch=%s requested=%d", resp.BatchID, len(ids)))
+	writeJSON(w, http.StatusOK, resp)
+}
+
+type agentTaskStatusItem struct {
+	AgentID  string `json:"agent_id"`
+	Host     string `json:"host"`
+	OS       string `json:"os,omitempty"`
+	Online   bool   `json:"online"`
+	Watching bool   `json:"watching"`
+	State    string `json:"state"`
+	Phase    string `json:"phase,omitempty"`
+	Percent  int    `json:"percent,omitempty"`
+	TaskID   string `json:"task_id"`
+	Status   string `json:"status"`
+	ReportID string `json:"report_id,omitempty"`
+	Note     string `json:"note,omitempty"`
+	Error    string `json:"error,omitempty"`
 }
 
 func (s *Server) handleAgentTaskStatus(w http.ResponseWriter, r *http.Request) {
@@ -708,51 +820,79 @@ func (s *Server) handleAgentTaskStatus(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "too_many_tasks", "at most 10,000 tasks can be checked in one request")
 		return
 	}
-	type item struct {
-		AgentID  string `json:"agent_id"`
-		Host     string `json:"host"`
-		OS       string `json:"os,omitempty"`
-		Online   bool   `json:"online"`
-		Watching bool   `json:"watching"`
-		State    string `json:"state"`
-		Phase    string `json:"phase,omitempty"`
-		Percent  int    `json:"percent,omitempty"`
-		TaskID   string `json:"task_id"`
-		Status   string `json:"status"`
-		ReportID string `json:"report_id,omitempty"`
-		Note     string `json:"note,omitempty"`
+	type taskRowMeta struct {
+		revoked  int
+		lastSeen sql.NullString
 	}
-	out := make([]item, 0, len(ids))
-	now := s.opts.Now()
-	for _, id := range ids {
-		var (
-			taskID, agentID, taskStatus, reportID, note string
-			phase                                       string
-			percent                                     int
-			host, osName                                string
-			state                                       string
-			lastSeen                                    sql.NullString
-			revoked                                     int
-		)
-		err := s.store.DB().QueryRowContext(r.Context(), `SELECT t.id, t.agent_id, t.status, COALESCE(t.report_id,''), COALESCE(t.note,''),
-			a.host, a.os, a.state, a.phase, a.percent, a.last_seen, a.revoked
-			FROM agent_tasks t JOIN agents a ON a.id = t.agent_id WHERE t.id = ?`, id).
-			Scan(&taskID, &agentID, &taskStatus, &reportID, &note, &host, &osName, &state, &phase, &percent, &lastSeen, &revoked)
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
+	rowsByID := map[string]agentTaskStatusItem{}
+	metaByID := map[string]taskRowMeta{}
+	db := s.store.ReadDB()
+	const chunkSize = 500
+	for start := 0; start < len(ids); start += chunkSize {
+		end := start + chunkSize
+		if end > len(ids) {
+			end = len(ids)
 		}
+		chunk := ids[start:end]
+		ph := make([]string, len(chunk))
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			ph[i] = "?"
+			args[i] = id
+		}
+		// #nosec G202 -- only generated "?" placeholders are interpolated; task IDs are bound.
+		rows, err := db.QueryContext(r.Context(), `SELECT t.id, t.agent_id, t.status, COALESCE(t.report_id,''), COALESCE(t.note,''),
+			a.host, a.os, a.state, a.phase, a.percent, a.last_seen, a.revoked
+			FROM agent_tasks t JOIN agents a ON a.id = t.agent_id
+			WHERE t.id IN (`+strings.Join(ph, ",")+`)`, args...)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
 			return
 		}
-		watching := s.presence != nil && s.presence.online(agentID)
-		lastSeenTime := time.Time{}
-		if lastSeen.Valid {
-			lastSeenTime, _ = time.Parse(time.RFC3339, lastSeen.String)
+		for rows.Next() {
+			var (
+				taskID, agentID, taskStatus, reportID, note string
+				phase                                       string
+				percent                                     int
+				host, osName, state                         string
+				lastSeen                                    sql.NullString
+				revoked                                     int
+			)
+			if err := rows.Scan(&taskID, &agentID, &taskStatus, &reportID, &note,
+				&host, &osName, &state, &phase, &percent, &lastSeen, &revoked); err != nil {
+				rows.Close()
+				writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+				return
+			}
+			rowsByID[taskID] = agentTaskStatusItem{
+				AgentID: agentID, Host: host, OS: osName, State: state, Phase: phase, Percent: percent,
+				TaskID: taskID, Status: taskStatus, ReportID: reportID, Note: note,
+			}
+			metaByID[taskID] = taskRowMeta{revoked: revoked, lastSeen: lastSeen}
 		}
-		online := revoked == 0 && (watching || (!lastSeenTime.IsZero() && now.Sub(lastSeenTime) < fleet.ReachableWindow && (taskStatus == fleet.TaskRunning || state == fleet.StateScanning || state == fleet.StateReporting)))
-		out = append(out, item{AgentID: agentID, Host: host, OS: osName, Online: online, Watching: watching,
-			State: state, Phase: phase, Percent: percent, TaskID: taskID, Status: taskStatus, ReportID: reportID, Note: note})
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
+			return
+		}
+		rows.Close()
+	}
+	out := make([]agentTaskStatusItem, 0, len(ids))
+	now := s.opts.Now()
+	for _, id := range ids {
+		item, ok := rowsByID[id]
+		if !ok {
+			continue
+		}
+		meta := metaByID[id]
+		item.Watching = s.presence != nil && s.presence.online(item.AgentID)
+		lastSeenTime := time.Time{}
+		if meta.lastSeen.Valid {
+			lastSeenTime, _ = time.Parse(time.RFC3339, meta.lastSeen.String)
+		}
+		item.Online = meta.revoked == 0 && (item.Watching || (!lastSeenTime.IsZero() && now.Sub(lastSeenTime) < fleet.ReachableWindow &&
+			(item.Status == fleet.TaskRunning || item.State == fleet.StateScanning || item.State == fleet.StateReporting)))
+		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": out})
 }

@@ -293,7 +293,12 @@ report, it cannot ask the endpoint to do anything.
   endpoints in one request while preserving the existing one-pending-scan-per-
   endpoint rule (duplicates return the existing task rather than stacking work).
   Queueing requires write permission; target reads and summaries require read
-  permission.
+  permission. Batches are durable (`agent_scan_batches` / items): the response
+  carries `batch_id`, `GET /api/scan-batches/{id}` returns all item states from
+  one joined query, `POST .../cancel` withdraws queued tasks, and
+  `POST .../retry` queues failed/cancelled endpoints as a fresh batch without
+  rewriting history. The one-pending-task-per-endpoint rule is maintained
+  inside the batch transaction.
 - **Lifecycle**: `service install|uninstall|start|stop|restart|status` and `doctor`
   (binary, enrollment, transport, server, credential, service, cache, queue).
 - **Signed releases**: `SHA256SUMS.sig` (Ed25519) is verified by the installer

@@ -65,3 +65,14 @@ All runs verified `read_model_hosts == endpoints`, `read_model_findings == endpo
 - `TestReadModelConcurrentIngestAndScan` exercises concurrent `SaveRun` ingestion, real local `scan.Run` processes sharing the cache (separate SQLite pools), and concurrent overview/assets/vulnerabilities HTTP reads; reports are not lost and no SQLite-busy or 5xx errors occur.
 - **Retention and scan concurrency (P1-9/P1-11 follow-ups):** stored raw assessments are pruned by default after 365 days (`--retention-days`, `-1` keeps everything); trend snapshots and remediation work items survive pruning, and the read model is refreshed after a prune. Local scans are bounded by `MaxConcurrentScans` (default 4, configurable). Persistent report-derivation failures are tracked in a durable outbox and surfaced through `/api/meta`, `/api/health` and repair sweeps.
 - Memory is bounded for list/detail/overview endpoints by page size and host aggregate rows; the compatibility `buildDataset` path used by a few lower-frequency endpoints (ticketing, ask, improvement views) still loads all projected hosts/findings and should be migrated to direct queries when those paths get fleet-scale tests.
+
+
+## 2026-12-23 performance pass
+
+The 2026-12-23 performance assessment and implementation are documented in
+[../../CLANKER_PERFORMANCE_ASSESSMENT.md](../../CLANKER_PERFORMANCE_ASSESSMENT.md)
+and [../../CLANKER_BENCHMARK_RESULTS.md](../../CLANKER_BENCHMARK_RESULTS.md). That
+pass keeps the SQLite read model and adds WAL `synchronous=NORMAL`, a bounded
+query-only read pool, overlay-aware query planning, active-finding partial
+indexes and batched intelligence lookups; raw before/after measurements are under
+`docs/quality/performance/`.

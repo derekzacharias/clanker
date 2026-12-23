@@ -158,6 +158,13 @@ func (s *Server) projectPendingHosts(ctx context.Context) error {
 		return err
 	}
 	const batchSize = 100
+	if len(hosts) > 0 && s.domain != nil {
+		projectStarted := time.Now()
+		defer func() {
+			s.domain.add("read_model_projections_total", 1)
+			s.domain.observe("read_model_projection_seconds", time.Since(projectStarted))
+		}()
+	}
 	var firstErr error
 	for start := 0; start < len(hosts); start += batchSize {
 		end := start + batchSize
@@ -676,7 +683,7 @@ func (s *Server) loadDatasetFromReadModel(ctx context.Context) (*dataset, error)
 	}
 	ds := &dataset{Hosts: map[string]*hostView{}, ByID: map[string]*vulnRow{}}
 	feeds, _ := s.feedRows(ctx)
-	hostRows, err := s.store.DB().QueryContext(ctx, `SELECT summary_json, packages_json FROM read_model_hosts ORDER BY host`)
+	hostRows, err := s.store.ReadDB().QueryContext(ctx, `SELECT summary_json, packages_json FROM read_model_hosts ORDER BY host`)
 	if err != nil {
 		return nil, err
 	}
@@ -706,7 +713,7 @@ func (s *Server) loadDatasetFromReadModel(ctx context.Context) (*dataset, error)
 		return nil, err
 	}
 
-	findingRows, err := s.store.DB().QueryContext(ctx, `SELECT f.host, r.row_json FROM read_model_findings f
+	findingRows, err := s.store.ReadDB().QueryContext(ctx, `SELECT f.host, r.row_json FROM read_model_findings f
 		JOIN read_model_finding_rows r ON r.finding_id = f.id ORDER BY f.host, f.position, f.id`)
 	if err != nil {
 		return nil, err
@@ -808,7 +815,7 @@ func (s *Server) readModelStatusNow(ctx context.Context) readModelStatus {
 	}
 	var pending int
 	var lastErr string
-	if err := s.store.DB().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(last_error), '') FROM read_model_pending`).Scan(&pending, &lastErr); err == nil {
+	if err := s.store.ReadDB().QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(last_error), '') FROM read_model_pending`).Scan(&pending, &lastErr); err == nil {
 		st.Pending = pending
 		st.LastError = lastErr
 	}

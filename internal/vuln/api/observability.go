@@ -2,16 +2,20 @@ package api
 
 import (
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"net/http"
+	httppprof "net/http/pprof"
 	"os"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 )
 
@@ -57,18 +61,22 @@ type httpHistogram struct {
 }
 
 type httpMetrics struct {
-	mu       sync.Mutex
-	requests map[string]int64
-	hist     httpHistogram
-	total    int64
+	mu            sync.Mutex
+	requests      map[string]int64
+	routeRequests map[string]int64
+	routeHists    map[string]*httpHistogram
+	hist          httpHistogram
+	total         int64
 }
 
 var defaultHTTPBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
 
 func newHTTPMetrics() *httpMetrics {
 	return &httpMetrics{
-		requests: make(map[string]int64),
-		hist:     httpHistogram{Buckets: defaultHTTPBuckets, Counts: make([]int64, len(defaultHTTPBuckets))},
+		requests:      make(map[string]int64),
+		routeRequests: make(map[string]int64),
+		routeHists:    make(map[string]*httpHistogram),
+		hist:          httpHistogram{Buckets: defaultHTTPBuckets, Counts: make([]int64, len(defaultHTTPBuckets))},
 	}
 }
 
@@ -88,32 +96,167 @@ func statusClass(code int) string {
 	return fmt.Sprintf("%dxx", code/100)
 }
 
+func observeInto(hist *httpHistogram, d time.Duration) {
+	secs := d.Seconds()
+	hist.Count++
+	hist.Sum += secs
+	for i, le := range hist.Buckets {
+		if secs <= le {
+			hist.Counts[i]++
+		}
+	}
+}
+
 func (m *httpMetrics) observe(method string, status int, d time.Duration) {
 	if m == nil {
 		return
 	}
 	key := metricMethod(method) + "|" + statusClass(status)
-	secs := d.Seconds()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.requests[key]++
 	m.total++
-	m.hist.Count++
-	m.hist.Sum += secs
-	for i, le := range m.hist.Buckets {
-		if secs <= le {
-			m.hist.Counts[i]++
+	observeInto(&m.hist, d)
+}
+
+func (m *httpMetrics) observeRoute(method, route string, status int, d time.Duration) {
+	if m == nil {
+		return
+	}
+	if route == "" {
+		route = "other"
+	}
+	reqKey := route + "|" + metricMethod(method) + "|" + statusClass(status)
+	histKey := route + "|" + metricMethod(method)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.routeRequests[reqKey]++
+	h := m.routeHists[histKey]
+	if h == nil {
+		h = &httpHistogram{Buckets: defaultHTTPBuckets, Counts: make([]int64, len(defaultHTTPBuckets))}
+		m.routeHists[histKey] = h
+	}
+	observeInto(h, d)
+}
+
+// domainMetrics holds fixed-name operational histograms and counters. Names are
+// compile-time constants and labels are never derived from hostnames, users or
+// request paths, so cardinality is bounded by construction.
+type domainMetrics struct {
+	mu       sync.Mutex
+	counters map[string]int64
+	hists    map[string]*httpHistogram
+}
+
+func newDomainMetrics() *domainMetrics {
+	return &domainMetrics{counters: map[string]int64{}, hists: map[string]*httpHistogram{}}
+}
+
+func (m *domainMetrics) add(name string, n int64) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	m.counters[name] += n
+	m.mu.Unlock()
+}
+
+func (m *domainMetrics) observe(name string, d time.Duration) {
+	if m == nil {
+		return
+	}
+	if d < 0 {
+		d = 0
+	}
+	m.mu.Lock()
+	h := m.hists[name]
+	if h == nil {
+		h = &httpHistogram{Buckets: defaultHTTPBuckets, Counts: make([]int64, len(defaultHTTPBuckets))}
+		m.hists[name] = h
+	}
+	observeInto(h, d)
+	m.mu.Unlock()
+}
+
+func (m *domainMetrics) snapshot() (map[string]int64, map[string]httpHistogram) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	counters := make(map[string]int64, len(m.counters))
+	for k, v := range m.counters {
+		counters[k] = v
+	}
+	hists := make(map[string]httpHistogram, len(m.hists))
+	for k, h := range m.hists {
+		hists[k] = httpHistogram{
+			Buckets: append([]float64(nil), h.Buckets...),
+			Counts:  append([]int64(nil), h.Counts...),
+			Count:   h.Count, Sum: h.Sum,
 		}
+	}
+	return counters, hists
+}
+
+func writeHistogram(b *strings.Builder, name string, labels map[string]string, h httpHistogram) {
+	writeMetricHeader(b, name, "Latency histogram in seconds.", "histogram")
+	for i, le := range h.Buckets {
+		l := map[string]string{"le": strconv.FormatFloat(le, 'f', -1, 64)}
+		for k, v := range labels {
+			l[k] = v
+		}
+		writeGauge(b, name+"_bucket", l, float64(h.Counts[i]))
+	}
+	inf := map[string]string{"le": "+Inf"}
+	for k, v := range labels {
+		inf[k] = v
+	}
+	writeGauge(b, name+"_bucket", inf, float64(h.Count))
+	writeGauge(b, name+"_count", labels, float64(h.Count))
+	writeGauge(b, name+"_sum", labels, h.Sum)
+}
+
+// metricRoute returns a bounded route label. Go's ServeMux records the matched
+// pattern on r.Pattern; the operations routes use fixed labels so the raw admin
+// path is never exported as a metric value.
+func metricRoute(r *http.Request) string {
+	path := r.URL.Path
+	if path == "/api/operations/metrics" {
+		return "operations_metrics"
+	}
+	if strings.HasPrefix(path, "/api/operations/pprof") {
+		return "operations_pprof"
+	}
+	if r.Pattern != "" {
+		return r.Pattern
+	}
+	switch {
+	case path == "/api/health", path == "/api/ready", path == "/api/overview", path == "/api/assets",
+		path == "/api/vulnerabilities", path == "/api/scans", path == "/api/reports", path == "/api/agents",
+		path == "/api/scan-targets", path == "/api/settings", path == "/api/meta":
+		return "GET " + path
+	case strings.HasPrefix(path, "/api/assets/"):
+		return "GET /api/assets/{host}"
+	case strings.HasPrefix(path, "/api/vulnerabilities/"):
+		return "GET /api/vulnerabilities/{id}"
+	case strings.HasPrefix(path, "/api/reports/"):
+		return "GET /api/reports/{id}"
+	case strings.HasPrefix(path, "/api/agents/"):
+		return "GET /api/agents/{id}"
+	case strings.HasPrefix(path, "/api/scan-batches/"):
+		return "GET /api/scan-batches/{id}"
+	default:
+		return "other"
 	}
 }
 
 type metricsSnapshot struct {
-	Requests map[string]int64
-	Total    int64
-	Buckets  []float64
-	Counts   []int64
-	Count    int64
-	Sum      float64
+	Requests      map[string]int64
+	RouteRequests map[string]int64
+	RouteHists    map[string]httpHistogram
+	Total         int64
+	Buckets       []float64
+	Counts        []int64
+	Count         int64
+	Sum           float64
 }
 
 func (m *httpMetrics) snapshot() metricsSnapshot {
@@ -123,9 +266,21 @@ func (m *httpMetrics) snapshot() metricsSnapshot {
 	for k, v := range m.requests {
 		req[k] = v
 	}
+	routeReq := make(map[string]int64, len(m.routeRequests))
+	for k, v := range m.routeRequests {
+		routeReq[k] = v
+	}
+	routeHists := make(map[string]httpHistogram, len(m.routeHists))
+	for k, h := range m.routeHists {
+		routeHists[k] = httpHistogram{
+			Buckets: append([]float64(nil), h.Buckets...),
+			Counts:  append([]int64(nil), h.Counts...),
+			Count:   h.Count, Sum: h.Sum,
+		}
+	}
 	counts := append([]int64(nil), m.hist.Counts...)
 	return metricsSnapshot{
-		Requests: req, Total: m.total,
+		Requests: req, RouteRequests: routeReq, RouteHists: routeHists, Total: m.total,
 		Buckets: append([]float64(nil), m.hist.Buckets...), Counts: counts,
 		Count: m.hist.Count, Sum: m.hist.Sum,
 	}
@@ -221,23 +376,56 @@ func (s *Server) handleOperationalMetrics(w http.ResponseWriter, r *http.Request
 		writeGauge(&b, "clanker_guard_http_request_duration_seconds_bucket", map[string]string{"le": "+Inf"}, float64(snap.Count))
 		writeGauge(&b, "clanker_guard_http_request_duration_seconds_count", nil, float64(snap.Count))
 		writeGauge(&b, "clanker_guard_http_request_duration_seconds_sum", nil, snap.Sum)
+
+		writeMetricHeader(&b, "clanker_guard_http_route_requests_total", "HTTP requests by bounded route pattern.", "counter")
+		routeKeys := make([]string, 0, len(snap.RouteRequests))
+		for k := range snap.RouteRequests {
+			routeKeys = append(routeKeys, k)
+		}
+		sort.Strings(routeKeys)
+		for _, k := range routeKeys {
+			parts := strings.SplitN(k, "|", 3)
+			if len(parts) != 3 {
+				continue
+			}
+			writeGauge(&b, "clanker_guard_http_route_requests_total",
+				map[string]string{"route": parts[0], "method": parts[1], "status_class": parts[2]},
+				float64(snap.RouteRequests[k]))
+		}
+		writeMetricHeader(&b, "clanker_guard_http_route_request_duration_seconds", "HTTP request latency by bounded route pattern.", "histogram")
+		histKeys := make([]string, 0, len(snap.RouteHists))
+		for k := range snap.RouteHists {
+			histKeys = append(histKeys, k)
+		}
+		sort.Strings(histKeys)
+		for _, k := range histKeys {
+			parts := strings.SplitN(k, "|", 2)
+			if len(parts) != 2 {
+				continue
+			}
+			h := snap.RouteHists[k]
+			labels := map[string]string{"route": parts[0], "method": parts[1]}
+			for i, le := range h.Buckets {
+				l := map[string]string{"route": parts[0], "method": parts[1], "le": strconv.FormatFloat(le, 'f', -1, 64)}
+				writeGauge(&b, "clanker_guard_http_route_request_duration_seconds_bucket", l, float64(h.Counts[i]))
+			}
+			writeGauge(&b, "clanker_guard_http_route_request_duration_seconds_bucket",
+				map[string]string{"route": parts[0], "method": parts[1], "le": "+Inf"}, float64(h.Count))
+			writeGauge(&b, "clanker_guard_http_route_request_duration_seconds_count", labels, float64(h.Count))
+			writeGauge(&b, "clanker_guard_http_route_request_duration_seconds_sum", labels, h.Sum)
+		}
 	}
 
-	// Fleet gauges (counts only; no hostname labels).
+	// Fleet gauges (counts only; no hostname labels). A single aggregate query
+	// avoids loading every enrolled agent on each admin scrape.
 	activeAgents, revokedAgents, onlineAgents := 0, 0, 0
-	if s.fleet != nil {
-		if agents, err := s.fleet.List(ctx); err == nil {
-			for _, a := range agents {
-				if a.Revoked {
-					revokedAgents++
-					continue
-				}
-				activeAgents++
-				if a.Online(now) {
-					onlineAgents++
-				}
-			}
-		}
+	if s.fleet != nil && s.store != nil {
+		cutoff := now.Add(-fleet.ReachableWindow).UTC().Format(time.RFC3339)
+		_ = s.store.ReadDB().QueryRowContext(ctx, `SELECT
+			COALESCE(SUM(CASE WHEN revoked = 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN revoked <> 0 THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN revoked = 0 AND last_seen IS NOT NULL AND last_seen >= ? THEN 1 ELSE 0 END), 0)
+			FROM agents`, cutoff).Scan(&activeAgents, &revokedAgents, &onlineAgents)
 	}
 	writeMetricHeader(&b, "clanker_guard_agents", "Enrolled endpoint agents by lifecycle/state.", "gauge")
 	writeGauge(&b, "clanker_guard_agents", map[string]string{"state": "active"}, float64(activeAgents))
@@ -323,6 +511,112 @@ func (s *Server) handleOperationalMetrics(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// Process/runtime gauges (no identities).
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	writeMetricHeader(&b, "clanker_guard_goroutines", "Current goroutine count.", "gauge")
+	writeGauge(&b, "clanker_guard_goroutines", nil, float64(runtime.NumGoroutine()))
+	writeMetricHeader(&b, "clanker_guard_memory_alloc_bytes", "Heap bytes allocated and still in use.", "gauge")
+	writeGauge(&b, "clanker_guard_memory_alloc_bytes", nil, float64(ms.Alloc))
+	writeMetricHeader(&b, "clanker_guard_memory_sys_bytes", "Bytes obtained from the OS by the Go runtime.", "gauge")
+	writeGauge(&b, "clanker_guard_memory_sys_bytes", nil, float64(ms.Sys))
+	if cpu := processCPUSeconds(); cpu >= 0 {
+		writeMetricHeader(&b, "clanker_guard_process_cpu_seconds_total", "Process CPU time in seconds.", "counter")
+		writeGauge(&b, "clanker_guard_process_cpu_seconds_total", nil, cpu)
+	}
+
+	if s.store != nil {
+		writeMetricHeader(&b, "clanker_guard_db_pool_open_connections", "SQLite pool open connections.", "gauge")
+		writeMetricHeader(&b, "clanker_guard_db_pool_in_use_connections", "SQLite pool connections in use.", "gauge")
+		writeMetricHeader(&b, "clanker_guard_db_pool_idle_connections", "SQLite pool idle connections.", "gauge")
+		writeMetricHeader(&b, "clanker_guard_db_pool_wait_count_total", "SQLite pool waits for a connection.", "counter")
+		writeMetricHeader(&b, "clanker_guard_db_pool_wait_seconds_total", "Total time waiting for a SQLite connection.", "counter")
+		writePool := func(name string, stats sql.DBStats) {
+			labels := map[string]string{"pool": name}
+			writeGauge(&b, "clanker_guard_db_pool_open_connections", labels, float64(stats.OpenConnections))
+			writeGauge(&b, "clanker_guard_db_pool_in_use_connections", labels, float64(stats.InUse))
+			writeGauge(&b, "clanker_guard_db_pool_idle_connections", labels, float64(stats.Idle))
+			writeGauge(&b, "clanker_guard_db_pool_wait_count_total", labels, float64(stats.WaitCount))
+			writeGauge(&b, "clanker_guard_db_pool_wait_seconds_total", labels, stats.WaitDuration.Seconds())
+		}
+		writePool("writer", s.store.DB().Stats())
+		if s.store.ReadDB() != nil && s.store.ReadDB() != s.store.DB() {
+			writePool("reader", s.store.ReadDB().Stats())
+		}
+
+		writeMetricHeader(&b, "clanker_guard_intel_cache_lookups_total", "Advisory cache lookups by result.", "counter")
+		hit, miss := s.store.CacheStats()
+		writeGauge(&b, "clanker_guard_intel_cache_lookups_total", map[string]string{"result": "hit"}, float64(hit))
+		writeGauge(&b, "clanker_guard_intel_cache_lookups_total", map[string]string{"result": "miss"}, float64(miss))
+
+		// Scan queue depth and age. Queries are read-only and availability-safe.
+		readDB := s.store.ReadDB()
+		queueCounts := map[string]int{}
+		if rows, err := readDB.QueryContext(ctx, `SELECT status, COUNT(*) FROM agent_tasks WHERE kind = 'scan' GROUP BY status`); err == nil {
+			for rows.Next() {
+				var st string
+				var n int
+				if rows.Scan(&st, &n) == nil {
+					queueCounts[st] = n
+				}
+			}
+			rows.Close()
+		}
+		writeMetricHeader(&b, "clanker_guard_scan_queue_depth", "Endpoint scan tasks by current status.", "gauge")
+		for _, st := range []string{"queued", "running", "done", "failed"} {
+			writeGauge(&b, "clanker_guard_scan_queue_depth", map[string]string{"status": st}, float64(queueCounts[st]))
+		}
+		var oldest string
+		if err := readDB.QueryRowContext(ctx, `SELECT COALESCE(MIN(requested_at), '') FROM agent_tasks WHERE kind = 'scan' AND status = 'queued'`).Scan(&oldest); err == nil && oldest != "" {
+			if t, err := time.Parse(time.RFC3339, oldest); err == nil {
+				age := now.Sub(t).Seconds()
+				if age < 0 {
+					age = 0
+				}
+				writeMetricHeader(&b, "clanker_guard_scan_queue_oldest_seconds", "Age of the oldest queued endpoint scan.", "gauge")
+				writeGauge(&b, "clanker_guard_scan_queue_oldest_seconds", nil, age)
+			}
+		}
+		var rmPending, rmGen int64
+		_ = readDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM read_model_pending`).Scan(&rmPending)
+		_ = readDB.QueryRowContext(ctx, `SELECT v FROM read_model_meta WHERE k = 'generation'`).Scan(&rmGen)
+		writeMetricHeader(&b, "clanker_guard_read_model_pending", "Hosts awaiting read-model projection.", "gauge")
+		writeGauge(&b, "clanker_guard_read_model_pending", nil, float64(rmPending))
+		writeMetricHeader(&b, "clanker_guard_read_model_generation", "Current read-model projection generation.", "gauge")
+		writeGauge(&b, "clanker_guard_read_model_generation", nil, float64(rmGen))
+	}
+	if s.domain != nil {
+		counters, hists := s.domain.snapshot()
+		for _, name := range []string{"agent_reports_total", "read_model_projections_total"} {
+			writeMetricHeader(&b, "clanker_guard_"+name, "Count of completed operations.", "counter")
+			writeGauge(&b, "clanker_guard_"+name, nil, float64(counters[name]))
+		}
+		for _, name := range []string{"agent_report_ingest_seconds", "scan_queue_wait_seconds", "read_model_projection_seconds"} {
+			if h, ok := hists[name]; ok {
+				writeHistogram(&b, "clanker_guard_"+name, nil, h)
+			}
+		}
+	}
+	s.bgLoopMu.Lock()
+	loops := make([]string, 0, len(s.bgLoops))
+	for name := range s.bgLoops {
+		loops = append(loops, name)
+	}
+	sort.Strings(loops)
+	loopStats := make([]bgLoopStatus, 0, len(loops))
+	for _, name := range loops {
+		loopStats = append(loopStats, *s.bgLoops[name])
+	}
+	s.bgLoopMu.Unlock()
+	if len(loopStats) > 0 {
+		writeMetricHeader(&b, "clanker_guard_background_loop_failures", "Consecutive failures for each supervised background loop.", "gauge")
+		writeMetricHeader(&b, "clanker_guard_background_loop_panics_total", "Recovered panics for each supervised background loop.", "counter")
+		for _, st := range loopStats {
+			writeGauge(&b, "clanker_guard_background_loop_failures", map[string]string{"loop": st.name}, float64(st.Failures))
+			writeGauge(&b, "clanker_guard_background_loop_panics_total", map[string]string{"loop": st.name}, float64(st.Panics))
+		}
+	}
+
 	// Snapshot state (age/size are gauges; no path exposed).
 	s.snapshot.mu.Lock()
 	snapPath := s.snapshot.path
@@ -361,4 +655,26 @@ func sortedStringKeys(m map[string]int64) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+func (s *Server) handleOperationalPprof(w http.ResponseWriter, r *http.Request) {
+	if !s.opts.EnablePprof {
+		writeError(w, http.StatusNotFound, "not_found", "profiling endpoints are disabled")
+		return
+	}
+	name := r.PathValue("name")
+	switch name {
+	case "":
+		httppprof.Index(w, r)
+	case "cmdline":
+		httppprof.Cmdline(w, r)
+	case "profile":
+		httppprof.Profile(w, r)
+	case "symbol":
+		httppprof.Symbol(w, r)
+	case "trace":
+		httppprof.Trace(w, r)
+	default:
+		httppprof.Handler(name).ServeHTTP(w, r)
+	}
 }

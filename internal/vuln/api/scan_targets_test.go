@@ -27,7 +27,7 @@ type seededTarget struct {
 	low        int
 }
 
-func seedScanTargets(t *testing.T, srv *Server, targets []seededTarget) {
+func seedScanTargets(t testing.TB, srv *Server, targets []seededTarget) {
 	t.Helper()
 	db := srv.store.DB()
 	tx, err := db.Begin()

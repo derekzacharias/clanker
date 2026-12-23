@@ -595,6 +595,7 @@ func newVulnServeCmd() *cobra.Command {
 		trustedProxies string
 		agentVersion   string
 		noBackground   bool
+		enablePprof    bool
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -645,6 +646,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				TrustedProxies:        splitList(trustedProxies),
 				AgentVersion:          agentVersion,
 				DisableBackgroundJobs: noBackground,
+				EnablePprof:           enablePprof || strings.TrimSpace(os.Getenv("CLANKER_GUARD_ENABLE_PPROF")) == "1",
 			})
 			if err != nil {
 				return err
@@ -678,6 +680,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 	}
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8787", "address to listen on (non-loopback requires CLANKER_GUARD_TOKEN or a password)")
 	cmd.Flags().BoolVar(&noBackground, "no-background-jobs", false, "disable maintenance sweeps and scheduled intelligence synchronization (tests)")
+	cmd.Flags().BoolVar(&enablePprof, "enable-pprof", false, "expose administrator-only /api/operations/pprof endpoints (development/diagnostics only)")
 	cmd.Flags().StringVar(&webDir, "web-dir", "web/dist", "directory containing the built web UI")
 	cmd.Flags().StringVar(&releaseBase, "release-base", "", "published agent artifact base URL (or CLANKER_GUARD_RELEASE_BASE)")
 	cmd.Flags().StringVar(&authFile, "auth-file", auth.DefaultPath(), "password credential file (empty disables password sign-in)")
