@@ -634,7 +634,9 @@ func (s *Store) CacheStats() (hits, misses int64) {
 	return s.cacheHits.Load(), s.cacheMisses.Load()
 }
 
-// Close releases both database pools.
+// Close releases both database pools. Handles remain non-nil closed handles so
+// late background work receives database/sql's ErrClosed instead of panicking
+// on a nil *sql.DB.
 func (s *Store) Close() error {
 	if s == nil {
 		return nil
@@ -644,13 +646,11 @@ func (s *Store) Close() error {
 		if err := s.readDB.Close(); err != nil {
 			firstErr = err
 		}
-		s.readDB = nil
 	}
 	if s.db != nil {
 		if err := s.db.Close(); err != nil && firstErr == nil {
 			firstErr = err
 		}
-		s.db = nil
 	}
 	return firstErr
 }
