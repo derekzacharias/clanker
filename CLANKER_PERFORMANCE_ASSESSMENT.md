@@ -103,7 +103,7 @@ Each completed issue below has source file/function, root cause, fix, risk, meas
 - **Fix:** bounded route request/duration metrics; runtime/CPU, DB pool, scan queue/wait, report ingest, read-model projection/backlog, cache lookups, background failures; SQL aggregate fleet gauge; admin-only opt-in pprof returning 404 when disabled; no sensitive labels.
 - **Risk:** scrape cardinality bounded by fixed routes/names; pprof disabled by default and admin-only; Windows CPU gauge omitted rather than fabricated.
 - **Measured impact:** p50/p95/p99 inputs available via histogram_quantile; wait/backlog/failure signals now visible; fleet gauge avoids loading all agents.
-- **Validation:** metrics/pprof tests, permission route-inventory test, existing metrics tests.
+- **Validation:** metrics/pprof tests, permission route-inventory test, existing metrics tests. The CI race-detector gate also exposed a pre-existing pointer-copy race in `backgroundStatusNow` (callers serialized live loop status outside its mutex); the copy now happens while holding the lock and is covered by the existing background-loop race test.
 
 ### Phase 4/6 findings that remain open or are shared
 
