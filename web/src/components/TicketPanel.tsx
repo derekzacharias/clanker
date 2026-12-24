@@ -48,7 +48,11 @@ export function TicketPanel({
   const [error, setError] = useState<string | null>(null);
 
   const providerItems: TicketingProviderInfo[] = providers.data?.items ?? [];
-  const configured = providerItems.some((p) => p.ready || p.blocked) || Boolean(config.data?.url);
+  // Hide ticket controls entirely when no provider is ready. A provider
+  // configuration screen exists under Administration > Integrations.
+  const configured =
+    providerItems.some((p) => p.ready) ||
+    Boolean(config.data?.ready || config.data?.enabled || config.data?.url || config.data?.token_set);
 
   useEffect(() => {
     if (!providers.data) return;

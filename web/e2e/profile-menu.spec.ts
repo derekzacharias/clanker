@@ -186,7 +186,7 @@ test("dropdown shows authenticated identity, keyboard/outside interaction, navig
   await expect(menu).toHaveCount(0);
 
   // The reusable control is present on authenticated screens with consistent content.
-  for (const path of ["/", "/assets", "/vulnerabilities", "/scans", "/remediation", "/account", "/settings"]) {
+  for (const path of ["/", "/assets", "/vulnerabilities", "/scans", "/fix-verify", "/account", "/settings"]) {
     await page.goto(BASE + path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     await expect(page.getByTestId("profile-menu-trigger")).toContainText("Derek Zacharias");

@@ -156,6 +156,25 @@ type Item struct {
 	FirstSeen       time.Time  `json:"first_seen"`
 	LastSeen        time.Time  `json:"last_seen"`
 	UpdatedAt       time.Time  `json:"updated_at"`
+
+	// Plan metadata copied from the finding so deterministic patch planning
+	// works from the work item without re-reading whole report documents.
+	Applicability   string           `json:"applicability,omitempty"`
+	Confidence      string           `json:"confidence,omitempty"`
+	RequiredBuild   string           `json:"required_build,omitempty"`
+	PackageRef      string           `json:"package_ref,omitempty"`
+	Source          string           `json:"source,omitempty"`
+	KEV             bool             `json:"kev"`
+	Supersedes      []string         `json:"supersedes,omitempty"`
+	EvidenceDetails []model.Evidence `json:"evidence_details,omitempty"`
+	// Action identity for Fix & Verify grouping. ActionID is exposed; ActionKey
+	// is an internal grouping key.
+	ActionKey            string     `json:"-"`
+	ActionID             string     `json:"action_id,omitempty"`
+	AppliedAt            *time.Time `json:"applied_at,omitempty"`
+	AppliedBy            string     `json:"applied_by,omitempty"`
+	AppliedNote          string     `json:"applied_note,omitempty"`
+	VerificationActionID string     `json:"verification_action_id,omitempty"`
 }
 
 // Overdue reports whether the item is past due and still needs work.
@@ -537,6 +556,9 @@ func (s *Store) ReconcileReport(ctx context.Context, report model.Report, assets
 	if err != nil {
 		return 0, 0, 0, nil, err
 	}
+	if err := s.evaluateVerificationsTx(ctx, tx, report, now); err != nil {
+		return 0, 0, 0, nil, err
+	}
 	if err := s.recordReportStateTx(ctx, tx, report); err != nil {
 		return 0, 0, 0, nil, err
 	}
@@ -582,15 +604,18 @@ func (s *Store) applyFindingsTx(ctx context.Context, q queryer, report model.Rep
 		if getErr != nil && !isNotFound(getErr) {
 			return 0, 0, 0, getErr
 		}
-		if existing == nil && IsWindowsOSFinding(f) {
-			// Reuse a legacy item whose key included a previous build number so a
-			// Windows update install/uninstall never creates a duplicate work item.
-			legacyID, lookupErr := s.windowsItemIDForQ(ctx, q, asset, f)
+		if existing == nil {
+			// The installed version is part of the default finding key, but a
+			// vulnerability on the same product does not become a different finding
+			// just because an upgrade changed the version. Reuse the logical item so
+			// a still-vulnerable upgrade reopens the same work instead of creating a
+			// duplicate and falsely verifying the old item.
+			logicalID, lookupErr := s.logicalItemIDForQ(ctx, q, asset, f)
 			if lookupErr != nil {
 				return 0, 0, 0, lookupErr
 			}
-			if legacyID != "" {
-				existing, getErr = s.getItemQ(ctx, q, legacyID)
+			if logicalID != "" {
+				existing, getErr = s.getItemQ(ctx, q, logicalID)
 				if getErr != nil && !isNotFound(getErr) {
 					return 0, 0, 0, getErr
 				}
@@ -618,6 +643,10 @@ func (s *Store) applyFindingsTx(ctx context.Context, q queryer, report model.Rep
 				State: state, Priority: priority, DueAt: due,
 				FixedVersion: f.FixedVersion, Remediation: f.Remediation,
 				Evidence: evidence, ReportID: report.ReportID,
+				Applicability: string(f.Affected), Confidence: string(f.Confidence),
+				RequiredBuild: strings.TrimSpace(f.RequiredBuild), PackageRef: strings.TrimSpace(f.PackageRef),
+				Source: strings.TrimSpace(f.Source), KEV: f.CISAKEV || f.KEV != nil,
+				Supersedes: append([]string(nil), f.Supersedes...), EvidenceDetails: append([]model.Evidence(nil), f.Evidence...),
 				FirstSeen: now, LastSeen: now, UpdatedAt: now,
 			}
 			if err := s.insertQ(ctx, q, item); err != nil {
@@ -642,6 +671,14 @@ func (s *Store) applyFindingsTx(ctx context.Context, q queryer, report model.Rep
 		item.Remediation = f.Remediation
 		item.Evidence = evidence
 		item.EvidenceScope = string(model.FindingEvidenceScope(f))
+		item.Applicability = string(f.Affected)
+		item.Confidence = string(f.Confidence)
+		item.RequiredBuild = strings.TrimSpace(f.RequiredBuild)
+		item.PackageRef = strings.TrimSpace(f.PackageRef)
+		item.Source = strings.TrimSpace(f.Source)
+		item.KEV = f.CISAKEV || f.KEV != nil
+		item.Supersedes = append([]string(nil), f.Supersedes...)
+		item.EvidenceDetails = append([]model.Evidence(nil), f.Evidence...)
 		if item.Team == "" && team != "" {
 			item.Team = team
 			if item.State == StateAwaitingOwnership {

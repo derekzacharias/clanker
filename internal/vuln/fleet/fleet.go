@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 )
 
@@ -85,6 +86,9 @@ type Agent struct {
 	// LastSequence is the highest submission sequence accepted from this agent. It
 	// makes replayed reports detectable without trusting a client-supplied id.
 	LastSequence int64 `json:"last_sequence"`
+	// ManagedPatching records explicit endpoint participation in authorized managed
+	// package operations. Default false; only agents that opt in report true.
+	ManagedPatching bool `json:"managed_patching"`
 
 	// hash is the stored credential hash, used only to verify proof of possession
 	// during re-enrollment. It is never serialised.
@@ -121,6 +125,9 @@ type Checkin struct {
 	Findings  int
 	Version   string
 	OS        string
+	// ManagedPatching is reported by the agent on ordinary check-ins. Old agents
+	// omit it, which keeps them read-only (false).
+	ManagedPatching bool
 }
 
 const schema = `
@@ -224,6 +231,7 @@ func New(db *sql.DB) (*Store, error) {
 		`ALTER TABLE agents ADD COLUMN last_sequence INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agent_tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agent_tasks ADD COLUMN lease_expires_at TEXT`,
+		`ALTER TABLE agents ADD COLUMN managed_patching INTEGER NOT NULL DEFAULT 0`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate fleet schema: %w", err)
@@ -517,10 +525,10 @@ func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*A
 		revoked  int
 	)
 	err := q.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, token_hash FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, token_hash FROM agents
 		WHERE lower(host) = lower(?) AND revoked = 0 ORDER BY enrolled_at DESC, id DESC LIMIT 1`, strings.TrimSpace(host)).
 		Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.hash)
+			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -558,7 +566,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		return Agent{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, last_sequence FROM agents WHERE token_hash = ?`,
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence FROM agents WHERE token_hash = ?`,
 		hashToken(token))
 	var (
 		a        Agent
@@ -567,7 +575,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		revoked  int
 	)
 	if err := row.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.LastSequence); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -622,10 +630,12 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 		state = ?, phase = ?, percent = ?, message = ?,
 		version = CASE WHEN ? <> '' THEN ? ELSE version END,
 		os = CASE WHEN ? <> '' THEN ? ELSE os END,
+		managed_patching = ?,
 		last_seen = ? WHERE id = ? AND revoked = 0`,
 		ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent), truncate(ci.Message, 500),
 		truncate(ci.Version, 64), truncate(ci.Version, 64),
-		truncate(ci.OS, 120), truncate(ci.OS, 120), now.Format(time.RFC3339), agentID)
+		truncate(ci.OS, 120), truncate(ci.OS, 120), boolInt(ci.ManagedPatching),
+		now.Format(time.RFC3339), agentID)
 	if err != nil {
 		return err
 	}
@@ -705,7 +715,7 @@ func (s *Store) ReleaseEnrollToken(ctx context.Context, token, usedBy string) er
 // List returns every enrolled agent, newest activity first.
 func (s *Store) List(ctx context.Context) ([]Agent, error) {
 	rows, err := s.reader().QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching FROM agents
 		ORDER BY COALESCE(last_seen, enrolled_at) DESC`)
 	if err != nil {
 		return nil, err
@@ -725,7 +735,7 @@ func (s *Store) List(ctx context.Context) ([]Agent, error) {
 // Get returns one agent by id.
 func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
 	row := s.reader().QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked FROM agents WHERE id = ?`, id)
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching FROM agents WHERE id = ?`, id)
 	return scanAgent(row)
 }
 
@@ -855,8 +865,9 @@ func scanAgent(r rowScanner) (Agent, error) {
 		lastSeen sql.NullString
 		revoked  int
 	)
+	var managed int
 	if err := r.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -869,6 +880,7 @@ func scanAgent(r rowScanner) (Agent, error) {
 		}
 	}
 	a.Revoked = revoked != 0
+	a.ManagedPatching = managed != 0
 	return a, nil
 }
 
@@ -937,8 +949,12 @@ const (
 	TaskRunning = "running"
 	TaskDone    = "done"
 	TaskFailed  = "failed"
-	// TaskScan is the only kind today; a scan of the enrolled host.
-	TaskScan = "scan"
+	TaskScan    = "scan"
+	// TaskPatch is an explicitly authorized, structured managed patch operation.
+	// It is never queued unless the server feature is enabled, an authenticated
+	// administrator approved the operation, its maintenance window is open, and
+	// the endpoint reported explicit managed-patching participation.
+	TaskPatch = "patch"
 )
 
 // Task is one unit of work queued for an endpoint.
@@ -956,6 +972,8 @@ type Task struct {
 	Attempts int `json:"attempts"`
 	// LeaseExpiresAt is when the server stops trusting a running claim.
 	LeaseExpiresAt *time.Time `json:"lease_expires_at,omitempty"`
+	// Patch is populated only for an authorized managed patch task.
+	Patch *patchwire.Operation `json:"patch,omitempty"`
 }
 
 const taskSchema = `
@@ -1750,4 +1768,11 @@ func (s *Store) reapExpiredLeases(ctx context.Context) {
 		SET status = ?, lease_expires_at = NULL, finished_at = ?, note = ?
 		WHERE status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ? AND attempts >= ?`,
 		TaskFailed, now, "lease expired: the agent did not report back", TaskRunning, now, maxTaskAttempts)
+}
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }

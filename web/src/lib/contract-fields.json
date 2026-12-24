@@ -4,47 +4,184 @@
     {
       "method": "GET",
       "path": "/api/overview",
-      "fields": ["has_data", "metrics", "severity", "priority", "coverage", "feeds", "limitations", "errors", "improvements_available", "reviewed_findings"]
+      "fields": [
+        "has_data",
+        "metrics",
+        "severity",
+        "priority",
+        "coverage",
+        "feeds",
+        "limitations",
+        "errors",
+        "improvements_available",
+        "reviewed_findings"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/agents",
-      "fields": ["local", "endpoints", "install", "fleet", "managed_mode", "managed_note"]
+      "fields": [
+        "local",
+        "endpoints",
+        "install",
+        "fleet",
+        "managed_mode",
+        "managed_note"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/scan-targets",
-      "fields": ["items", "total", "all_total", "page", "page_size", "pages", "facets"]
+      "fields": [
+        "items",
+        "total",
+        "all_total",
+        "page",
+        "page_size",
+        "pages",
+        "facets"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/settings",
-      "fields": ["policy", "offline_default", "release_base", "operations", "webhook_secret_set", "capabilities", "cache_path", "tool_version"]
+      "fields": [
+        "policy",
+        "offline_default",
+        "release_base",
+        "operations",
+        "webhook_secret_set",
+        "capabilities",
+        "cache_path",
+        "tool_version"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/meta",
-      "fields": ["tool", "version", "capabilities", "read_model", "derivations", "release"]
+      "fields": [
+        "tool",
+        "version",
+        "capabilities",
+        "read_model",
+        "derivations",
+        "release"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/scans",
-      "fields": ["jobs", "runs", "active", "runs_truncated", "runs_limit"]
+      "fields": [
+        "jobs",
+        "runs",
+        "active",
+        "runs_truncated",
+        "runs_limit"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/reports",
-      "fields": ["items", "total", "limit", "truncated"]
+      "fields": [
+        "items",
+        "total",
+        "limit",
+        "truncated"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/assets/contract-host",
-      "fields": ["host", "asset", "report_id", "last_scan", "mode", "agent_id", "agent", "packages", "package_count", "packages_truncated", "findings", "coverage", "coverage_notices", "complete", "history"]
+      "fields": [
+        "host",
+        "asset",
+        "report_id",
+        "last_scan",
+        "mode",
+        "agent_id",
+        "agent",
+        "packages",
+        "package_count",
+        "packages_truncated",
+        "findings",
+        "coverage",
+        "coverage_notices",
+        "complete",
+        "history"
+      ]
     },
     {
       "method": "GET",
       "path": "/api/account",
-      "fields": ["authenticated", "principal", "username", "full_name", "display_name", "email", "organization", "role", "permissions", "application", "can_edit_profile", "can_change_password", "security"]
+      "fields": [
+        "authenticated",
+        "principal",
+        "username",
+        "full_name",
+        "display_name",
+        "email",
+        "organization",
+        "role",
+        "permissions",
+        "application",
+        "can_edit_profile",
+        "can_change_password",
+        "security"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/fix-verify/summary",
+      "fields": [
+        "cards",
+        "totals",
+        "generated",
+        "automation"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/fix-verify/plan",
+      "fields": [
+        "items",
+        "total",
+        "page",
+        "page_size",
+        "pages",
+        "generated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/fix-verify/verification",
+      "fields": [
+        "actions",
+        "pending_items",
+        "receipts",
+        "totals",
+        "proof",
+        "generated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/fix-verify/exceptions",
+      "fields": [
+        "items",
+        "false_positives",
+        "total",
+        "accepted_risk",
+        "false_positive",
+        "generated"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/fix-verify/receipts",
+      "fields": [
+        "items",
+        "total"
+      ]
     }
   ]
 }

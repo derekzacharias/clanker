@@ -1488,6 +1488,10 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	hasVerificationReceipts, err := tableExists("verification_receipts")
+	if err != nil {
+		return 0, err
+	}
 
 	type candidate struct {
 		id     string
@@ -1540,6 +1544,20 @@ func (s *Store) PruneRuns(ctx context.Context, cutoff string) (int, error) {
 				if snaps == 0 {
 					continue
 				}
+			}
+		}
+		// A verification receipt is durable proof (verified, still present or
+		// inconclusive); retain the report it points at as well as any baseline
+		// report needed to reproduce the outcome.
+		if hasVerificationReceipts {
+			var referenced int
+			if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM verification_receipts
+				WHERE verification_report_id = ? OR baseline_report_id = ?
+				   OR reporting_report_id = ?`, c.id, c.id, c.id).Scan(&referenced); err != nil {
+				return 0, err
+			}
+			if referenced > 0 {
+				continue
 			}
 		}
 		// A verified remediation receipt is durable evidence; retain the run it

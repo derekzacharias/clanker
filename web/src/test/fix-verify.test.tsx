@@ -1,0 +1,333 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import FixVerify from "../pages/FixVerify";
+import { ToastProvider } from "../components/ui/Toast";
+
+const READY_PLAN = {
+  action_id: "ACT-ready1",
+  asset: "web01",
+  product: "openssl",
+  installed_version: "3.0.11-1ubuntu3.1",
+  target_version: "3.0.13-1ubuntu3.9",
+  target_build: "",
+  kb: "",
+  package_name: "openssl",
+  kind: "debian_package",
+  platform: "debian",
+  manager: "apt",
+  status: "verified",
+  readiness: "ready",
+  status_label: "Ready to apply",
+  confidence: "high",
+  title: "Apply 3.0.13-1ubuntu3.9 to openssl on web01",
+  summary: "3.0.13-1ubuntu3.9 fixes 2 finding(s) on web01. Includes 1 known-exploited finding(s).",
+  impact: {
+    findings: 2, confirmed: 2, uncertain: 0, critical: 1, high: 1, medium: 0, low: 0, unknown: 0,
+    kev: 1, cves: ["CVE-2026-1001", "CVE-2026-1002"], superseded_updates: [],
+  },
+  restart: { required: false, services: ["openssl"], reason: "openssl backs running services; restart the affected service.", check_pending_reboot: false },
+  operational_considerations: ["The package manager may also upgrade dependencies; review the dry-run output before applying."],
+  prerequisites: ["Root or sudo access on the host"],
+  warnings: ["Install only from the distribution's trusted vendor repositories."],
+  guidance: [{ title: "Install the vendor-fixed package", detail: "Upgrade only openssl.", commands: [{ lang: "bash", lines: ["sudo apt-get install --only-upgrade openssl=3.0.13-1ubuntu3.9"] }] }],
+  preflight: [{ lang: "bash", lines: ["dpkg-query -W openssl"] }],
+  dry_run: [{ lang: "bash", lines: ["sudo apt-get --simulate install --only-upgrade openssl=3.0.13-1ubuntu3.9"] }],
+  verify: [{ lang: "bash", lines: ["dpkg-query -W -f='${Version}\\n' openssl"] }],
+  rollback: [{ lang: "bash", lines: ["sudo apt-get install openssl=3.0.11-1ubuntu3.1"] }],
+  recovery_note: "Rollback installs the previous version if available.",
+  disruptive: false,
+  evidence: [{ kind: "advisory", source: "Ubuntu", detail: "fixed in 3.0.13-1ubuntu3.9", url: "https://ubuntu.com/security/CVE-2026-1001" }],
+  references: [{ label: "Ubuntu", url: "https://ubuntu.com/security/CVE-2026-1001" }],
+  finding_ids: ["REM-1", "REM-2"],
+  agent_id: "AGT-1",
+  agent_online: true,
+  can_rescan: true,
+};
+
+const INVESTIGATE_PLAN = {
+  ...READY_PLAN,
+  action_id: "ACT-invest1",
+  product: "blob",
+  package_name: "blob",
+  status: "needs_investigation",
+  readiness: "needs_investigation",
+  status_label: "Needs investigation",
+  confidence: "none",
+  title: "Investigate blob on mystery",
+  asset: "mystery",
+  agent_id: "",
+  agent_online: false,
+  can_rescan: false,
+  target_version: "",
+  reason: "Applicability is needs_investigation, not confirmed or validated; verify the finding before changing the system.",
+  impact: { ...READY_PLAN.impact, findings: 1, confirmed: 0, uncertain: 1, critical: 0, high: 1, kev: 0, cves: ["CVE-2026-2001"] },
+  guidance: [],
+  dry_run: [],
+  evidence: [{ kind: "assessment", detail: "needs investigation" }],
+  finding_ids: ["REM-3"],
+};
+
+const SUMMARY = {
+  cards: [
+    { id: "ready", label: "Ready to patch", count: 2, actions: 1, hint: "2 finding(s) across 1 fix action(s)" },
+    { id: "investigation", label: "Needs investigation", count: 1, actions: 1, hint: "1 finding(s) need more evidence" },
+    { id: "waiting", label: "Waiting for verification", count: 1, actions: 1, hint: "1 action(s) awaiting a qualifying rescan" },
+    { id: "verified", label: "Verified recently", count: 4, actions: 0, hint: "findings verified in the last 30 days" },
+    { id: "accepted", label: "Accepted risk", count: 1, actions: 0, hint: "active, time-boxed exceptions" },
+  ],
+  totals: {
+    waiting_for_verification: 1, verified_recently: 4, verified_window_days: 30,
+    accepted_risk: 1, resolved: 4, false_positive: 0, actions_waiting: 1,
+  },
+  generated: new Date().toISOString(),
+  automation: { enabled: false, reason: "managed endpoint patch execution is disabled by default" },
+};
+
+const PENDING_ITEM = {
+  id: "REM-9", asset: "web01", finding_key: "fk9", vulnerability_id: "CVE-2026-9001", product: "openssl",
+  installed_version: "3.0.11", ecosystem: "Ubuntu:24.04", severity: "high", category: "os_package",
+  state: "pending_verification", priority: "P2", fixed_version: "3.0.13", evidence: "high · fixed in 3.0.13",
+  report_id: "SCAN-1", first_seen: "2026-01-01T00:00:00Z", last_seen: "2026-01-01T00:00:00Z",
+  updated_at: "2026-01-01T00:00:00Z", overdue: false,
+};
+
+const RECEIPT = {
+  id: "VR-1", action_id: "ACT-ready1", item_id: "REM-1", asset: "web01", vulnerability_id: "CVE-2026-1001",
+  product: "openssl", action_label: "Apply 3.0.13 to openssl on web01", outcome: "verified",
+  reason: "Assessment SCAN-2 declares complete packages evidence and no longer reports this finding.",
+  evidence_scope: "packages", verification_report_id: "SCAN-2", verified_at: "2026-01-02T00:00:00Z",
+  source: "report", created_at: "2026-01-02T00:00:00Z",
+};
+
+type Call = { url: string; method: string; body?: string };
+
+function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean } = {}) {
+  const calls: Call[] = [];
+  const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = (init?.method ?? "GET").toUpperCase();
+      calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
+      if (url.startsWith("/api/access/me")) return json({ authenticated: true, username: "dana", role: options.managedEnabled ? "admin" : "operator", permissions: { read: true, write: true, admin: Boolean(options.managedEnabled) }, accounts: 1 });
+      if (url.startsWith("/api/patch/status")) return json(options.managedEnabled ? { enabled: true, reason: "", max_concurrency: 4, participating_endpoints: 1, supported_kinds: [] } : { enabled: false, reason: "managed endpoint patch execution is disabled by default", max_concurrency: 4, participating_endpoints: 0, supported_kinds: [] });
+      if (url.startsWith("/api/fix-verify/actions/") && url.endsWith("/operations") && method === "POST") {
+        return json({ operation: { id: "POP-1", action_id: "ACT-ready1", asset: "web01", state: "awaiting_approval", reboot_policy: "manual" } });
+      }
+      if (url.startsWith("/api/patch/operations/") && url.endsWith("/approve")) {
+        return json({ operation: { id: "POP-1", action_id: "ACT-ready1", asset: "web01", state: "queued", reboot_policy: "manual", target_version: "3.0.13", kind: "package_upgrade" } });
+      }
+      if (url.startsWith("/api/patch/operations")) {
+        return json({ items: options.managedEnabled ? [{ id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "queued", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] : [], total: options.managedEnabled ? 1 : 0 });
+      }
+      if (url.startsWith("/api/patch/campaigns")) return json({ items: [], total: 0 });
+      if (url.startsWith("/api/session")) return json({ username: "dana", role: "operator" });
+      if (url.startsWith("/api/fix-verify/summary")) return json(SUMMARY);
+      if (url.startsWith("/api/fix-verify/plan")) {
+        const u = new URL(url, "http://localhost");
+        const readiness = u.searchParams.get("readiness") ?? "";
+        const items = readiness === "needs_investigation" ? [INVESTIGATE_PLAN] : readiness === "ready" ? [READY_PLAN] : [READY_PLAN, INVESTIGATE_PLAN];
+        return json({ items, total: items.length, page: 1, page_size: 20, pages: 1, generated: new Date().toISOString() });
+      }
+      if (url.match(/\/api\/fix-verify\/actions\/[^/]+\/apply$/) && method === "POST") {
+        return json({ action: { id: "ACT-ready1", state: "awaiting_verification", counts: { total: 2, pending: 2, verified: 0, still_present: 0, inconclusive: 0 } }, plan: READY_PLAN });
+      }
+      if (url.startsWith("/api/fix-verify/actions/")) {
+        return json({
+          action: null, plan: READY_PLAN, can_rescan: true, agent_online: true,
+          items: [
+            { item: { ...PENDING_ITEM, id: "REM-1", vulnerability_id: "CVE-2026-1001", state: "detected" }, outcome: "open" },
+            { item: { ...PENDING_ITEM, id: "REM-2", vulnerability_id: "CVE-2026-1002", state: "detected" }, outcome: "open" },
+          ],
+        });
+      }
+      if (url.startsWith("/api/fix-verify/assets/")) return json({ asset: "web01", agent_id: "AGT-1", task: { id: "TASK-1", status: "queued" }, created: true });
+      if (url.startsWith("/api/fix-verify/verification")) {
+        return json({
+          actions: [{ id: "ACT-ready1", asset: "web01", product: "openssl", action_label: "Apply 3.0.13 to openssl on web01", state: "partially_verified", restart_required: false, applied_by: "dana", applied_at: "2026-01-01T12:00:00Z", notes: "ran apt", created_at: "2026-01-01T12:00:00Z", updated_at: "2026-01-02T00:00:00Z", counts: { total: 3, pending: 0, verified: 1, still_present: 1, inconclusive: 1 } }],
+          pending_items: [PENDING_ITEM],
+          receipts: [RECEIPT],
+          totals: SUMMARY.totals,
+          proof: {
+            since: "2026-01-01T00:00:00Z", generated_at: "2026-01-02T00:00:00Z", outcome_counts: { verified: 1, still_present: 1, inconclusive: 1 },
+            targeted_findings: 3, verified_findings: 1, still_present_findings: 1, inconclusive_findings: 1, verification_rate: 0.3333,
+            actions_applied: 1, actions_verified: 0, actions_partially_verified: 1, actions_still_open: 1, findings_remaining: 2,
+            pending_verification: 1, reopened_findings: 0, systems_requiring_reboot: 0, systems_requiring_action: 1,
+            median_time_to_verify_hours: 12.5, resolved_total: 1, accepted_risk_total: 1, false_positive_total: 0,
+          },
+          generated: "2026-01-02T00:00:00Z",
+        });
+      }
+      if (url.startsWith("/api/fix-verify/exceptions")) {
+        return json({
+          items: [{ ...PENDING_ITEM, id: "REM-7", vulnerability_id: "CVE-EX-1", state: "risk_accepted", accept_reason: "vendor patch arrives next month", accepted_by: "dana", accept_expires_at: "2026-03-01T00:00:00Z", overdue: false, accept_expired: false, accept_ends_soon: false }],
+          false_positives: [], total: 1, accepted_risk: 1, false_positive: 0, generated: "2026-01-02T00:00:00Z",
+        });
+      }
+      if (url.startsWith("/api/remediation/summary")) {
+        return json({ summary: { total: 2, open: 2, unassigned: 0, overdue: 0, triage_assets: 0, resolved: 0, by_state: {}, by_team: {}, by_priority: {} }, teams: ["Infrastructure"], generated: "2026-01-02T00:00:00Z", automation: { enabled: false, reason: "disabled" } });
+      }
+      if (url.startsWith("/api/remediation/groups")) return json({ items: [], total: 0, findings: 0 });
+      if (url.startsWith("/api/remediation/groups/action")) return json({ changed: 2, action: "accept" });
+      if (url.startsWith("/api/remediation/") && method === "PATCH") return json({ item: { ...PENDING_ITEM, state: "detected" } });
+      if (url.startsWith("/api/remediation/") && url.includes("/verify")) return json({ item: { ...PENDING_ITEM, state: "resolved" } });
+      if (url.startsWith("/api/remediation")) return json({ items: [PENDING_ITEM], total: 1 });
+      if (url.startsWith("/api/ownership")) return json({ items: [], total: 0 });
+      if (url.startsWith("/api/integrations/ticketing/providers")) {
+        return json({
+          items: options.ticketsReady
+            ? [{ id: "github", name: "GitHub Issues", ready: true, capabilities: {} }]
+            : [{ id: "gitlab", name: "GitLab", ready: false, blocked: "disabled", capabilities: {} }, { id: "github", name: "GitHub Issues", ready: false, blocked: "disabled", capabilities: {} }],
+          total: 2,
+        });
+      }
+      if (url.startsWith("/api/metrics")) return json({ open: 2, overdue: 0, unassigned: 0, acceptances_due: 0, age_buckets: [], time_to_fix: [], reopened: 0, verified: 1, units: 1, findings: 2 });
+      return json({});
+    }),
+  );
+  return calls;
+}
+
+function renderPage(ui = <FixVerify />) {
+  return render(<ToastProvider>{ui}</ToastProvider>);
+}
+
+beforeEach(() => {
+  window.history.replaceState({}, "", "/fix-verify");
+});
+
+describe("Fix & Verify workspace", () => {
+  it("renders five interactive summary cards and navigates to matching records", async () => {
+    mockApi();
+    renderPage();
+    const cards = await screen.findAllByRole("button", { name: /Ready to patch|Needs investigation|Waiting for verification|Verified recently|Accepted risk/ });
+    expect(cards).toHaveLength(5);
+    expect(screen.getByRole("button", { name: /Waiting for verification/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Accepted risk/ }));
+    expect(window.location.search).toContain("tab=exceptions");
+    await userEvent.click(screen.getByRole("button", { name: /Ready to patch/ }));
+    expect(window.location.search).toContain("readiness=ready");
+    expect(await screen.findByRole("tab", { name: /Fix Plan/i })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("renders actionable rows with impact, exact update, restart and evidence, and opens full guidance", async () => {
+    mockApi();
+    renderPage();
+    expect(await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01")).toBeInTheDocument();
+    expect(screen.getByText(/2 corrective actions/)).toBeInTheDocument();
+    expect(screen.getAllByText(/3\.0\.13-1ubuntu3\.9/).length).toBeGreaterThan(0);
+    expect(screen.getAllByText(/Service restart: openssl/).length).toBeGreaterThan(0);
+    expect(screen.getByText(/fixed in 3\.0\.13-1ubuntu3\.9/)).toBeInTheDocument();
+    expect(screen.getByText(/No update command is recommended yet/i)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole("button", { name: /Review & commands/ })[0]);
+    const drawer = await screen.findByRole("dialog");
+    expect(await within(drawer).findByText(/Manual remediation guidance/)).toBeInTheDocument();
+    expect(within(drawer).getByText(/sudo apt-get install --only-upgrade openssl=3\.0\.13-1ubuntu3\.9/)).toBeInTheDocument();
+    expect(within(drawer).getByText(/Dry run/)).toBeInTheDocument();
+    expect(within(drawer).getByText(/Recovery and rollback/)).toBeInTheDocument();
+    expect(await within(drawer).findByText(/Findings behind this action \(2\)/)).toBeInTheDocument();
+    expect(within(drawer).getAllByText("CVE-2026-1001").length).toBeGreaterThan(0);
+  });
+
+  it("records an applied action and queues a rescan, clarifying it is not resolution", async () => {
+    const calls = mockApi();
+    renderPage();
+    await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01");
+    await userEvent.click(screen.getByRole("button", { name: /Record applied/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/It does not resolve any finding/)).toBeInTheDocument();
+    await userEvent.type(within(dialog).getByLabelText(/What did you apply/), "ran apt upgrade");
+    expect(within(dialog).getByRole("checkbox", { name: /Queue a rescan on this asset now/ })).toBeChecked();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Record applied$/ }));
+    await waitFor(() => {
+      const apply = calls.find((c) => c.url.endsWith("/api/fix-verify/actions/ACT-ready1/apply") && c.method === "POST");
+      expect(apply).toBeDefined();
+      expect(JSON.parse(String(apply?.body))).toEqual({ note: "ran apt upgrade" });
+      expect(calls.some((c) => c.url === "/api/fix-verify/assets/web01/rescan" && c.method === "POST")).toBe(true);
+    });
+  });
+
+  it("supports direct rescan and group risk acceptance", async () => {
+    const calls = mockApi();
+    renderPage();
+    await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01");
+    await userEvent.click(screen.getAllByRole("button", { name: /^Rescan$/ })[0]);
+    await waitFor(() => expect(calls.some((c) => c.url === "/api/fix-verify/assets/web01/rescan")).toBe(true));
+    await userEvent.click(screen.getAllByRole("button", { name: /Accept risk/ })[0]);
+    const dialog = await screen.findByRole("dialog");
+    const submit = within(dialog).getByRole("button", { name: /Accept risk until the review date/ });
+    expect(submit).toBeDisabled();
+    await userEvent.type(within(dialog).getByLabelText(/Reason/), "vendor patch lands in Q3; isolated host");
+    await userEvent.selectOptions(within(dialog).getByLabelText(/Review in/), "60");
+    await userEvent.click(submit);
+    await waitFor(() => {
+      const post = calls.find((c) => c.url === "/api/remediation/groups/action" && c.method === "POST");
+      expect(post).toBeDefined();
+      expect(JSON.parse(String(post?.body))).toMatchObject({ asset: "web01", product: "openssl", action: "accept", days: 60 });
+    });
+  });
+
+  it("shows verification proof, outcomes, pending items, receipts and verifies using the latest assessment", async () => {
+    const calls = mockApi();
+    window.history.replaceState({}, "", "/fix-verify?tab=verification");
+    renderPage();
+    expect(await screen.findByText("Proof & reporting")).toBeInTheDocument();
+    expect(screen.getByText("Targeted findings verified")).toBeInTheDocument();
+    expect(screen.getByText("Still present")).toBeInTheDocument();
+    expect(screen.getByText("Inconclusive")).toBeInTheDocument();
+    expect(screen.getByText(/Apply 3.0.13 to openssl on web01/)).toBeInTheDocument();
+    expect(screen.getByText("CVE-2026-9001")).toBeInTheDocument();
+    expect(screen.getByText(/Assessment SCAN-2 declares complete packages evidence/)).toBeInTheDocument();
+    expect(screen.getByText("CVE-2026-1001")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Check latest assessment/ }));
+    await waitFor(() => {
+      const post = calls.find((c) => c.url === "/api/remediation/REM-9/verify" && c.method === "POST");
+      expect(post).toBeDefined();
+    });
+  });
+
+  it("manages exceptions and can return an accepted risk to the Fix Plan", async () => {
+    const calls = mockApi();
+    window.history.replaceState({}, "", "/fix-verify?tab=exceptions");
+    renderPage();
+    expect(await screen.findByText("vendor patch arrives next month")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Accepted risk" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Return to Fix Plan/ }));
+    await waitFor(() => {
+      const patch = calls.find((c) => c.url === "/api/remediation/REM-7" && c.method === "PATCH");
+      expect(patch).toBeDefined();
+      expect(JSON.parse(String(patch?.body))).toEqual({ state: "detected" });
+    });
+  });
+
+  it("keeps optional team workflow without ticket controls when no provider is configured", async () => {
+    mockApi({ ticketsReady: false });
+    window.history.replaceState({}, "", "/fix-verify?tab=team");
+    renderPage();
+    expect(await screen.findByText("Optional enterprise workflow")).toBeInTheDocument();
+    expect(await screen.findByText("Ownership")).toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /File .* ticket/i })).not.toBeInTheDocument());
+  });
+
+  it("requests and approves a managed update only when managed execution is enabled", async () => {
+    const calls = mockApi({ managedEnabled: true });
+    renderPage();
+    await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01");
+    await userEvent.click(screen.getByRole("button", { name: /Managed update/ }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/The endpoint receives only the validated package/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: /Request and approve/ }));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/api/fix-verify/actions/ACT-ready1/operations") && c.method === "POST")).toBe(true);
+      const approve = calls.find((c) => c.url.endsWith("/api/patch/operations/POP-1/approve") && c.method === "POST");
+      expect(approve).toBeDefined();
+      const body = JSON.parse(String(approve?.body));
+      expect(body.window_start).toBeTruthy();
+      expect(body.window_end).toBeTruthy();
+      expect(body.reboot_policy).toBe("manual");
+    });
+  });
+
+});

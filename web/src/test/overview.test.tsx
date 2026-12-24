@@ -14,8 +14,10 @@ describe("Overview", () => {
 
     expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
     // The chips were replaced by metric tiles; the underlying numbers are still shown.
-    expect(await screen.findByText("Open findings")).toBeInTheDocument();
-    expect(screen.getByText("Critical findings")).toBeInTheDocument();
+    expect(await screen.findByText("Ready to patch")).toBeInTheDocument();
+    expect(screen.getByText("Needs investigation")).toBeInTheDocument();
+    expect(screen.getByText("Waiting for verification")).toBeInTheDocument();
+    expect(screen.getByText("Verified recently")).toBeInTheDocument();
     expect(screen.getByText("CVE-2026-0001")).toBeInTheDocument();
     expect(screen.getByText("openssl")).toBeInTheDocument();
     // Severity and coverage are analysis, so they live behind a disclosure now: closed by

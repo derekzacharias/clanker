@@ -336,6 +336,7 @@ func cmdConfig(args []string) int {
 	fmt.Printf("transport:     %s\n", map[bool]string{true: "https", false: "plain http"}[!s.AllowInsecureHTTP || strings.HasPrefix(s.Server, "https://")])
 	fmt.Printf("auto update:   %v\n", s.AutoUpdate)
 	fmt.Printf("pull intel:    %v\n", s.PullIntel)
+	fmt.Printf("managed patch: %v\n", cfg.ManagedPatching)
 	fmt.Printf("enrolled at:   %s\n", s.EnrolledAt.UTC().Format(time.RFC3339))
 	return agent.ExitOK
 }

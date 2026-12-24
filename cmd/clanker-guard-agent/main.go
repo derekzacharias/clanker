@@ -69,6 +69,8 @@ func run(args []string) int {
 		return cmdRepair(args[1:])
 	case "watch":
 		return cmdWatch(args[1:])
+	case "managed-patching":
+		return cmdManagedPatching(args[1:])
 	case "service":
 		return cmdService(args[1:])
 	case "update":
@@ -114,7 +116,8 @@ Usage:
   clanker-guard-agent logs [-n 50]               recent agent log entries
   clanker-guard-agent sync                        check in and run one pending task
   clanker-guard-agent repair [--dry-run] [--yes] detect and fix installation problems
-  clanker-guard-agent watch [--hold 25s] [--once]
+  clanker-guard-agent watch [--hold 25s] [--once] [--managed-patching]
+  clanker-guard-agent managed-patching enable|disable|status
   clanker-guard-agent service install|uninstall|start|stop|restart|status
   clanker-guard-agent doctor                      alias of health
   clanker-guard-agent update [--check]           signed self-update

@@ -1,0 +1,56 @@
+// Package patchwire defines the narrow structured payload exchanged between the
+// server and an endpoint agent for explicitly authorized managed patch
+// operations. It deliberately contains no commands, scripts, URLs or arbitrary
+// parameters: only validated package/update identities.
+package patchwire
+
+import "time"
+
+// Operation kinds.
+const (
+	KindPackageUpgrade    = "package_upgrade"
+	KindWindowsCumulative = "windows_cumulative_update"
+	KindRollback          = "rollback"
+)
+
+// Operation is one authorized, deterministic change for one endpoint.
+type Operation struct {
+	ID               string `json:"id"`
+	AgentID          string `json:"agent_id"`
+	ActionID         string `json:"action_id,omitempty"`
+	Asset            string `json:"asset"`
+	Platform         string `json:"platform"` // debian | rhel | windows
+	Kind             string `json:"kind"`
+	Manager          string `json:"manager"` // apt | dnf | windows_update | wusa
+	PackageName      string `json:"package_name,omitempty"`
+	InstalledVersion string `json:"installed_version,omitempty"`
+	TargetVersion    string `json:"target_version,omitempty"`
+	TargetBuild      string `json:"target_build,omitempty"`
+	KB               string `json:"kb,omitempty"`
+	PreviousVersion  string `json:"previous_version,omitempty"`
+	RestartRequired  bool   `json:"restart_required,omitempty"`
+	AllowReboot      bool   `json:"allow_reboot,omitempty"`
+	Rollback         bool   `json:"rollback,omitempty"`
+	OriginalID       string `json:"original_operation_id,omitempty"`
+}
+
+// Result is what the endpoint reports after attempting an operation.
+type Result struct {
+	OperationID       string    `json:"operation_id,omitempty"`
+	TaskID            string    `json:"task_id,omitempty"`
+	Attempt           int       `json:"attempt,omitempty"`
+	Status            string    `json:"status"` // done | failed
+	Stage             string    `json:"stage,omitempty"`
+	Note              string    `json:"note,omitempty"`
+	Healthy           bool      `json:"healthy"`
+	BeforeVersion     string    `json:"before_version,omitempty"`
+	AfterVersion      string    `json:"after_version,omitempty"`
+	BeforeBuild       string    `json:"before_build,omitempty"`
+	AfterBuild        string    `json:"after_build,omitempty"`
+	RestartPending    bool      `json:"restart_pending,omitempty"`
+	AlreadyApplied    bool      `json:"already_applied,omitempty"`
+	RollbackAttempted bool      `json:"rollback_attempted,omitempty"`
+	RollbackSucceeded bool      `json:"rollback_succeeded,omitempty"`
+	Output            string    `json:"output,omitempty"`
+	CompletedAt       time.Time `json:"completed_at,omitempty"`
+}

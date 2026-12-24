@@ -27,6 +27,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 	schema "github.com/bgdnvk/clanker/internal/vuln/schema"
@@ -95,6 +96,13 @@ type Options struct {
 	// EnablePprof exposes administrator-only /api/operations/pprof handlers.
 	// Off by default; never enable it on an untrusted or public listener.
 	EnablePprof bool
+	// EnableManagedPatchExecution turns on authorized managed endpoint patch
+	// operations. Off by default; requires endpoint opt-in and administrator
+	// approval with a maintenance window even when enabled.
+	EnableManagedPatchExecution bool
+	// PatchMaxConcurrency bounds simultaneously queued/running managed patch
+	// operations. Zero uses 4.
+	PatchMaxConcurrency int
 	// Logger receives request and job logs.
 	Logger *slog.Logger
 	// Now is injectable for tests.
@@ -150,6 +158,11 @@ type Server struct {
 	trustedProxies []*net.IPNet
 	// remediate owns asset ownership and remediation work items.
 	remediate *remediate.Store
+	// patchops owns authorized managed patch operations and deployment campaigns.
+	patchops *patchops.Store
+	// fixPlanCache memoizes the unfiltered Fix Plan summary keyed by the
+	// remediation trigger version and analyst overlay hash.
+	fixPlanCache fixPlanCache
 	// tickets links findings to GitLab issues.
 	tickets *ticketing.Store
 	// trends owns immutable per-asset vulnerability snapshots.
@@ -191,6 +204,9 @@ func New(opts Options) (*Server, error) {
 	}
 	if opts.MaxConcurrentScans <= 0 {
 		opts.MaxConcurrentScans = 4
+	}
+	if opts.PatchMaxConcurrency <= 0 {
+		opts.PatchMaxConcurrency = 4
 	}
 	if opts.RetentionDays == 0 {
 		opts.RetentionDays = DefaultRetentionDays
@@ -280,6 +296,23 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise remediation store: %w", err)
 	}
 	s.remediate = remStore
+	patchStore, err := patchops.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise managed patch store: %w", err)
+	}
+	s.patchops = patchStore
+	if !opts.EnableManagedPatchExecution {
+		if n, derr := patchStore.FailPendingOnDisabled(context.Background(), "managed endpoint patch execution is disabled on this server"); derr != nil {
+			s.log.Warn("could not cancel queued managed operations while disabled", "err", derr)
+		} else if n > 0 {
+			s.log.Warn("cancelled queued managed operations because managed execution is disabled", "count", n)
+		}
+	}
+	if s.mustSettings()["remediation.metadata_version"] != "1" {
+		s.backfillRemediation()
+		_ = s.store.SetSetting(context.Background(), "remediation.metadata_version", "1")
+	}
 	ticketStore, err := ticketing.New(store.DB())
 	if err != nil {
 		store.Close()
@@ -330,6 +363,7 @@ func New(opts Options) (*Server, error) {
 	// Expired exceptions, retention and the notification digest: the jobs that must not
 	// depend on somebody remembering to click something.
 	s.startMaintenance()
+	s.startPatchScheduler()
 	// Vulnerability intelligence refreshes itself on a schedule; the same jobs nobody
 	// remembers to run by hand.
 	s.startIntelligenceSync()
@@ -439,6 +473,33 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/remediation/{id}/accept", s.handleRemediationAccept)
 	s.mux.HandleFunc("POST /api/remediation/groups/action", s.handleRemediationGroupAction)
 
+	// Fix & Verify: plan, external application tracking, direct rescan,
+	// independent verification and durable receipts.
+	s.mux.HandleFunc("GET /api/fix-verify/summary", s.handleFixVerifySummary)
+	s.mux.HandleFunc("GET /api/fix-verify/plan", s.handleFixVerifyPlan)
+	s.mux.HandleFunc("GET /api/fix-verify/actions/{id}", s.handleFixVerifyActionDetail)
+	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/apply", s.handleFixVerifyActionApply)
+	s.mux.HandleFunc("POST /api/fix-verify/assets/{asset}/rescan", s.handleFixVerifyRescan)
+	s.mux.HandleFunc("GET /api/fix-verify/verification", s.handleFixVerifyVerification)
+	s.mux.HandleFunc("GET /api/fix-verify/proof", s.handleFixVerifyProof)
+	s.mux.HandleFunc("GET /api/fix-verify/receipts", s.handleFixVerifyReceipts)
+	s.mux.HandleFunc("GET /api/fix-verify/receipts/{id}", s.handleFixVerifyReceipt)
+	s.mux.HandleFunc("GET /api/fix-verify/exceptions", s.handleFixVerifyExceptions)
+
+	// Managed endpoint patch operations (disabled by default; admin approval and
+	// explicit endpoint participation are required even when enabled).
+	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/operations", s.handleFixVerifyRequestOperation)
+	s.mux.HandleFunc("GET /api/patch/status", s.handlePatchStatus)
+	s.mux.HandleFunc("GET /api/patch/operations", s.handlePatchListOperations)
+	s.mux.HandleFunc("GET /api/patch/operations/{id}", s.handlePatchGetOperation)
+	s.mux.HandleFunc("POST /api/patch/operations/{id}/approve", s.handlePatchApprove)
+	s.mux.HandleFunc("POST /api/patch/operations/{id}/cancel", s.handlePatchCancel)
+	s.mux.HandleFunc("POST /api/patch/operations/{id}/retry", s.handlePatchRetry)
+	s.mux.HandleFunc("POST /api/patch/operations/{id}/rollback", s.handlePatchRollback)
+	s.mux.HandleFunc("GET /api/patch/campaigns", s.handlePatchListCampaigns)
+	s.mux.HandleFunc("POST /api/patch/campaigns", s.handlePatchCreateCampaign)
+	s.mux.HandleFunc("GET /api/patch/campaigns/{id}", s.handlePatchGetCampaign)
+
 	// GitLab ticketing: configuration, connection test, and issues.
 	s.mux.HandleFunc("GET /api/integrations/gitlab", s.handleGitLabGet)
 	s.mux.HandleFunc("PUT /api/integrations/gitlab", s.handleGitLabPut)
@@ -513,6 +574,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/agents/tasks/claim", s.handleAgentClaimTask)
 	s.mux.HandleFunc("POST /api/agents/tasks/complete", s.handleAgentCompleteTask)
 	s.mux.HandleFunc("POST /api/agents/tasks/requeue", s.handleAgentTaskRequeue)
+	s.mux.HandleFunc("POST /api/agents/patch-result", s.handleAgentPatchResult)
 	s.mux.HandleFunc("GET /api/agent/download/{version}/{asset}", s.handleAgentArtifactDownload)
 	s.mux.HandleFunc("GET /api/agents/{id}/events", s.handleAgentEvents)
 	s.mux.HandleFunc("POST /api/agents/enroll-token", s.handleEnrollTokenRotate)

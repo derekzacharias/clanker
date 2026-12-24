@@ -58,6 +58,7 @@ var publicAPIPaths = map[string]bool{
 	"/api/agents/tasks/requeue":  true,
 	"/api/agent/download/":       true,
 	"/api/agents/tasks/complete": true,
+	"/api/agents/patch-result":   true,
 	// The intelligence snapshot is pulled by enrolled agents with their bearer
 	// token; dashboard sessions reach it through the same handler.
 	"/api/intel/snapshot": true,

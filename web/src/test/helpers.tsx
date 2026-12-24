@@ -3,16 +3,41 @@ import { render } from "@testing-library/react";
 import { vi } from "vitest";
 
 /** Route-based fetch mock: handlers match a path prefix. */
+export const fixVerifySummaryFixture = {
+  cards: [
+    { id: "ready", label: "Ready to patch", count: 2, actions: 1, hint: "2 finding(s) across 1 fix action(s)" },
+    { id: "investigation", label: "Needs investigation", count: 1, actions: 1, hint: "1 finding(s) need more evidence" },
+    { id: "waiting", label: "Waiting for verification", count: 0, actions: 0, hint: "0 action(s) awaiting a qualifying rescan" },
+    { id: "verified", label: "Verified recently", count: 0, actions: 0, hint: "findings verified in the last 30 days" },
+    { id: "accepted", label: "Accepted risk", count: 0, actions: 0, hint: "active, time-boxed exceptions" },
+  ],
+  totals: {
+    waiting_for_verification: 0, verified_recently: 0, verified_window_days: 30,
+    accepted_risk: 0, resolved: 0, false_positive: 0, actions_waiting: 0,
+  },
+  generated: "2026-11-13T12:00:00Z",
+  automation: { enabled: false, reason: "managed endpoint patch execution is disabled by default" },
+};
+
 export function mockApi(routes: Array<[string, unknown]>) {
-  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
     for (const [prefix, payload] of routes) {
       if (url.startsWith(prefix)) {
-        return new Response(JSON.stringify(payload), {
+        const body = typeof payload === "function" ? (payload as (url: string, init?: RequestInit) => unknown)(url, init) : payload;
+        return new Response(JSON.stringify(body), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         });
       }
+    }
+    // Fix & Verify summary is part of the Overview in every screen; tests that
+    // care about a failed summary override it explicitly.
+    if (url.startsWith("/api/fix-verify/summary") && !routes.some(([p]) => p.startsWith("/api/fix-verify/summary"))) {
+      return new Response(JSON.stringify(fixVerifySummaryFixture), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
     }
     return new Response(JSON.stringify({ error: "not found", code: "not_found" }), { status: 404 });
   });

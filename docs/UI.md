@@ -80,15 +80,30 @@ column with words.
 
 The sidebar has one list of six workflow destinations in order, plus Administration:
 
-    Overview → Assets → Fleet → Scans → Findings → Remediation        |    Administration
+    Overview → Assets → Scans → Findings → Fix & Verify → Fleet        |    Administration
 
-* Overview answers posture, attention, next action and progress — in that order.
+* Overview answers posture, attention, next action and progress in the new workflow
+  `Scan → Prioritize → Review fix → Apply → Verify → Proof`, with cards for Ready to patch,
+  Needs investigation, Waiting for verification, Verified recently and Accepted risk.
 * Scans owns both the run history and the stored reports (`/scans?tab=reports`); a report is
   what a scan produced, so it does not need its own navigation slot.
-* Remediation owns assignment (`?tab=ownership`) and the upgrade grouping (`?tab=upgrades`);
-  ownership is the first step of assignment, not a separate product.
+* Fix & Verify replaces Remediation (`/fix-verify`; legacy `/remediation` and `/ownership`
+  render the same workspace). Its default **Fix Plan** shows one compatible corrective action
+  per asset with exact update, expected impact, evidence, restart requirements, operational
+  considerations, preflight/dry-run/local verification/recovery guidance and the next action.
+  **Verification** shows proof metrics, applied actions, findings waiting for verification and
+  immutable receipts; **Exceptions** manages accepted risk and false positives; **Team Queue**
+  keeps optional ownership, assignment, SLA and ticket workflows (ticket controls hidden unless
+  a provider is ready). Recording an applied fix never resolves a finding; a later qualifying
+  assessment produces Verified / Still present / Inconclusive.
+* Managed endpoint patch execution controls appear only when the server enables it; operations
+  require administrator approval, maintenance windows, explicit endpoint participation and
+  automatic post-install verification.
 * Fleet owns endpoint agents: enrollment commands and token minting, live activity,
-  online/offline state, revocation and the hosts that have reported assessments.
+  online/offline state, revocation and the hosts that have reported assessments. The Fleet page
+  is intentionally unchanged in this release.
+* Assets answers what software and findings exist on each assessed machine; it stays separate
+  from Fleet because assessment inventory and agent lifecycle are different jobs.
 * Endpoint scanning uses server-side target pages and selection: `/api/scan-targets`
   returns filtered, sorted pages (25/50/100 rows) plus facets; **Select all filtered
   results** and quick selections resolve every matching endpoint ID across all pages
@@ -107,8 +122,9 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
 * Administration holds configuration and governance. Account management is admin-only in the
   interface and on the server.
 
-Old addresses keep working: `/ownership` and `/reports` forward to their new homes, so
-bookmarks and documentation links do not rot.
+Old addresses keep working: `/remediation` renders Fix & Verify, `/ownership` opens its Team Queue
+tab, and `/reports` opens the Reports tab inside Scans, so bookmarks and documentation links do not
+rot.
 
 ### Progressive disclosure rules
 
@@ -126,15 +142,15 @@ without leaving the page.
 
 | Screen | Question it answers | Notes |
 |---|---|---|
-| **Overview** | What needs attention right now? | 4 metric cards, severity distribution, priority findings, coverage, activity, feed freshness, limitations. Empty state is a first-run call to action — no fabricated numbers. |
+| **Overview** | What needs attention right now? | Ready to patch / Needs investigation / Waiting for verification / Verified recently cards, severity distribution, priority findings, coverage, activity, feed freshness, limitations and a workflow strip for Scan → Prioritize → Review fix → Apply → Verify → Proof. Empty state is a first-run call to action — no fabricated numbers. |
 | **Assets** | Which endpoints are assessed and how bad is each? | filter by OS / finding / scan age; stale badge; links to detail |
 | **Asset detail** | What is on this host and what applies to it? | **Vulnerability Trends** chart (immutable complete-scan snapshots; range controls, severity legend toggles, hover tooltip, report link), findings, packages (progressively disclosed), coverage, skipped checks, scan history |
 | **Findings** (was Vulnerabilities) | What should I fix, and how sure are we? | filters (severity, applicability, KEV, fix availability, asset, text), sort by remediation priority; evidence panel with confidence, reasons to raise/lower, references |
 | **New scan** | How do I run an assessment? | three steps and four types: **Local System**, Network (scope + authorisation), Software/Container, and **Endpoint Scan** with a paginated, server-filtered target selector (hostname/IP search; OS, group, tag, connectivity, last-scan, severity and scan-status filters; sorting; quick selections; cross-page Select all filtered results; sticky selection toolbar and review summary) |
 | **Scans** | What ran, what is running, what failed? | live stage + percent for server and endpoint scans, cancel, report links, history; feed-sync jobs are excluded from scan jobs |
 | **Reports** | What did the assessment conclude? | stored reports, JSON/Markdown/SARIF/HTML export, evidence preserved; **software inventory** export (CSV asset list + CycloneDX SBOM) per host, and one environment-wide CSV across every assessed host |
-| **Remediation** | Who owes what, by when, and which upgrade closes it? | work items derived from findings: team, owner, state, SLA due date, overdue flag; filter by team/state/overdue; **My work** scopes the queue to the signed-in operator and each row can be claimed; automated execution is reported as unavailable rather than offered |
-| **Ownership** | Who is responsible for each machine? | inventory of assets with their work counts, recorded team/engineer, exposure; single-row edit and multi-select bulk assignment; assets routed by the category mapping but with no record say so explicitly ("work maps to X") because routing is not accountability |
+| **Fix & Verify** | What should I update, how, and how do I prove it worked? | five interactive summary cards (Ready to patch, Needs investigation, Waiting for verification, Verified recently, Accepted risk); tabs Fix Plan, Verification, Exceptions, Team Queue. Fix Plan rows show one action per asset with exact update, impact, restart/disruption, evidence, operational notes and next action; Review opens full preflight/dry-run/guidance/verification/recovery and traceable findings. Record applied opens a verification expectation (never resolution); Rescan queues the read-only assessment directly. Verification shows proof metrics, active actions, pending items, receipts and (when enabled) managed deployments/campaigns. Exceptions returns accepted risks to the plan. |
+| **Team Queue** (optional tab; legacy `/ownership`) | Who owes what, by when? | optional enterprise ownership/assignment/SLA workflow; ownership inventory with bulk assignment; ticket controls only when a GitLab/GitHub provider is ready. The default Fix Plan, Verification and Exceptions workflow never requires ownership or a ticket. |
 | **Fleet** | Which endpoint agents are enrolled, and what is each doing? | install commands + single-use enrollment tokens; live state; online/offline; revoke/remove; admin-only token minting and role-gated actions; hosts with stored assessments |
 | **Settings** | Policy, intelligence, integrations, access | tabs; feed freshness + update; administrator-only configuration |
 | **Sign in** (`/login`) | Who are you, and how do I stay signed in? | username + password form when a dashboard password exists; falls back to the token form on token-only servers; states the session length; one error line, no user/password distinction |

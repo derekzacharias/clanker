@@ -206,17 +206,18 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		State     string `json:"state"`
-		Phase     string `json:"phase"`
-		Percent   int    `json:"percent"`
-		Message   string `json:"message"`
-		Findings  int    `json:"findings"`
-		TaskID    string `json:"task_id"`
-		Attempt   int    `json:"attempt"`
-		Heartbeat bool   `json:"heartbeat"`
-		Probe     bool   `json:"probe"`
-		Version   string `json:"version"`
-		OS        string `json:"os"`
+		State           string `json:"state"`
+		Phase           string `json:"phase"`
+		Percent         int    `json:"percent"`
+		Message         string `json:"message"`
+		Findings        int    `json:"findings"`
+		TaskID          string `json:"task_id"`
+		Attempt         int    `json:"attempt"`
+		Heartbeat       bool   `json:"heartbeat"`
+		Probe           bool   `json:"probe"`
+		Version         string `json:"version"`
+		OS              string `json:"os"`
+		ManagedPatching bool   `json:"managed_patching"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -235,6 +236,7 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		TaskID: body.TaskID, Attempt: body.Attempt, Heartbeat: body.Heartbeat,
 		State: body.State, Phase: body.Phase, Percent: body.Percent,
 		Message: body.Message, Findings: body.Findings, Version: body.Version, OS: body.OS,
+		ManagedPatching: body.ManagedPatching,
 	}); err != nil {
 		s.writeFleetError(w, err)
 		return
@@ -669,6 +671,24 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 			if !task.RequestedAt.IsZero() && s.domain != nil {
 				s.domain.observe("scan_queue_wait_seconds", s.opts.Now().Sub(task.RequestedAt))
 			}
+			if task.Kind == fleet.TaskPatch {
+				if s.patchops == nil {
+					writeError(w, http.StatusServiceUnavailable, "patch_unavailable", "managed patch store is unavailable")
+					return
+				}
+				op, oerr := s.patchops.OperationForTask(ctx, task.ID)
+				if oerr != nil {
+					s.log.Warn("patch task operation lookup failed", "task", task.ID, "err", oerr)
+					writeError(w, http.StatusInternalServerError, "patch_payload_missing", "managed patch task has no operation")
+					return
+				}
+				wire := op.Wire()
+				task.Patch = &wire
+				_ = s.patchops.MarkRunning(ctx, task.ID)
+				s.log.Info("agent claimed managed patch task", "agent", ag.ID, "task", task.ID, "operation", op.ID)
+				writeJSON(w, http.StatusOK, map[string]any{"task": task})
+				return
+			}
 			s.log.Info("agent claimed task", "agent", ag.ID, "task", task.ID)
 			s.syncAgentTaskJobs(ctx, ag.ID, task.ID)
 			writeJSON(w, http.StatusOK, map[string]any{"task": task})
@@ -763,6 +783,9 @@ func (s *Server) handleAgentCompleteTask(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	s.syncAgentTaskJobs(r.Context(), ag.ID, body.TaskID)
+	if s.patchops != nil {
+		s.runPatchQueue(r.Context())
+	}
 	s.log.Info("agent task completed", "agent", ag.ID, "task", body.TaskID, "status", body.Status)
 	w.WriteHeader(http.StatusNoContent)
 }

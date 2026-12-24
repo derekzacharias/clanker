@@ -16,7 +16,7 @@ const NewScan = lazy(() => import("./pages/NewScan"));
 const ReportView = lazy(() => import("./pages/ReportView"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Account = lazy(() => import("./pages/Account"));
-const Remediation = lazy(() => import("./pages/Remediation"));
+const FixVerify = lazy(() => import("./pages/FixVerify"));
 const Fleet = lazy(() => import("./pages/Fleet"));
 
 function Routes() {
@@ -30,9 +30,11 @@ function Routes() {
   if (pathname === "/scans") return <Scans />;
   if (pathname === "/scans/new") return <NewScan />;
   if (pathname === "/fleet") return <Fleet />;
-  if (pathname === "/remediation") return <Remediation />;
-  // Old bookmarks keep working: ownership moved inside Remediation, reports inside Scans.
-  if (pathname === "/ownership") return <Remediation initialTab="ownership" />;
+  if (pathname === "/fix-verify") return <FixVerify />;
+  // Old bookmarks keep working: remediation became Fix & Verify, ownership moved into the
+  // optional Team Queue tab, and reports live inside Scans.
+  if (pathname === "/remediation") return <FixVerify />;
+  if (pathname === "/ownership") return <FixVerify initialTab="team" />;
   if (pathname === "/reports") return <Scans initialTab="reports" />;
   const report = matchRoute("/reports/:id", pathname);
   if (report) return <ReportView id={report.id} />;

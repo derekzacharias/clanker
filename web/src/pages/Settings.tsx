@@ -174,7 +174,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
             </Card>
           ) : (
             <Banner tone="info" title="Account management needs the administrator role">
-              You can still use Remediation, Findings and Scans. Ask an administrator for account changes.
+              You can still use Fix & Verify, Findings and Scans. Ask an administrator for account changes.
             </Banner>
           )}
         </Tabs.Content>
@@ -225,7 +225,7 @@ function GeneralTab() {
         <Banner tone={deriv.failed > 0 ? "danger" : "warn"} title="Report derivations need repair">
           {deriv.failed > 0
             ? `${deriv.failed} report derivation${deriv.failed === 1 ? "" : "s"} failed: ${deriv.last_error || "see server logs"}. The next repair sweep and duplicate uploads retry automatically.`
-            : `${deriv.pending} report derivation${deriv.pending === 1 ? "" : "s"} are pending repair. Remediation, trends and diagnostics will update as they complete.`}
+            : `${deriv.pending} report derivation${deriv.pending === 1 ? "" : "s"} are pending repair. Fix & Verify, trends and diagnostics will update as they complete.`}
         </Banner>
       ) : null}
       <Card>
@@ -722,7 +722,7 @@ function GeneralOperations() {
           </Field>
         </div>
         <Field
-          label="Remediation runbook template"
+          label="Optional ticket runbook template"
           htmlFor="ops-runbook"
           hint="Included in every ticket as “Team runbook”. Placeholders: {{asset}} {{hostname}} {{team}} {{product}} {{installed_version}} {{fixed_version}} {{cve}} {{severity}} {{ssh_command}} {{runbook_url}}"
         >
