@@ -205,7 +205,7 @@ beforeEach(() => {
   window.history.replaceState({}, "", "/fix-verify");
 });
 
-describe("Fix & Verify workspace", () => {
+describe("Remediation workspace", () => {
   it("renders five interactive summary cards and navigates to matching records", async () => {
     mockApi();
     renderPage();

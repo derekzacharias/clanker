@@ -18,7 +18,7 @@ async function queueScan(page: import("@playwright/test").Page, endpoint: TestEn
   expect(res.ok(), `queue scan ${endpoint.host}: ${res.status()} ${await res.text()}`).toBeTruthy();
 }
 
-test.describe("Fix & Verify workflow", () => {
+test.describe("Remediation workflow", () => {
   test("plan → apply → rescan → verified proof with receipts", async ({ page }) => {
     const issues = trackIssues(page);
     const endpoint = await enrollEndpoint(page, "e2e-fixverify");
@@ -32,9 +32,9 @@ test.describe("Fix & Verify workflow", () => {
     first.metadata.finished_at = "2026-12-02T10:00:00Z";
     await uploadEndpointReport(page, endpoint, task1, first);
 
-    await page.goto("/fix-verify");
-    await expect(page.getByRole("heading", { level: 1, name: "Fix & Verify" })).toBeVisible();
-    const summary = page.getByLabel("Fix and verify summary");
+    await page.goto("/remediation");
+    await expect(page.getByRole("heading", { level: 1, name: "Remediation" })).toBeVisible();
+    const summary = page.getByLabel("Remediation summary");
     await expect(summary.getByRole("button", { name: /Ready to patch/ })).toBeVisible();
     await expect(summary.getByRole("button", { name: /Needs investigation/ })).toBeVisible();
     await expect(summary.getByRole("button", { name: /Waiting for verification/ })).toBeVisible();
@@ -42,7 +42,7 @@ test.describe("Fix & Verify workflow", () => {
     await expect(summary.getByRole("button", { name: /Accepted risk/ })).toBeVisible();
 
     // Filter to the disposable endpoint's action and review it.
-    await page.goto(`/fix-verify?q=${encodeURIComponent(endpoint.host)}`);
+    await page.goto(`/remediation?q=${encodeURIComponent(endpoint.host)}`);
     const row = page.locator("section.card", { hasText: endpoint.host }).first();
     await expect(row).toBeVisible();
     await expect(row.getByText(cve).first()).toBeVisible({ timeout: 10_000 });
@@ -106,7 +106,7 @@ test.describe("Fix & Verify workflow", () => {
     report.metadata.finished_at = "2026-12-02T10:00:00Z";
     await uploadEndpointReport(page, endpoint, task, report);
 
-    await page.goto(`/fix-verify?q=${encodeURIComponent(endpoint.host)}`);
+    await page.goto(`/remediation?q=${encodeURIComponent(endpoint.host)}`);
     const row = page.locator("section.card", { hasText: endpoint.host }).first();
     await expect(row.getByText(cve).first()).toBeVisible();
     await row.getByRole("button", { name: /Accept risk/ }).click();
@@ -126,12 +126,12 @@ test.describe("Fix & Verify workflow", () => {
     const excRow = page.locator("tr", { hasText: cve });
     await excRow.getByRole("button", { name: /Return to Fix Plan/ }).click();
     await expect(page.getByText(/returned to the Fix Plan/)).toBeVisible({ timeout: 10_000 });
-    await page.goto(`/fix-verify?q=${encodeURIComponent(endpoint.host)}&readiness=ready`);
+    await page.goto(`/remediation?q=${encodeURIComponent(endpoint.host)}&readiness=ready`);
     await expect(page.locator("section.card", { hasText: endpoint.host }).first().getByText(cve).first()).toBeVisible();
   });
 
   test("Team Queue keeps ticket controls hidden when no provider is configured", async ({ page }) => {
-    await page.goto("/fix-verify?tab=team");
+    await page.goto("/remediation?tab=team");
     await expect(page.getByText("Optional enterprise workflow")).toBeVisible();
     await expect(page.getByRole("heading", { name: "Ownership" })).toBeVisible();
     await expect(page.getByRole("button", { name: /File .* ticket/i })).toHaveCount(0);

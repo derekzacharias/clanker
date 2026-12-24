@@ -691,12 +691,11 @@ both the dashboard row identity and remediation work items, and network reports
 skip absence reconciliation so a single scan scope cannot mutate unrelated
 hosts. SBOM/image reports use their single subject host.
 
-## Fix & Verify, patch planning and managed execution (0.16.0–0.16.1)
+## Remediation (formerly Fix & Verify), patch planning and managed execution (0.16.0–0.16.3)
 
 The remediation workflow is `Scan → Prioritize → Review Fix → Apply → Verify → Proof` (see
-[UI.md](UI.md) and [API-CONTRACT.md](API-CONTRACT.md)). The `Fix & Verify` workspace replaces the
-old Remediation work queue as the default experience; legacy `/remediation`, `/ownership` and
-`/api/remediation/*` routes remain compatible, and the optional enterprise ownership/SLA/ticket
+[UI.md](UI.md) and [API-CONTRACT.md](API-CONTRACT.md)). The **Remediation** workspace (renamed from Fix & Verify in 0.16.3) is the default experience;
+legacy `/fix-verify`, `/ownership` and `/api/remediation/*` routes remain compatible, and the optional enterprise ownership/SLA/ticket
 flow lives in its **Team Queue** tab. The Fleet page/API contract is unchanged.
 
 **Deterministic planning (`internal/vuln/patchplan`).** A Fix Plan row is one compatible

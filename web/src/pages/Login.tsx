@@ -124,7 +124,7 @@ export default function Login() {
             {[
               "Keep the evidence behind each finding.",
               "Route work to the team that owns the asset.",
-              "Group findings by fix and verify changes with a rescan.",
+              "Group findings into remediation changes and verify them with a rescan.",
             ].map((line) => (
               <li key={line} className="flex items-start gap-2.5">
                 <Check className="mt-0.5 size-4 shrink-0 text-cyan-300" />

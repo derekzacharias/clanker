@@ -1,10 +1,10 @@
-# Clanker Guard Fix & Verify Implementation Plan
+# Clanker Guard Remediation Implementation Plan
 
 ## 1. Milestones and status
 
 | Milestone | Scope | Status |
 |---|---|---|
-| **P0 — Fix & Verify foundation** | Fix Plan action grouping, exact manual guidance/preflight/dry-run/recovery, direct rescan, manual external apply tracking, automatic verification outcomes (Verified/Still present/Inconclusive), receipts, exceptions, optional Team Queue, reframed Overview/API/UI | **Implemented and tested** |
+| **P0 — Remediation foundation** | Fix Plan action grouping, exact manual guidance/preflight/dry-run/recovery, direct rescan, manual external apply tracking, automatic verification outcomes (Verified/Still present/Inconclusive), receipts, exceptions, optional Team Queue, reframed Overview/API/UI | **Implemented and tested** |
 | **P1 — Deterministic patch planning** | Central `patchplan` engine: exact identities, version semantics, distro backports warnings, Windows cumulative supersedence/build checks, dependency/operational notes, restart requirements, preflight, dry-run, recovery, uncertainty gate | **Implemented and tested** |
 | **P2 — Controlled endpoint patch execution** | Gated `patchops` request/approve/window/policy, `patchwire` narrow payload, agent fixed adapters (apt/dnf/Windows Update Agent), explicit endpoint opt-in, trusted sources/safe dry-run, idempotent results, audit | **Implemented in source and unit/API tested; live endpoint execution not validated** (task forbids production changes) |
 | **P3 — Enterprise patch orchestration** | Individual/bulk approvals (campaigns), maintenance windows/scheduling, canary ordered batches, concurrency limits, health checks, stop-on-failure, safe cancel, retry, rollback, automatic post-install verification, reboot policy | **Implemented in source and unit/API tested; live multi-endpoint deployment not validated** |
@@ -19,14 +19,14 @@
 - `remediate` migrations/columns, logical finding reuse, action apply, automatic
   verification evaluation, receipts, proof, summary counts, streaming plan rows,
   manual receipt. Acceptance test 77/2/1 and incomplete-scope test added.
-- API Fix & Verify handlers + permissions/contract tests; direct rescan; roles.
+- API Remediation handlers + permissions/contract tests; direct rescan; roles.
 - Managed execution: `internal/vuln/patchwire`, `internal/vuln/patchops`,
   `internal/vuln/agent/patch.go`, agent CLI opt-in, fleet participation flag,
   task claim payload/result flow, campaign scheduler, admin routes.
 - Retention protection for receipt-referenced reports.
 
 ### Frontend
-- Nav: Overview → Assets → Scans → Findings → Fix & Verify → Fleet → Administration.
+- Nav: Overview → Assets → Scans → Findings → Remediation → Fleet → Administration.
 - `/fix-verify` with Fix Plan / Verification / Exceptions / Team Queue tabs;
   `/remediation` and `/ownership` legacy routes render it.
 - Five interactive summary cards with navigation to matching records.

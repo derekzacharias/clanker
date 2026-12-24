@@ -84,18 +84,18 @@ export default function Overview() {
   const posture = postureFor({ coverageComplete, remediationKnown: fixKnown, open, actionable: data.metrics.actionable ?? 0 });
   const staleAssets = data.coverage.stale;
   const loadErrors: { label: string; message: string; retry: () => void }[] = [];
-  if (fixSummary.error) loadErrors.push({ label: "Fix & Verify summary", message: fixSummary.error.message, retry: fixSummary.reload });
-  if (metrics.error) loadErrors.push({ label: "Fix & Verify metrics", message: metrics.error.message, retry: metrics.reload });
+  if (fixSummary.error) loadErrors.push({ label: "Remediation summary", message: fixSummary.error.message, retry: fixSummary.reload });
+  if (metrics.error) loadErrors.push({ label: "Remediation metrics", message: metrics.error.message, retry: metrics.reload });
 
   // The next action is derived, not decorative: the first thing that is actually blocking
   // the workflow, in workflow order: scan → prioritize → review fix → apply → verify → proof.
   const nextAction = (() => {
     if (!fixKnown) {
       return {
-        title: "Fix & Verify status unavailable",
-        why: fixSummary.error?.message ?? "The Fix & Verify summary could not be loaded, so actionable and verification counts are unknown rather than zero.",
-        label: "Open Fix & Verify",
-        to: "/fix-verify",
+        title: "Remediation status unavailable",
+        why: fixSummary.error?.message ?? "The Remediation summary could not be loaded, so actionable and verification counts are unknown rather than zero.",
+        label: "Open Remediation",
+        to: "/remediation",
       };
     }
     if (staleFeeds.length > 0) {
@@ -111,7 +111,7 @@ export default function Overview() {
         title: `Verify ${pluralize(waiting, "finding")} waiting for proof`,
         why: "A later complete assessment is the only thing that proves a finding is gone; an install success is not proof.",
         label: "Review verification",
-        to: "/fix-verify?tab=verification",
+        to: "/remediation?tab=verification",
       };
     }
     if (readyFindings > 0) {
@@ -119,7 +119,7 @@ export default function Overview() {
         title: `Review ${pluralize(readyActions, "ready fix action")}`,
         why: `${pluralize(readyFindings, "finding")} have an exact update, preflight checks and verification guidance ready to review.`,
         label: "Open Fix Plan",
-        to: "/fix-verify?tab=fix-plan&readiness=ready",
+        to: "/remediation?tab=fix-plan&readiness=ready",
       };
     }
     if (investigationFindings > 0) {
@@ -127,7 +127,7 @@ export default function Overview() {
         title: `Investigate ${pluralize(investigationFindings, "finding")}`,
         why: "These findings need more evidence before a confirmed update can be recommended.",
         label: "Review investigation",
-        to: "/fix-verify?tab=fix-plan&readiness=needs_investigation",
+        to: "/remediation?tab=fix-plan&readiness=needs_investigation",
       };
     }
     if (staleAssets > 0) {
@@ -158,22 +158,22 @@ export default function Overview() {
       hint: "actionable findings",
     },
     {
-      key: "review-fix", label: "Review fix", to: "/fix-verify?tab=fix-plan",
+      key: "review-fix", label: "Review fix", to: "/remediation?tab=fix-plan",
       count: units, tone: units > 0 ? "info" : "done",
       hint: fixKnown ? `${pluralize(readyActions, "ready action")} · ${investigationActions} to investigate` : "fix plan unavailable",
     },
     {
-      key: "apply", label: "Apply", to: "/fix-verify?tab=fix-plan&readiness=ready",
+      key: "apply", label: "Apply", to: "/remediation?tab=fix-plan&readiness=ready",
       count: readyActions, tone: "info",
       hint: "updates to apply manually",
     },
     {
-      key: "verify", label: "Verify", to: "/fix-verify?tab=verification",
+      key: "verify", label: "Verify", to: "/remediation?tab=verification",
       count: waiting, tone: waiting > 0 ? "action" : "info",
       hint: "waiting for a qualifying rescan",
     },
     {
-      key: "proof", label: "Proof", to: "/fix-verify?tab=verification",
+      key: "proof", label: "Proof", to: "/remediation?tab=verification",
       count: verifiedRecently, tone: "info",
       hint: "verified in the last 30 days",
     },
@@ -224,9 +224,9 @@ export default function Overview() {
         <MetricCard
           label="Ready to patch"
           value={fixKnown ? readyFindings : "—"}
-          hint={fixKnown ? `${pluralize(readyActions, "fix action")} with exact update guidance` : "Fix & Verify summary unavailable"}
+          hint={fixKnown ? `${pluralize(readyActions, "fix action")} with exact update guidance` : "Remediation summary unavailable"}
           icon={ListChecks}
-          to="/fix-verify?tab=fix-plan&readiness=ready"
+          to="/remediation?tab=fix-plan&readiness=ready"
           help={<>Open findings with an exact, evidence-backed corrective action. One package upgrade or cumulative update can close many findings, so the number of actions is smaller than the number of findings.</>}
         />
         <MetricCard
@@ -234,7 +234,7 @@ export default function Overview() {
           value={fixKnown ? investigationFindings : "—"}
           hint={fixKnown ? `${pluralize(investigationActions, "action")} without a confirmed update` : "unknown"}
           icon={TriangleAlert}
-          to="/fix-verify?tab=fix-plan&readiness=needs_investigation"
+          to="/remediation?tab=fix-plan&readiness=needs_investigation"
           tone={investigationFindings > 0 ? "high" : "neutral"}
           help={<>Findings where the evidence is uncertain, no fixed version is published, or the update path needs a human decision. Clanker never presents an uncertain update as confirmed remediation.</>}
         />
@@ -243,7 +243,7 @@ export default function Overview() {
           value={fixKnown ? waiting : "—"}
           hint={fixKnown ? "Awaiting a qualifying rescan" : "unknown"}
           icon={Clock3}
-          to="/fix-verify?tab=verification"
+          to="/remediation?tab=verification"
           tone={waiting > 0 ? "high" : "neutral"}
           help={<>Findings whose update was recorded as applied but has not yet been proven gone by a complete later assessment. Installation success is not verification.</>}
         />
@@ -252,7 +252,7 @@ export default function Overview() {
           value={fixKnown ? verifiedRecently : "—"}
           hint={fixKnown ? "Verified in the last 30 days" : "unknown"}
           icon={CheckCircle2}
-          to="/fix-verify?tab=verification"
+          to="/remediation?tab=verification"
           tone={verifiedRecently > 0 ? "positive" : "neutral"}
           help={<>Findings independently verified resolved by a later qualifying assessment, each backed by an immutable receipt referencing that assessment.</>}
         />
@@ -315,7 +315,7 @@ export default function Overview() {
               <InfoTooltip label="About severity mix">
                 What the open findings look like by advisory severity, across every assessed system.
                 Select a band to jump to those findings. Severity is the advisory&apos;s rating; priority
-                on the Fix & Verify page is when this organisation should act.
+                on the Remediation page is when this organisation should act.
               </InfoTooltip>
             </h2>
             <Link to="/vulnerabilities" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">

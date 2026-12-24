@@ -80,15 +80,15 @@ column with words.
 
 The sidebar has one list of six workflow destinations in order, plus Administration:
 
-    Overview → Assets → Scans → Findings → Fix & Verify → Fleet        |    Administration
+    Overview → Assets → Scans → Findings → Remediation → Fleet        |    Administration
 
 * Overview answers posture, attention, next action and progress in the new workflow
   `Scan → Prioritize → Review fix → Apply → Verify → Proof`, with cards for Ready to patch,
   Needs investigation, Waiting for verification, Verified recently and Accepted risk.
 * Scans owns both the run history and the stored reports (`/scans?tab=reports`); a report is
   what a scan produced, so it does not need its own navigation slot.
-* Fix & Verify replaces Remediation (`/fix-verify`; legacy `/remediation` and `/ownership`
-  render the same workspace) and is **automation-first**. Its default **Fix Plan** shows one
+* Remediation (`/remediation`; legacy `/fix-verify` and `/ownership` routes render the same
+  workspace) is **automation-first**. Its default **Fix Plan** shows one
   compatible corrective action per asset with exact update, expected impact, evidence, restart
   requirements, operational considerations, preflight/dry-run/local verification/recovery guidance
   and the next action. For ready actions on opted-in endpoints, **Patch with agent** is the
@@ -131,7 +131,7 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
 * Administration holds configuration and governance. Account management is admin-only in the
   interface and on the server.
 
-Old addresses keep working: `/remediation` renders Fix & Verify, `/ownership` opens its Team Queue
+Old addresses keep working: `/fix-verify` renders Remediation, `/ownership` opens its Team Queue
 tab, and `/reports` opens the Reports tab inside Scans, so bookmarks and documentation links do not
 rot.
 
@@ -158,7 +158,7 @@ without leaving the page.
 | **New scan** | How do I run an assessment? | three steps and four types: **Local System**, Network (scope + authorisation), Software/Container, and **Endpoint Scan** with a paginated, server-filtered target selector (hostname/IP search; OS, group, tag, connectivity, last-scan, severity and scan-status filters; sorting; quick selections; cross-page Select all filtered results; sticky selection toolbar and review summary) |
 | **Scans** | What ran, what is running, what failed? | live stage + percent for server and endpoint scans, cancel, report links, history; feed-sync jobs are excluded from scan jobs |
 | **Reports** | What did the assessment conclude? | stored reports, JSON/Markdown/SARIF/HTML export, evidence preserved; **software inventory** export (CSV asset list + CycloneDX SBOM) per host, and one environment-wide CSV across every assessed host |
-| **Fix & Verify** | What should I update, how, and how do I prove it worked? | five interactive summary cards (Ready to patch, Needs investigation, Waiting for verification, Verified recently, Accepted risk); tabs Fix Plan, Verification, Exceptions, Team Queue. Fix Plan rows show one action per asset with exact update, impact, restart/disruption, evidence, operational notes and next action; Review opens full preflight/dry-run/guidance/verification/recovery and traceable findings. Record applied opens a verification expectation (never resolution); Rescan queues the read-only assessment directly. Verification shows proof metrics, active actions, pending items, receipts and (when enabled) managed deployments/campaigns. Exceptions returns accepted risks to the plan. |
+| **Remediation** | What should I update, how, and how do I prove it worked? | five interactive summary cards (Ready to patch, Needs investigation, Waiting for verification, Verified recently, Accepted risk); tabs Fix Plan, Verification, Exceptions, Team Queue. Fix Plan rows show one action per asset with exact update, impact, restart/disruption, evidence, operational notes and next action; Review opens full preflight/dry-run/guidance/verification/recovery and traceable findings. Record applied opens a verification expectation (never resolution); Rescan queues the read-only assessment directly. Verification shows proof metrics, active actions, pending items, receipts and (when enabled) managed deployments/campaigns. Exceptions returns accepted risks to the plan. |
 | **Team Queue** (optional tab; legacy `/ownership`) | Who owes what, by when? | optional enterprise ownership/assignment/SLA workflow; ownership inventory with bulk assignment; ticket controls only when a GitLab/GitHub provider is ready. The default Fix Plan, Verification and Exceptions workflow never requires ownership or a ticket. |
 | **Fleet** | Which endpoint agents are enrolled, and what is each doing? | install commands + single-use enrollment tokens; live state; online/offline; revoke/remove; admin-only token minting and role-gated actions; hosts with stored assessments |
 | **Settings** | Policy, intelligence, integrations, access | tabs; feed freshness + update; administrator-only configuration |

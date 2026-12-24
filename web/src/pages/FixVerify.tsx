@@ -104,7 +104,7 @@ function planBadgeTone(status: string): string {
   }
 }
 
-/** Canonical Fix & Verify workspace. Legacy /remediation and /ownership routes render this too. */
+/** Canonical Remediation workspace. Legacy /fix-verify and /ownership routes render this too. */
 export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" | "upgrades" | "ownership" } = {}) {
   const [params, updateParams] = useUrlState();
   const rawTab = params.get("tab");
@@ -161,7 +161,7 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
   return (
     <div className="space-y-4">
       <PageHeader
-        title="Fix & Verify"
+        title="Remediation"
         description="See exactly what to update, apply it safely, and prove with a later assessment that the vulnerability is gone."
         help={`Findings are grouped into one compatible corrective action per asset: one package upgrade or one Windows cumulative update can close many findings. Recording an update does not resolve findings — only a later complete assessment can verify them, and every outcome leaves a receipt.`}
         actions={
@@ -172,11 +172,11 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
       />
 
       {summary.error ? (
-        <ErrorState title="Could not load the Fix & Verify summary" message={summary.error.message} onRetry={summary.reload} />
+        <ErrorState title="Could not load the Remediation summary" message={summary.error.message} onRetry={summary.reload} />
       ) : null}
 
       {summary.data ? (
-        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5" aria-label="Fix and verify summary">
+        <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-5" aria-label="Remediation summary">
           {cards.map((card) => (
             <button
               key={card.id}
@@ -191,7 +191,7 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
           ))}
         </div>
       ) : summary.loading ? (
-        <LoadingBlock label="Loading Fix & Verify summary" />
+        <LoadingBlock label="Loading Remediation summary" />
       ) : null}
 
       {summary.data && !summary.data.automation.enabled ? (
@@ -201,7 +201,7 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
         </p>
       ) : null}
 
-      <div className="flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Fix and verify views">
+      <div className="flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Remediation views">
         {TABS.map(({ id, label, icon: Icon }) => (
           <button
             key={id}

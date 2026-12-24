@@ -59,7 +59,10 @@ and background loop failures with fixed bounded labels. Profiling endpoints at
 `/api/operations/pprof/` require `--enable-pprof` and administrator permission;
 they return 404 when disabled. See [OBSERVABILITY.md](OBSERVABILITY.md).
 
-## Fix & Verify APIs (0.16.1)
+## Remediation APIs (0.16.1; formerly Fix & Verify)
+
+The UI and navigation call this workspace **Remediation**. The `/api/fix-verify/*` paths remain
+unchanged for compatibility with existing clients.
 
 Legacy `/api/remediation/*` and `/api/ownership/*` remain available for compatibility. New clients use:
 

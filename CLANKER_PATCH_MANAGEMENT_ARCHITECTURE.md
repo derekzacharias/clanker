@@ -4,7 +4,7 @@
 
 1. **Verified remediation is the differentiator.** No automatic closure from installation success, ticket closure, manual mark, version change alone, suppression, risk acceptance, or an incomplete assessment.
 2. **Evidence-backed planning.** An action exists only from actionable findings, an exact installed component, a published fixed version/KB, and confirmed/validated applicability. A newer version merely existing is never a reason.
-3. **Automation-first workflow, managed execution explicitly gated.** Fix & Verify works with scans only, and in 0.16.1 the primary Fix Plan action for ready actions on opted-in endpoints is **Patch with agent** with multi-select/scope campaign approval. Manual commands and **Record external fix** remain a fallback. Managed execution is disabled by default on the server and requires endpoint opt-in + administrator approval + maintenance window.
+3. **Automation-first workflow, managed execution explicitly gated.** Remediation works with scans only, and in 0.16.1 the primary Fix Plan action for ready actions on opted-in endpoints is **Patch with agent** with multi-select/scope campaign approval. Manual commands and **Record external fix** remain a fallback. Managed execution is disabled by default on the server and requires endpoint opt-in + administrator approval + maintenance window.
 4. **Reuse the single writer SQLite store and read model.** No second database service is introduced.
 5. **No arbitrary remote commands.** Agent receives a structured `patchwire.Operation`; adapters use fixed executables/arguments or fixed built-in Windows Update Agent scripts with validated KB identifiers.
 6. **Compat with existing endpoints and Fleet.** Fleet UI remains unchanged; scan tasks and existing APIs remain.
@@ -21,7 +21,7 @@ Team Queue UI: Queue | By upgrade | Ownership
 Ticket providers optional but exposed from finding panel
 ```
 
-### After (Fix & Verify)
+### After (Remediation)
 
 ```text
                          ┌──────────────────────────────┐
@@ -35,7 +35,7 @@ Agent/CLI scan ──> Report│ intel.runs + read model      │──> Overvie
                       └──────────────┬───────────────────┘
                                      │ stream + patchplan.Build
                                      ▼
-                    Fix & Verify UI /api/fix-verify/*
+                    Remediation UI /api/fix-verify/*
                     Fix Plan | Verification | Exceptions | Team Queue
 
 Manual path: admin applies exact guidance ──> POST action /apply ──> pending verification
@@ -104,7 +104,7 @@ regardless of how many CVEs/fixed versions it closes).
 | `internal/vuln/agent/patch.go` | Fixed adapters: apt (Debian/Ubuntu), dnf (Rocky/RHEL), Windows Update Agent/KB (workstations/Server). Validates tokens, root check, preflight installed version, safe dry-run, post-install verification, idempotency, health flag. |
 | `internal/vuln/fleet` | Agent identity, explicit `managed_patching` check-in flag, patch task claim/running, lease/attempt fencing. |
 | `cmd/clanker-guard-agent` | `managed-patching enable|disable|status`, `watch --managed-patching`; runs patch tasks only when opted in; structured result delivery with retries; optional controlled reboot only when operation allowed it. |
-| Frontend Fix & Verify | `pages/FixVerify.tsx`, `components/PlanPreview.tsx`, `components/ManagedDeployments.tsx`, Overview workflow/cards, nav/routing. Fleet untouched. |
+| Frontend Remediation | `pages/FixVerify.tsx`, `components/PlanPreview.tsx`, `components/ManagedDeployments.tsx`, Overview workflow/cards, nav/routing. Fleet untouched. |
 
 ## 5. Verification semantics
 

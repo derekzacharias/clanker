@@ -66,7 +66,7 @@ export function PatchPolicySettings() {
     <Card>
       <CardHeader
         title="Patch automation"
-        description="Scheduling defaults used when an administrator creates a managed patch campaign from Fix & Verify. The saved policy only pre-fills the approval form; every campaign still requires an explicit administrator approval and maintenance window."
+        description="Scheduling defaults used when an administrator creates a managed patch campaign from Remediation. The saved policy only pre-fills the approval form; every campaign still requires an explicit administrator approval and maintenance window."
       />
       <CardBody className="space-y-4">
         {policy.loading && !policy.data ? <LoadingBlock label="Loading patch automation policy" /> : null}
