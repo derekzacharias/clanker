@@ -72,11 +72,25 @@ Executed locally (results recorded in `docs/TESTING.md`):
 - Agent adapters tested with a fake command runner for apt, dnf and Windows
   Update Agent; server/agent API tested end-to-end against fake HTTP agents.
 
+Automation-first follow-up (0.16.1 / agent 0.5.0):
+- Fix Plan makes **Patch with agent** the primary action for ready actions on
+  opted-in endpoints, adds row selection and **Automate all ready** campaign
+  creation, and surfaces active deployments; manual commands and **Record
+  external fix** remain a secondary fallback.
+- `GET/PUT /api/patch/policy` stores scheduling defaults; each campaign still
+  requires explicit administrator approval.
+- `POST /api/patch/campaigns/from-actions` validates selected actions or the
+  current ready scope and approves one canary campaign, reporting skipped
+  ineligible actions for scope selections.
+- Agent 0.5.0 announces the `managed-patching` capability and is published
+  signed with the opt-in command and fixed adapters; the server flag remains
+  disabled by default.
+
 Not executed / limitations:
 - Live managed patch execution on real Debian/Ubuntu/Rocky/RHEL/Windows
-  endpoints (task explicitly forbids modifying production endpoints or
-  publishing agent releases; agent binary version remains `0.4.32` in source
-  metadata and does not include these unreleased source changes).
+  endpoints (server and agent orchestration are covered by unit/integration
+  tests with fake agents; adapter commands have a fake-runner seam). Live
+  validation is recorded in `docs/TESTING.md` after deployment.
 - 10,000-endpoint/100,000-finding multi-hour capacity gates (documented in
   performance backlog; existing harnesses remain runnable with env gating).
 - Cross-browser Playwright matrix locally (CI configuration covers Chromium,

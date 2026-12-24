@@ -17,7 +17,7 @@ import { useAsync, useDebouncedValue } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import { PageHeader } from "../components/PageHeader";
 import { PlanPreview } from "../components/PlanPreview";
-import { ManagedDeployments, ManagedRequestModal } from "../components/ManagedDeployments";
+import { ManagedDeployments, ManagedRequestModal, PatchAutomationPanel, PatchCampaignModal } from "../components/ManagedDeployments";
 import Ownership from "./Ownership";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -311,6 +311,8 @@ function FixPlanTab({
   const [queueRescan, setQueueRescan] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [managedRow, setManagedRow] = useState<FixPlanRow | null>(null);
+  const [selectedActions, setSelectedActions] = useState<string[]>([]);
+  const [campaignMode, setCampaignMode] = useState<"selected" | "all" | null>(null);
   const [accepting, setAccepting] = useState<FixPlanRow | null>(null);
   const [acceptReason, setAcceptReason] = useState("");
   const [acceptDays, setAcceptDays] = useState(30);
@@ -389,6 +391,10 @@ function FixPlanTab({
   const hasFilters = Boolean(readiness || severity || urlQuery);
   const data = plan.data;
 
+  function toggleAction(id: string) {
+    setSelectedActions((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  }
+
   return (
     <div className="space-y-3">
       <Card>
@@ -450,6 +456,36 @@ function FixPlanTab({
         </CardBody>
       </Card>
 
+      <PatchAutomationPanel
+        managed={managed}
+        refreshKey={refreshKey}
+        onOpenVerification={() => updateParams({ tab: "verification", page: null })}
+      />
+
+      {managed?.enabled && isAdmin && data ? (
+        <Card>
+          <CardBody className="flex flex-wrap items-center gap-2">
+            <span className="text-xs font-medium text-fg">Automated patching</span>
+            <Button size="sm" variant={selectedActions.length === 0 ? "primary" : "secondary"} onClick={() => setCampaignMode("all")}>
+              <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Automate all ready
+            </Button>
+            {selectedActions.length > 0 ? (
+              <>
+                <Button size="sm" variant="primary" onClick={() => setCampaignMode("selected")}>
+                  <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Patch selected ({selectedActions.length})
+                </Button>
+                <Button size="sm" variant="ghost" onClick={() => setSelectedActions([])}>
+                  Clear selection
+                </Button>
+              </>
+            ) : null}
+            <span className="text-xs text-subtle">
+              One administrator approval schedules a canary campaign; agents patch and verification runs automatically.
+            </span>
+          </CardBody>
+        </Card>
+      ) : null}
+
       {plan.loading && !data ? <LoadingBlock label="Loading Fix Plan" /> : null}
       {plan.error ? <ErrorState message={plan.error.message} onRetry={plan.reload} /> : null}
       {data && data.items.length === 0 ? (
@@ -471,7 +507,17 @@ function FixPlanTab({
           <Card key={row.action_id} className="overflow-hidden">
             <CardBody className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <div className="min-w-0">
+                <div className="flex min-w-0 items-start gap-2">
+                  {isAdmin && managed?.enabled && row.readiness === "ready" && row.managed_supported && row.can_rescan && row.agent_managed_patching ? (
+                    <input
+                      type="checkbox"
+                      aria-label={`Select ${row.title} for automated patching`}
+                      checked={selectedActions.includes(row.action_id)}
+                      onChange={() => toggleAction(row.action_id)}
+                      className="mt-1 h-4 w-4 shrink-0"
+                    />
+                  ) : null}
+                  <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-base font-semibold tracking-tight">{row.title}</h2>
                     <Badge className={planBadgeTone(row.status)}>{row.status_label}</Badge>
@@ -488,8 +534,19 @@ function FixPlanTab({
                     {row.agent_id ? ` · agent ${row.agent_id}` : " · no active agent"}
                     {row.agent_id ? ` · ${row.agent_online ? "online" : "offline"}` : ""}
                   </p>
+                  </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  {row.readiness === "ready" && managed?.enabled && row.managed_supported && row.can_rescan && row.agent_managed_patching ? (
+                    <Button variant="primary" size="sm" onClick={() => setManagedRow(row)}>
+                      <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Patch with agent
+                    </Button>
+                  ) : null}
+                  {row.readiness === "ready" && managed?.enabled && row.managed_supported && row.can_rescan && !row.agent_managed_patching ? (
+                    <Badge className="border-border bg-surface-2 text-muted" title="Run clanker-guard-agent managed-patching enable on this endpoint and restart its service.">
+                      Agent opt-in required
+                    </Badge>
+                  ) : null}
                   <Button variant="secondary" size="sm" onClick={() => setDetailId(row.action_id)}>
                     Review &amp; commands
                   </Button>
@@ -508,15 +565,9 @@ function FixPlanTab({
                       Rescan
                     </Button>
                   ) : null}
-                  {row.readiness === "ready" && managed?.enabled && row.can_rescan &&
-                  (row.kind === "debian_package" || row.kind === "rpm_package" || row.kind === "windows_cumulative_update") ? (
-                    <Button variant="secondary" size="sm" onClick={() => setManagedRow(row)}>
-                      <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Managed update
-                    </Button>
-                  ) : null}
                   {row.readiness === "ready" ? (
                     <Button
-                      variant="primary"
+                      variant="secondary"
                       size="sm"
                       onClick={() => {
                         setApplying(row);
@@ -524,11 +575,11 @@ function FixPlanTab({
                         setQueueRescan(Boolean(row.can_rescan));
                       }}
                     >
-                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" /> Record applied
+                      <PlayCircle className="h-3.5 w-3.5" aria-hidden="true" /> Record external fix
                     </Button>
                   ) : null}
                   <Button
-                    variant="secondary"
+                    variant="ghost"
                     size="sm"
                     onClick={() => {
                       setAccepting(row);
@@ -602,12 +653,23 @@ function FixPlanTab({
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="text-subtle">Next action:</span>
                 {row.readiness === "ready" ? (
-                  <>
-                    <span className="text-fg">Apply the update using the exact commands, record it, then rescan to verify.</span>
-                    {!row.can_rescan ? (
-                      <span className="text-subtle">No active agent — install one in Fleet or run a scan from Scans.</span>
-                    ) : null}
-                  </>
+                  managed?.enabled && row.managed_supported && row.can_rescan && row.agent_managed_patching ? (
+                    <>
+                      <span className="text-fg">Patch with agent inside an approved maintenance window; verification and its receipt run automatically.</span>
+                      <span className="text-subtle">Manual commands remain available under Review &amp; commands.</span>
+                    </>
+                  ) : managed?.enabled && row.managed_supported && row.can_rescan && !row.agent_managed_patching ? (
+                    <>
+                      <span className="text-fg">Run clanker-guard-agent managed-patching enable on this endpoint, or apply manually under Review &amp; commands.</span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="text-fg">Apply the update using the exact commands, record it as an external fix, then rescan to verify.</span>
+                      {!row.can_rescan ? (
+                        <span className="text-subtle">No active agent — install one in Fleet or run a scan from Scans.</span>
+                      ) : null}
+                    </>
+                  )
                 ) : (
                   <span className="text-fg">Investigate the evidence before changing anything; no update command is recommended yet.</span>
                 )}
@@ -646,8 +708,8 @@ function FixPlanTab({
         onOpenChange={(open) => {
           if (!open) setApplying(null);
         }}
-        title={applying ? `Record applied: ${applying.title}` : "Record applied"}
-        description="Recording a change opens a verification expectation. It does not resolve any finding; only a later complete assessment can do that."
+        title={applying ? `Record external fix: ${applying.title}` : "Record external fix"}
+        description="Manual fallback when an agent cannot patch this action. Recording a change opens a verification expectation; it does not resolve any finding, and only a later complete assessment can do that."
       >
         <div className="space-y-3">
           <Field label="What did you apply? (optional)" htmlFor="fix-apply-note" hint="Example: installed OpenSSL 3.0.13-1ubuntu3.9 from the vendor repository.">
@@ -698,7 +760,27 @@ function FixPlanTab({
         onOpenChange={(open) => { if (!open) setManagedRow(null); }}
         row={managedRow}
         isAdmin={isAdmin}
+        policy={managed?.policy}
         onDone={onChanged}
+        push={notify}
+      />
+
+      <PatchCampaignModal
+        open={campaignMode !== null}
+        onOpenChange={(open) => { if (!open) setCampaignMode(null); }}
+        mode={campaignMode ?? "selected"}
+        actionIds={selectedActions}
+        scope={{
+          asset: params.get("asset") || undefined,
+          severity: severity || undefined,
+          q: urlQuery || undefined,
+        }}
+        policy={managed?.policy}
+        onDone={() => {
+          setCampaignMode(null);
+          setSelectedActions([]);
+          onChanged();
+        }}
         push={notify}
       />
 
@@ -1287,7 +1369,7 @@ function TeamQueueTab({ push }: { push: Push }) {
         Team Queue adds ownership, assignment, SLA and optional ticketing for organisations that need routing. The default Fix Plan,
         Verification and Exceptions workflow never requires an owner, a ticket or an external integration.
       </Banner>
-      <Ownership />
+      <Ownership embedded />
 
       <Card>
         <CardHeader

@@ -35,7 +35,7 @@ const FILTER_LABEL: Record<Filter, string> = {
   overdue: "Overdue",
 };
 
-export default function Ownership() {
+export default function Ownership({ embedded = false }: { embedded?: boolean } = {}) {
   const { data, error, loading, reload } = useAsync(() => api.ownershipOverview());
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
@@ -171,6 +171,7 @@ export default function Ownership() {
   return (
     <div className="space-y-4">
       <PageHeader
+        as={embedded ? "h2" : "h1"}
         title="Ownership"
         description="Who is responsible for each asset. Findings route to that team; anything without an owner waits in triage instead of being assigned to a guess."
       />

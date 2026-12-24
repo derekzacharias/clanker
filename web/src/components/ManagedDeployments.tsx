@@ -6,6 +6,7 @@ import {
   type FixPlanRow,
   type PatchCampaign,
   type PatchOperation,
+  type PatchPolicy,
   type PatchStatus,
 } from "../lib/api";
 import { useAsync } from "../lib/useApi";
@@ -27,6 +28,45 @@ function localInput(offsetMinutes: number): string {
 function iso(value: string): string {
   const d = new Date(value);
   return Number.isNaN(d.getTime()) ? "" : d.toISOString();
+}
+
+function localDateTime(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const DEFAULT_POLICY: PatchPolicy = {
+  window_start_utc: "",
+  window_minutes: 60,
+  max_concurrency: 1,
+  canary_count: 1,
+  reboot_policy: "manual",
+};
+
+/** Compute maintenance-window form inputs from the saved patch policy. */
+function windowInputsFromPolicy(policy?: PatchPolicy): { start: string; end: string } {
+  const p = policy ?? DEFAULT_POLICY;
+  const now = new Date();
+  let start = new Date(now.getTime() + 5 * 60_000);
+  const preferred = (p.window_start_utc ?? "").trim();
+  const match = /^(\d{2}):(\d{2})$/.exec(preferred);
+  if (match) {
+    const h = Number(match[1]);
+    const m = Number(match[2]);
+    if (h >= 0 && h <= 23 && m >= 0 && m <= 59) {
+      const candidate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), h, m));
+      if (candidate.getTime() <= now.getTime() + 60_000) candidate.setUTCDate(candidate.getUTCDate() + 1);
+      start = candidate;
+    }
+  }
+  const end = new Date(start.getTime() + Math.max(5, p.window_minutes || 60) * 60_000);
+  return { start: localDateTime(start), end: localDateTime(end) };
+}
+
+function skippedSummary(skipped?: Record<string, number>): string {
+  if (!skipped) return "";
+  const parts = Object.entries(skipped).filter(([, n]) => n > 0).map(([code, n]) => `${code.replaceAll("_", " ")} (${n})`);
+  return parts.length ? ` Skipped ${parts.join(", ")}.` : "";
 }
 
 function stateTone(state: string): string {
@@ -61,6 +101,7 @@ export function ManagedRequestModal({
   onOpenChange,
   row,
   isAdmin,
+  policy,
   onDone,
   push,
 }: {
@@ -68,6 +109,7 @@ export function ManagedRequestModal({
   onOpenChange: (open: boolean) => void;
   row: FixPlanRow | null;
   isAdmin: boolean;
+  policy?: PatchPolicy;
   onDone: () => void;
   push: Push;
 }) {
@@ -79,11 +121,12 @@ export function ManagedRequestModal({
 
   useEffect(() => {
     if (!open) return;
-    setStart(localInput(0));
-    setEnd(localInput(60));
-    setRebootPolicy("manual");
+    const window = windowInputsFromPolicy(policy);
+    setStart(window.start);
+    setEnd(window.end);
+    setRebootPolicy(policy?.reboot_policy || "manual");
     setApproveNow(isAdmin);
-  }, [open, isAdmin]);
+  }, [open, isAdmin, policy]);
 
   async function submit() {
     if (!row) return;
@@ -100,9 +143,9 @@ export function ManagedRequestModal({
           window_end: iso(end),
           reboot_policy: rebootPolicy,
         });
-        push(`Managed update approved for ${row.asset} inside the maintenance window.`);
+        push(`Patch with agent approved for ${row.asset}. The agent applies it inside the maintenance window and verification runs automatically.`);
       } else {
-        push(`Managed update requested for ${row.asset}. An administrator must approve a maintenance window.`);
+        push(`Patch request recorded for ${row.asset}. An administrator must approve a maintenance window before the agent runs it.`);
       }
       onOpenChange(false);
       onDone();
@@ -117,8 +160,8 @@ export function ManagedRequestModal({
     <Modal
       open={open}
       onOpenChange={onOpenChange}
-      title={row ? `Managed update: ${row.title}` : "Managed update"}
-      description="The endpoint receives only the validated package/update identity. It must explicitly enable managed patching, and approval requires an administrator and a maintenance window."
+      title={row ? `Patch with agent: ${row.title}` : "Patch with agent"}
+      description="The endpoint agent applies only the validated package or Windows KB update, then a verification scan runs automatically. The endpoint must explicitly opt in, and approval requires an administrator and a maintenance window."
     >
       <div className="space-y-3">
         {row ? (
@@ -154,14 +197,14 @@ export function ManagedRequestModal({
             onChange={(e) => setApproveNow(e.target.checked)}
           />
           <span>
-            Approve and schedule now (administrator)
-            {!isAdmin ? <span className="block text-xs text-subtle">Your request will wait for an administrator to approve it.</span> : null}
+            Approve and patch with agent now (administrator)
+            {!isAdmin ? <span className="block text-xs text-subtle">Your request will wait for an administrator to approve a maintenance window.</span> : null}
           </span>
         </label>
         <div className="flex flex-wrap gap-2">
           <Button variant="primary" onClick={submit} disabled={busy || !row}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Wrench className="h-4 w-4" aria-hidden="true" />}
-            {approveNow && isAdmin ? "Request and approve" : "Request managed update"}
+            {approveNow && isAdmin ? "Patch with agent" : "Request patch approval"}
           </Button>
           <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
             Cancel
@@ -169,6 +212,242 @@ export function ManagedRequestModal({
         </div>
       </div>
     </Modal>
+  );
+}
+
+/** Bulk campaign creation directly from the Fix Plan selection or current scope. */
+export function PatchCampaignModal({
+  open,
+  onOpenChange,
+  mode,
+  actionIds,
+  scope,
+  policy,
+  onDone,
+  push,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  mode: "selected" | "all";
+  actionIds: string[];
+  scope?: { asset?: string; severity?: string; q?: string };
+  policy?: PatchPolicy;
+  onDone: () => void;
+  push: Push;
+}) {
+  const [name, setName] = useState("Automated patch campaign");
+  const [start, setStart] = useState("");
+  const [end, setEnd] = useState("");
+  const [concurrency, setConcurrency] = useState(1);
+  const [canary, setCanary] = useState(1);
+  const [rebootPolicy, setRebootPolicy] = useState("manual");
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const window = windowInputsFromPolicy(policy);
+    setStart(window.start);
+    setEnd(window.end);
+    setConcurrency(policy?.max_concurrency ?? 1);
+    setCanary(policy?.canary_count ?? 1);
+    setRebootPolicy(policy?.reboot_policy ?? "manual");
+    setName(mode === "selected" ? "Patch selected fixes" : "Automated patch campaign");
+  }, [open, mode, policy]);
+
+  async function submit() {
+    if (!name.trim()) {
+      push("Name the patch campaign.", "error");
+      return;
+    }
+    if (!start || !end) {
+      push("Choose a maintenance window for the campaign.", "error");
+      return;
+    }
+    if (mode === "selected" && actionIds.length === 0) {
+      push("Select at least one ready action.", "error");
+      return;
+    }
+    setBusy(true);
+    try {
+      const effectiveCanary = mode === "selected" ? Math.min(canary, actionIds.length) : canary;
+      const res = await api.createPatchCampaignFromActions({
+        ...(mode === "selected"
+          ? { action_ids: actionIds }
+          : { scope: { ...scope, readiness: "ready" } }),
+        name: name.trim(),
+        window_start: iso(start),
+        window_end: iso(end),
+        max_concurrency: concurrency,
+        canary_count: effectiveCanary,
+        reboot_policy: rebootPolicy,
+        stop_on_failure: true,
+      });
+      push(
+        `Campaign "${res.campaign.name}" approved for ${res.created} action${res.created === 1 ? "" : "s"}. Agents apply updates inside the maintenance window and verification runs automatically.${skippedSummary(res.skipped)}`,
+      );
+      onOpenChange(false);
+      onDone();
+    } catch (err) {
+      push(friendlyError(err, "Could not create the patch campaign"), "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={onOpenChange}
+      title={mode === "selected" ? `Patch ${actionIds.length} selected action${actionIds.length === 1 ? "" : "s"} with agent` : "Automate all ready fixes with agent"}
+      description="One administrator approval schedules this campaign. A canary batch must verify before later batches start; a failed health check or verification stops the campaign. Endpoints apply only validated package or Windows KB updates, then the server queues verification scans."
+    >
+      <div className="space-y-3">
+        <Field label="Campaign name" htmlFor="fix-campaign-name">
+          <Input id="fix-campaign-name" value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Monthly security patches" />
+        </Field>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Maintenance window starts" htmlFor="fix-campaign-start">
+            <Input id="fix-campaign-start" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />
+          </Field>
+          <Field label="Maintenance window ends" htmlFor="fix-campaign-end">
+            <Input id="fix-campaign-end" type="datetime-local" value={end} onChange={(e) => setEnd(e.target.value)} />
+          </Field>
+        </div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Max concurrency" htmlFor="fix-campaign-concurrency" hint="Maximum agent patch tasks running at once inside this campaign.">
+            <Input
+              id="fix-campaign-concurrency"
+              type="number"
+              min={1}
+              max={100}
+              value={concurrency}
+              onChange={(e) => setConcurrency(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
+            />
+          </Field>
+          <Field label="Canary batch size" htmlFor="fix-campaign-canary" hint="Endpoints patched first; their verification must succeed before later batches start.">
+            <Input
+              id="fix-campaign-canary"
+              type="number"
+              min={0}
+              max={mode === "selected" ? Math.max(0, actionIds.length) : 100}
+              value={canary}
+              onChange={(e) => setCanary(Math.max(0, Number(e.target.value) || 0))}
+            />
+          </Field>
+        </div>
+        <Field
+          label="Reboot policy"
+          htmlFor="fix-campaign-reboot"
+          hint="Manual and defer never reboot automatically. Automatic allows a fixed controlled restart only after a successful install reports that a restart is required."
+        >
+          <Select id="fix-campaign-reboot" value={rebootPolicy} onChange={(e) => setRebootPolicy(e.target.value)}>
+            <option value="manual">Manual — administrator restarts when ready</option>
+            <option value="defer">Defer — never restart automatically</option>
+            <option value="automatic">Automatic — allow a controlled restart when required</option>
+          </Select>
+        </Field>
+        <div className="rounded-md border border-border bg-surface-2 p-2.5 text-xs text-muted">
+          <p>
+            {mode === "selected"
+              ? `${actionIds.length} selected action${actionIds.length === 1 ? "" : "s"} will be validated and included.`
+              : "All ready actions matching the current Fix Plan filters will be validated; actions whose endpoint has not opted in or whose platform is unsupported are skipped and reported."}
+          </p>
+          <p className="mt-1">Stop on failure is always on: any failed health check or still-present/inconclusive verification stops later batches.</p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="primary" onClick={submit} disabled={busy || !name.trim()}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <ShieldAlert className="h-4 w-4" aria-hidden="true" />}
+            Approve and schedule campaign
+          </Button>
+          <Button variant="ghost" onClick={() => onOpenChange(false)} disabled={busy}>
+            Cancel
+          </Button>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+/** Compact status strip on Fix Plan showing automated deployments and their verification state. */
+export function PatchAutomationPanel({
+  managed,
+  refreshKey,
+  onOpenVerification,
+}: {
+  managed?: PatchStatus;
+  refreshKey: number;
+  onOpenVerification: () => void;
+}) {
+  const ops = useAsync(() => api.patchOperations(), [refreshKey]);
+  const campaigns = useAsync(() => api.patchCampaigns(), [refreshKey]);
+  const operations = ops.data?.items ?? [];
+  const campaignList = campaigns.data?.items ?? [];
+  const visible = Boolean(managed?.enabled) || operations.length > 0 || campaignList.length > 0;
+  if (!visible) return null;
+  const activeOps = operations.filter((o) => !["verified", "still_present", "rolled_back", "canceled"].includes(o.state));
+  const recentCampaigns = campaignList.slice(0, 3);
+  const policyText = managed?.enabled
+    ? `Default window ${managed.policy?.window_minutes ?? 60} min · concurrency ${managed.policy?.max_concurrency ?? 1} · canary ${managed.policy?.canary_count ?? 1} · reboot ${managed.policy?.reboot_policy ?? "manual"}`
+    : managed?.reason;
+  return (
+    <Card>
+      <CardHeader
+        title="Automated patch deployments"
+        description="Approved campaigns are executed by opted-in endpoint agents; the server then queues a read-only verification assessment and records a receipt."
+        actions={
+          <div className="flex flex-wrap items-center gap-2">
+            {managed?.enabled ? (
+              <Badge className="border-border bg-surface-2 text-muted">
+                {managed.participating_endpoints} endpoint{managed.participating_endpoints === 1 ? "" : "s"} opted in
+              </Badge>
+            ) : null}
+            <Button size="sm" variant="secondary" onClick={onOpenVerification}>
+              Open verification
+            </Button>
+          </div>
+        }
+      />
+      <CardBody className="space-y-3">
+        {policyText ? <p className="text-xs text-subtle">{policyText}</p> : null}
+        {managed?.enabled && managed.participating_endpoints === 0 ? (
+          <Banner tone="info" title="No endpoint has opted in yet">
+            Run <span className="mono">clanker-guard-agent managed-patching enable</span> on an endpoint and restart its agent service.
+          </Banner>
+        ) : null}
+        {recentCampaigns.length > 0 ? (
+          <div className="space-y-1.5">
+            {recentCampaigns.map((c) => (
+              <div key={c.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface-2 px-2.5 py-2 text-xs">
+                <span className="font-medium text-fg">{c.name}</span>
+                <Badge className={stateTone(c.state)}>{stateLabel(c.state)}</Badge>
+                <span className="text-muted">{c.items?.length ?? 0} action(s)</span>
+                {c.items && c.items.length > 0 ? <span className="text-subtle">batch {Math.max(...c.items.map((i) => i.batch))} planned</span> : null}
+                <span className="ml-auto text-subtle">{formatDate(c.window_start)} → {formatDate(c.window_end)}</span>
+              </div>
+            ))}
+          </div>
+        ) : null}
+        {activeOps.length > 0 ? (
+          <div className="space-y-1.5">
+            {activeOps.slice(0, 5).map((op) => (
+              <div key={op.id} className="flex flex-wrap items-center gap-2 rounded-md border border-border px-2.5 py-2 text-xs">
+                <span className="font-medium text-fg">{op.action_label || op.kind}</span>
+                <span className="mono text-muted">{op.asset}</span>
+                <Badge className={stateTone(op.state)}>{stateLabel(op.state)}</Badge>
+                {op.reboot_policy ? <span className="text-subtle">reboot {op.reboot_policy}</span> : null}
+                {op.note ? <span className="text-muted">{op.note}</span> : null}
+              </div>
+            ))}
+            {activeOps.length > 5 ? <p className="text-xs text-subtle">+{activeOps.length - 5} more active operation(s) in Verification</p> : null}
+          </div>
+        ) : null}
+        {recentCampaigns.length === 0 && activeOps.length === 0 ? (
+          <p className="text-xs text-muted">
+            No automated deployments yet. Select ready actions and choose Patch with agent, or approve a campaign for all ready fixes matching the current filters.
+          </p>
+        ) : null}
+      </CardBody>
+    </Card>
   );
 }
 

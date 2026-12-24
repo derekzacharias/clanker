@@ -548,20 +548,21 @@ func (s *Server) writeFleetError(w http.ResponseWriter, err error) {
 //     unreachable (network or process), never "has not reported recently".
 func agentView(a fleet.Agent, now time.Time, watching bool, scanning bool) map[string]any {
 	view := map[string]any{
-		"id":             a.ID,
-		"host":           a.Host,
-		"os":             a.OS,
-		"version":        a.Version,
-		"state":          a.State,
-		"phase":          a.Phase,
-		"percent":        a.Percent,
-		"message":        a.Message,
-		"findings":       a.Findings,
-		"last_report_id": a.LastReport,
-		"enrolled_at":    a.EnrolledAt.Format(time.RFC3339),
-		"revoked":        a.Revoked,
-		"watching":       watching,
-		"online":         !a.Revoked && (watching || (a.Online(now) && (scanning || a.State == fleet.StateScanning || a.State == fleet.StateReporting))),
+		"id":               a.ID,
+		"host":             a.Host,
+		"os":               a.OS,
+		"version":          a.Version,
+		"state":            a.State,
+		"phase":            a.Phase,
+		"percent":          a.Percent,
+		"message":          a.Message,
+		"findings":         a.Findings,
+		"last_report_id":   a.LastReport,
+		"enrolled_at":      a.EnrolledAt.Format(time.RFC3339),
+		"revoked":          a.Revoked,
+		"managed_patching": a.ManagedPatching,
+		"watching":         watching,
+		"online":           !a.Revoked && (watching || (a.Online(now) && (scanning || a.State == fleet.StateScanning || a.State == fleet.StateReporting))),
 	}
 	if a.LastSeen != nil {
 		view["last_seen"] = a.LastSeen.Format(time.RFC3339)

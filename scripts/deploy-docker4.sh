@@ -17,6 +17,9 @@
 #                          none, the deploy refuses instead of silently hiding the install
 #                          commands (the dashboard shows them only when a base is configured)
 #   --no-release-base      deploy without an agent release base on purpose
+#   --enable-managed-patch-execution
+#                          explicitly enable authorized managed endpoint patch execution
+#                          (disabled by default; requires endpoint opt-in and admin approval)
 #   --trusted-proxies LIST proxy IPs/CIDRs whose X-Forwarded-For/Proto headers are trusted
 #   --public-url URL       also verify through the public TLS endpoint (e.g. https://clanker.example.com)
 #   --listen ADDR          container listen address (default: 0.0.0.0:8787)
@@ -48,6 +51,7 @@ LISTEN="0.0.0.0:8787"
 PORT="8787"
 PUBLISH_ADDR="${CLANKER_GUARD_PUBLISH_ADDR:-127.0.0.1}"
 ALLOW_INSECURE_PUBLIC="${CLANKER_GUARD_ALLOW_INSECURE_PUBLIC_LISTEN:-0}"
+ENABLE_MANAGED_PATCH="${CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION:-0}"
 RUN_TESTS=1
 COMMIT_MSG=""
 PUSH=0
@@ -71,6 +75,7 @@ while [ $# -gt 0 ]; do
     --port) PORT="${2:?}"; shift 2 ;;
     --publish-addr) PUBLISH_ADDR="${2:?}"; shift 2 ;;
     --allow-insecure-public-listen) ALLOW_INSECURE_PUBLIC=1; shift ;;
+    --enable-managed-patch-execution) ENABLE_MANAGED_PATCH=1; shift ;;
     --skip-tests) RUN_TESTS=0; shift ;;
     --allow-dirty) ALLOW_DIRTY=1; shift ;;
     --commit) COMMIT_MSG="${2:?}"; shift 2 ;;
@@ -229,6 +234,7 @@ RUN_ARGS="-d --name $CONTAINER --restart unless-stopped --user 1000:1000 -e TMPD
 [ -n "$RELEASE_BASE" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_RELEASE_BASE=$RELEASE_BASE"
 [ -n "$TRUSTED_PROXIES" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_TRUSTED_PROXIES=$TRUSTED_PROXIES"
 [ -n "$NVD_API_KEY" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_NVD_API_KEY=$NVD_API_KEY"
+[ "$ENABLE_MANAGED_PATCH" = "1" ] && RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1"
 # The container has no writable home; feature state (AI settings, automation, audit) lives beside
 # the auth and integration files on the mounted config volume, so it survives a restart.
 RUN_ARGS="$RUN_ARGS -e CLANKER_GUARD_CONFIG_DIR=/config -e HOME=/tmp"

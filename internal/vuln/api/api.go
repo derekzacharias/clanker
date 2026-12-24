@@ -490,6 +490,8 @@ func (s *Server) routes() {
 	// explicit endpoint participation are required even when enabled).
 	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/operations", s.handleFixVerifyRequestOperation)
 	s.mux.HandleFunc("GET /api/patch/status", s.handlePatchStatus)
+	s.mux.HandleFunc("GET /api/patch/policy", s.handlePatchPolicy)
+	s.mux.HandleFunc("PUT /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("GET /api/patch/operations", s.handlePatchListOperations)
 	s.mux.HandleFunc("GET /api/patch/operations/{id}", s.handlePatchGetOperation)
 	s.mux.HandleFunc("POST /api/patch/operations/{id}/approve", s.handlePatchApprove)
@@ -498,6 +500,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/patch/operations/{id}/rollback", s.handlePatchRollback)
 	s.mux.HandleFunc("GET /api/patch/campaigns", s.handlePatchListCampaigns)
 	s.mux.HandleFunc("POST /api/patch/campaigns", s.handlePatchCreateCampaign)
+	s.mux.HandleFunc("POST /api/patch/campaigns/from-actions", s.handlePatchCampaignFromActions)
 	s.mux.HandleFunc("GET /api/patch/campaigns/{id}", s.handlePatchGetCampaign)
 
 	// GitLab ticketing: configuration, connection test, and issues.

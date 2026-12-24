@@ -557,20 +557,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.4.32      # linux/darwin/windows × amd64/arm64
-# -> dist/v0.4.32/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.5.0       # linux/darwin/windows × amd64/arm64
+# -> dist/v0.5.0/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
 The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
-Publish the directory as a release (tag `v0.4.32`) under
-`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32`.
+Publish the directory as a release (tag `v0.5.0`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0`.
 The installers default to that base URL and verify the published checksum before
 installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
 preflight before writing anything if `curl` is missing; `openssl` and
 `sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.sh | bash -s -- --version 0.4.32
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.sh | bash -s -- --version 0.5.0
 ```
 
 Verified locally in this build: install from a release base directory, version
@@ -691,7 +691,7 @@ both the dashboard row identity and remediation work items, and network reports
 skip absence reconciliation so a single scan scope cannot mutate unrelated
 hosts. SBOM/image reports use their single subject host.
 
-## Fix & Verify, patch planning and managed execution (0.16.0)
+## Fix & Verify, patch planning and managed execution (0.16.0–0.16.1)
 
 The remediation workflow is `Scan → Prioritize → Review Fix → Apply → Verify → Proof` (see
 [UI.md](UI.md) and [API-CONTRACT.md](API-CONTRACT.md)). The `Fix & Verify` workspace replaces the
@@ -728,10 +728,18 @@ fully successful. Risk acceptance, suppression, ticket closure, manual state edi
 success never resolve a finding. Receipts are append-only and protected from retention pruning
 along with the report they reference.
 
-**Manual remediation remains first-class.** The Review drawer shows exact commands and evidence;
-`Record applied` stores the maintenance note and optionally queues a rescan; `Rescan` queues the
-same read-only assessment on the enrolled endpoint agent (`POST /api/fix-verify/assets/{asset}/rescan`).
-No assignment, ownership or ticket is required.
+**Automated patching is the primary Fix Plan flow (0.16.1).** Ready actions on opted-in
+endpoints expose **Patch with agent** directly on the row; administrators can also tick a selection
+for **Patch selected (N)** or choose **Automate all ready** to apply the current filters. One
+administrator approval schedules a campaign with the chosen maintenance window, concurrency,
+canary size and reboot policy, and the server returns skipped/ineligible reasons rather than
+failing an entire scope selection. Campaign progress and verification state appear on the Fix
+Plan; **Administration → Patch automation** saves the default scheduling policy
+(`GET/PUT /api/patch/policy`). The Review drawer still shows exact commands and evidence as a
+secondary manual fallback; **Record external fix** stores the maintenance note and optionally
+queues a rescan, and **Rescan** queues the same read-only assessment on the enrolled endpoint agent
+(`POST /api/fix-verify/assets/{asset}/rescan`). Neither manual action resolves findings. No
+assignment, ownership or ticket is required.
 
 **Managed endpoint patch execution is disabled by default.**
 - Server opt-in: `clanker vuln serve --enable-managed-patch-execution` (or
@@ -739,8 +747,9 @@ No assignment, ownership or ticket is required.
   routes are administrator-only; all actions are audited. Starting disabled cancels queued
   (not yet claimed) managed work.
 - Endpoint opt-in: `clanker-guard-agent managed-patching enable` (or `watch --managed-patching`),
-  restart the watcher/service so the next check-in announces participation. Default is off; legacy
-  agents that do not report participation remain scan-only.
+  restart the watcher/service so the next check-in announces participation. Default is off;
+  agents older than 0.5.0 lack the managed-patching capability and remain scan-only. Agent 0.5.0
+  publishes the `managed-patching` capability, the opt-in command and the fixed patch adapters.
 - Supported initial adapters: Debian/Ubuntu `apt`, Rocky/RHEL `dnf`, Windows cumulative updates via
   the built-in Windows Update Agent script / `wusa` rollback. `internal/vuln/agent/patch.go` uses
   fixed executables and arguments with no shell, validates package/version/KB tokens, requires root
@@ -757,9 +766,9 @@ No assignment, ownership or ticket is required.
 - On a healthy result the server records the remediation action as applied, queues an automatic
   post-install verification scan and maps its receipt outcome back onto the operation/campaign.
 
-**Validation limitation:** the managed execution code and platform adapters are covered by unit
-tests with a command-runner seam and by server/agent API integration tests against fake HTTP
-agents, but they were **not** executed against real production endpoints or published as an agent
-release in this change (publishing/deploying was prohibited). `AGENT_VERSION` remains `0.4.32`;
-shipping managed execution requires a future signed agent release and live adapter validation on
-disposable Debian/Ubuntu/Rocky/RHEL/Windows images.
+**Validation note:** agent 0.5.0 is the signed release that carries managed-patching capability
+and adapters. Server/agent orchestration is covered by unit and HTTP integration tests with fake
+agents; platform adapters are covered with a command-runner seam. Live endpoint validation
+requires a server deployed with `--enable-managed-patch-execution`, endpoints running agent 0.5.0
+with managed patching enabled, and disposable/fleet test hosts for the target platform adapters.
+The server flag remains off by default even though the agent supports the capability.

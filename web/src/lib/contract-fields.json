@@ -182,6 +182,41 @@
         "items",
         "total"
       ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/patch/status",
+      "fields": [
+        "enabled",
+        "reason",
+        "max_concurrency",
+        "participating_endpoints",
+        "supported_kinds",
+        "policy"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/patch/policy",
+      "fields": [
+        "policy"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/patch/operations",
+      "fields": [
+        "items",
+        "total"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/patch/campaigns",
+      "fields": [
+        "items",
+        "total"
+      ]
     }
   ]
 }

@@ -4,7 +4,7 @@
 
 1. **Verified remediation is the differentiator.** No automatic closure from installation success, ticket closure, manual mark, version change alone, suppression, risk acceptance, or an incomplete assessment.
 2. **Evidence-backed planning.** An action exists only from actionable findings, an exact installed component, a published fixed version/KB, and confirmed/validated applicability. A newer version merely existing is never a reason.
-3. **Manual workflow first, managed execution explicitly gated.** Fix & Verify works with scans only. Managed execution is disabled by default and requires endpoint opt-in + administrator approval + maintenance window.
+3. **Automation-first workflow, managed execution explicitly gated.** Fix & Verify works with scans only, and in 0.16.1 the primary Fix Plan action for ready actions on opted-in endpoints is **Patch with agent** with multi-select/scope campaign approval. Manual commands and **Record external fix** remain a fallback. Managed execution is disabled by default on the server and requires endpoint opt-in + administrator approval + maintenance window.
 4. **Reuse the single writer SQLite store and read model.** No second database service is introduced.
 5. **No arbitrary remote commands.** Agent receives a structured `patchwire.Operation`; adapters use fixed executables/arguments or fixed built-in Windows Update Agent scripts with validated KB identifiers.
 6. **Compat with existing endpoints and Fleet.** Fleet UI remains unchanged; scan tasks and existing APIs remain.
@@ -148,7 +148,8 @@ Read (viewer+):
 - `GET /api/fix-verify/proof?days` → ProofMetrics
 - `GET /api/fix-verify/receipts?outcome&asset&action&item&days&limit&offset`, `GET .../receipts/{id}`
 - `GET /api/fix-verify/exceptions` → accepted risk + false positives
-- `GET /api/patch/status`, `/api/patch/operations`, `/api/patch/operations/{id}`, `/api/patch/campaigns`, `/api/patch/campaigns/{id}`
+- `GET /api/patch/status`, `/api/patch/policy` (**admin PUT** for saved scheduling defaults), `/api/patch/operations`, `/api/patch/operations/{id}`, `/api/patch/campaigns`, `/api/patch/campaigns/{id}`
+- `POST /api/patch/campaigns/from-actions` (**admin**; `action_ids` or ready `scope` → one approved canary campaign with `created` and skipped-reason counts)
 
 Write (operator+):
 - `POST /api/fix-verify/actions/{id}/apply {note}` → records external apply; opens verification; never resolves

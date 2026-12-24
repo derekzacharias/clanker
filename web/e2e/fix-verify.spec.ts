@@ -57,9 +57,9 @@ test.describe("Fix & Verify workflow", () => {
     await expect(drawer).toHaveCount(0);
 
     // Record applied; the rescan checkbox queues the verification scan.
-    await row.getByRole("button", { name: /Record applied/ }).click();
+    await row.getByRole("button", { name: /Record external fix/ }).click();
     const modal = page.getByRole("dialog");
-    await expect(modal.getByText(/It does not resolve any finding/)).toBeVisible();
+    await expect(modal.getByText(/does not resolve any finding/i)).toBeVisible();
     await modal.getByLabel(/What did you apply/).fill("installed from vendor repository in e2e");
     await expect(modal.getByRole("checkbox", { name: /Queue a rescan/ })).toBeChecked();
     await modal.getByRole("button", { name: /^Record applied$/ }).click();

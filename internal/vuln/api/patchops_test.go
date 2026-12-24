@@ -568,3 +568,123 @@ func itoa(n int) string {
 	}
 	return string(buf[i:])
 }
+
+func TestManagedCampaignFromActionsPolicyAndScope(t *testing.T) {
+	srv := managedPatchServer(t, true)
+	_, token1 := enrollAgent(t, srv, "web01")
+	_, token2 := enrollAgent(t, srv, "web02")
+	_, token3 := enrollAgent(t, srv, "web03")
+	markManaged(t, srv, token1)
+	markManaged(t, srv, token2)
+	// web03 deliberately does not opt in.
+	base := time.Now().UTC().Add(-time.Hour)
+	scopes := map[string]model.ScopeCompleteness{"packages": {Complete: true}}
+	for i, pair := range []struct {
+		host, token string
+	}{{"web01", token1}, {"web02", token2}, {"web03", token3}} {
+		postFixReport(t, srv, pair.token, fixReport("SCAN-CAMP-"+pair.host, pair.host, base, []model.Finding{
+			packageFinding(pair.host, "openssl", "3.0.11-1ubuntu3.1", "3.0.13-1ubuntu3.9", "CVE-2026-400"+string(rune('1'+i)), "high"),
+		}, scopes))
+	}
+	var allPlan struct {
+		Items []struct {
+			ActionID             string `json:"action_id"`
+			Asset                string `json:"asset"`
+			ManagedSupported     bool   `json:"managed_supported"`
+			AgentManagedPatching bool   `json:"agent_managed_patching"`
+		} `json:"items"`
+	}
+	dashGet(t, srv.Handler(), "/api/fix-verify/plan", &allPlan)
+	if len(allPlan.Items) != 3 {
+		t.Fatalf("plan items = %+v", allPlan)
+	}
+	byAsset := map[string]string{}
+	for _, it := range allPlan.Items {
+		byAsset[it.Asset] = it.ActionID
+		if !it.ManagedSupported {
+			t.Fatalf("expected managed_supported for %s", it.Asset)
+		}
+		if it.Asset == "web03" && it.AgentManagedPatching {
+			t.Fatalf("web03 must not report opted in")
+		}
+		if it.Asset != "web03" && !it.AgentManagedPatching {
+			t.Fatalf("expected opted-in flag for %s", it.Asset)
+		}
+	}
+
+	// Policy defaults are exposed on status and can be saved.
+	var status struct {
+		Enabled bool        `json:"enabled"`
+		Policy  patchPolicy `json:"policy"`
+	}
+	dashGet(t, srv.Handler(), "/api/patch/status", &status)
+	if !status.Enabled || status.Policy.WindowMinutes != 60 || status.Policy.MaxConcurrency != 1 || status.Policy.CanaryCount != 1 || status.Policy.RebootPolicy != "manual" {
+		t.Fatalf("default policy = %+v", status.Policy)
+	}
+	rec := request(t, srv.Handler(), "PUT", "/api/patch/policy",
+		`{"window_start_utc":"02:30","window_minutes":90,"max_concurrency":2,"canary_count":0,"reboot_policy":"defer"}`, dash())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("put policy = %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = request(t, srv.Handler(), "PUT", "/api/patch/policy",
+		`{"window_start_utc":"25:00","window_minutes":90,"max_concurrency":2,"canary_count":0,"reboot_policy":"defer"}`, dash())
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid policy = %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Explicit selection of an ineligible endpoint fails closed without creating operations.
+	start := time.Now().UTC().Add(time.Minute).Format(time.RFC3339)
+	end := time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339)
+	rec = request(t, srv.Handler(), "POST", "/api/patch/campaigns/from-actions",
+		`{"action_ids":["`+byAsset["web03"]+`"],"name":"bad","window_start":"`+start+`","window_end":"`+end+`","max_concurrency":1,"canary_count":0,"reboot_policy":"manual"}`, dash())
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "endpoint_not_opted_in") {
+		t.Fatalf("explicit ineligible = %d: %s", rec.Code, rec.Body.String())
+	}
+	var opsAfter struct {
+		Items []any `json:"items"`
+	}
+	dashGet(t, srv.Handler(), "/api/patch/operations", &opsAfter)
+	if len(opsAfter.Items) != 0 {
+		t.Fatalf("ineligible selection leaked operations: %+v", opsAfter.Items)
+	}
+
+	// Scope-based automation skips the non-opted-in endpoint and reports it.
+	nowStart := time.Now().UTC().Add(-time.Minute).Format(time.RFC3339)
+	nowEnd := time.Now().UTC().Add(time.Hour).Format(time.RFC3339)
+	rec = request(t, srv.Handler(), "POST", "/api/patch/campaigns/from-actions",
+		`{"scope":{"readiness":"ready"},"name":"Scope campaign","window_start":"`+nowStart+`","window_end":"`+nowEnd+`","max_concurrency":1,"canary_count":1,"reboot_policy":"manual","stop_on_failure":true}`, dash())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("scope campaign = %d: %s", rec.Code, rec.Body.String())
+	}
+	var created struct {
+		Campaign struct {
+			ID    string `json:"id"`
+			State string `json:"state"`
+			Items []struct {
+				OperationID string `json:"operation_id"`
+				Batch       int    `json:"batch"`
+			} `json:"items"`
+		} `json:"campaign"`
+		Created int            `json:"created"`
+		Skipped map[string]int `json:"skipped"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if created.Created != 2 || created.Skipped["endpoint_not_opted_in"] != 1 || len(created.Campaign.Items) != 2 {
+		t.Fatalf("created = %+v", created)
+	}
+	// With max_concurrency=1, exactly one of the two opted-in agents receives a patch task.
+	var got int
+	for _, tok := range []string{token1, token2} {
+		if task := claimAgentTask(t, srv, tok); task.ID != "" {
+			if task.Kind != "patch" || task.Patch == nil {
+				t.Fatalf("unexpected task = %+v", task)
+			}
+			got++
+		}
+	}
+	if got != 1 {
+		t.Fatalf("queued patch tasks = %d, want 1 with concurrency=1", got)
+	}
+}

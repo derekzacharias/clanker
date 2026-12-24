@@ -36,9 +36,11 @@ type fixPlanEntry struct {
 
 type fixPlanRow struct {
 	patchplan.Plan
-	AgentID     string `json:"agent_id,omitempty"`
-	AgentOnline bool   `json:"agent_online"`
-	CanRescan   bool   `json:"can_rescan"`
+	AgentID              string `json:"agent_id,omitempty"`
+	AgentOnline          bool   `json:"agent_online"`
+	CanRescan            bool   `json:"can_rescan"`
+	ManagedSupported     bool   `json:"managed_supported"`
+	AgentManagedPatching bool   `json:"agent_managed_patching"`
 }
 
 type fixPlanCache struct {
@@ -358,10 +360,12 @@ func (s *Server) handleFixVerifyPlan(w http.ResponseWriter, r *http.Request) {
 		}
 		plan := patchplan.Build(in)
 		row := fixPlanRow{Plan: plan}
+		row.ManagedSupported = managedPlanSupported(plan)
 		if ag, ok := agentByHost[strings.ToLower(entry.input.Asset)]; ok {
 			row.AgentID = ag.ID
 			row.AgentOnline = ag.Online(now)
 			row.CanRescan = true
+			row.AgentManagedPatching = ag.ManagedPatching
 		}
 		rows = append(rows, row)
 	}

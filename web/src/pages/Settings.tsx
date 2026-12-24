@@ -7,6 +7,7 @@ import { useAsync } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import Improvement from "./Improvement";
 import { TicketingSettings } from "../components/TicketingSettings";
+import { PatchPolicySettings } from "../components/PatchPolicySettings";
 import { AISettings } from "../components/AISettings";
 import { IssueAutomation } from "../components/IssueAutomation";
 import { AuditLog } from "../components/AuditLog";
@@ -25,7 +26,7 @@ import { useToast } from "../components/ui/Toast";
 import { DetailRow } from "../components/ui/DetailRow";
 import { ToggleRow } from "../components/ui/ToggleRow";
 
-const TABS = ["general", "intelligence", "integrations", "ai", "automation", "improvement", "access", "audit"] as const;
+const TABS = ["general", "intelligence", "integrations", "ai", "automation", "patch", "improvement", "access", "audit"] as const;
 
 export default function Settings({ initialTab: initialTabProp }: { initialTab?: string } = {}) {
   const [params, updateParams] = useUrlState();
@@ -101,6 +102,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
             ["integrations", "Integrations"],
             ["ai", "AI & Models"],
             ["automation", "Issue automation"],
+            ["patch", "Patch automation"],
             ["improvement", "Continuous improvement"],
             ["access", "Access"],
             ["audit", "Audit log"],
@@ -155,6 +157,10 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
               <AuditLog />
             </CardBody>
           </Card>
+        </Tabs.Content>
+
+        <Tabs.Content value="patch">
+          <PatchPolicySettings />
         </Tabs.Content>
 
         <Tabs.Content value="improvement">

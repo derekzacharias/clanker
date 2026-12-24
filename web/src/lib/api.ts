@@ -1439,6 +1439,9 @@ export const api = {
   fixVerifyExceptions: () => request<FixVerifyExceptions>("/api/fix-verify/exceptions"),
 
   patchStatus: () => request<PatchStatus>("/api/patch/status"),
+  patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
+  savePatchPolicy: (policy: PatchPolicy) =>
+    request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
   patchOperations: (asset?: string) => request<{ items: PatchOperation[]; total: number }>(`/api/patch/operations${qs({ asset })}`),
   patchOperation: (id: string) => request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}`),
   requestManagedOperation: (actionId: string) =>
@@ -1473,6 +1476,22 @@ export const api = {
     stop_on_failure: boolean;
   }) =>
     request<{ campaign: PatchCampaign }>("/api/patch/campaigns", { method: "POST", body: JSON.stringify(body) }),
+  createPatchCampaignFromActions: (body: {
+    action_ids?: string[];
+    scope?: { asset?: string; severity?: string; q?: string; readiness?: "ready" };
+    name: string;
+    window_start: string;
+    window_end: string;
+    scheduled_for?: string;
+    max_concurrency: number;
+    canary_count: number;
+    reboot_policy: string;
+    stop_on_failure: boolean;
+  }) =>
+    request<{ campaign: PatchCampaign; created: number; skipped?: Record<string, number> }>(
+      "/api/patch/campaigns/from-actions",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   remediationGroups: (params: { team?: string; state?: string; owner?: string; asset?: string; overdue?: boolean } = {}) =>
     request<{ items: RemediationGroup[]; total: number; findings: number }>(`/api/remediation/groups${qs(params)}`),
   metrics: () => request<ProcessMetrics>("/api/metrics"),
@@ -2151,6 +2170,8 @@ export interface FixPlanRow extends FixPlan {
   agent_id?: string;
   agent_online: boolean;
   can_rescan: boolean;
+  managed_supported?: boolean;
+  agent_managed_patching?: boolean;
 }
 
 export interface FixPlanResponse {
@@ -2286,12 +2307,21 @@ export interface FixVerifyVerification {
 }
 
 
+export interface PatchPolicy {
+  window_start_utc: string;
+  window_minutes: number;
+  max_concurrency: number;
+  canary_count: number;
+  reboot_policy: string;
+}
+
 export interface PatchStatus {
   enabled: boolean;
   reason: string;
   max_concurrency: number;
   participating_endpoints: number;
   supported_kinds: string[];
+  policy?: PatchPolicy;
 }
 
 export interface PatchResult {

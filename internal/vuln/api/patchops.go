@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,6 +86,216 @@ func (s *Server) startPatchScheduler() {
 	})
 }
 
+// patchPolicy stores the saved defaults for automated patch campaigns. The
+// policy only pre-fills scheduling choices; every campaign still requires an
+// authenticated administrator approval and a maintenance window.
+type patchPolicy struct {
+	WindowStartUTC string `json:"window_start_utc"`
+	WindowMinutes  int    `json:"window_minutes"`
+	MaxConcurrency int    `json:"max_concurrency"`
+	CanaryCount    int    `json:"canary_count"`
+	RebootPolicy   string `json:"reboot_policy"`
+}
+
+const patchPolicySettingKey = "patch.policy"
+
+func defaultPatchPolicy() patchPolicy {
+	return patchPolicy{WindowMinutes: 60, MaxConcurrency: 1, CanaryCount: 1, RebootPolicy: "manual"}
+}
+
+func normalizePatchPolicy(in patchPolicy) (patchPolicy, error) {
+	out := in
+	out.WindowStartUTC = strings.TrimSpace(out.WindowStartUTC)
+	if out.WindowStartUTC != "" {
+		t, err := time.Parse("15:04", out.WindowStartUTC)
+		if err != nil {
+			return out, errors.New("window_start_utc must be HH:MM in 24-hour UTC or empty")
+		}
+		out.WindowStartUTC = t.Format("15:04")
+	}
+	if out.WindowMinutes < 5 || out.WindowMinutes > 1440 {
+		return out, errors.New("window_minutes must be between 5 and 1440")
+	}
+	if out.MaxConcurrency < 1 || out.MaxConcurrency > 100 {
+		return out, errors.New("max_concurrency must be between 1 and 100")
+	}
+	if out.CanaryCount < 0 || out.CanaryCount > 100 {
+		return out, errors.New("canary_count must be between 0 and 100")
+	}
+	out.RebootPolicy = strings.ToLower(strings.TrimSpace(out.RebootPolicy))
+	if out.RebootPolicy == "" {
+		out.RebootPolicy = "manual"
+	}
+	switch out.RebootPolicy {
+	case "manual", "defer", "automatic":
+	default:
+		return out, errors.New("reboot_policy must be manual, defer or automatic")
+	}
+	return out, nil
+}
+
+func (s *Server) loadPatchPolicy(ctx context.Context) patchPolicy {
+	fallback := defaultPatchPolicy()
+	raw, ok, err := s.store.Setting(ctx, patchPolicySettingKey)
+	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+		return fallback
+	}
+	var parsed patchPolicy
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return fallback
+	}
+	if normalized, nerr := normalizePatchPolicy(parsed); nerr == nil {
+		return normalized
+	}
+	return fallback
+}
+
+func (s *Server) handlePatchPolicy(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		writeJSON(w, http.StatusOK, map[string]any{"policy": s.loadPatchPolicy(r.Context())})
+		return
+	}
+	var body patchPolicy
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
+	policy, err := normalizePatchPolicy(body)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_patch_policy", err.Error())
+		return
+	}
+	encoded, _ := json.Marshal(policy)
+	if err := s.store.SetSetting(r.Context(), patchPolicySettingKey, string(encoded)); err != nil {
+		writeError(w, http.StatusInternalServerError, "patch_policy_error", err.Error())
+		return
+	}
+	s.audit(r, "patch.policy_update", "", fmt.Sprintf("window=%dm start=%s concurrency=%d canary=%d reboot=%s",
+		policy.WindowMinutes, policy.WindowStartUTC, policy.MaxConcurrency, policy.CanaryCount, policy.RebootPolicy))
+	writeJSON(w, http.StatusOK, map[string]any{"policy": policy})
+}
+
+// managedActionError carries the HTTP status and stable code for a Fix Plan
+// action that cannot be converted into a managed endpoint operation.
+type managedActionError struct {
+	status int
+	code   string
+	msg    string
+}
+
+func (e *managedActionError) Error() string { return e.msg }
+
+func writeManagedActionError(w http.ResponseWriter, err error) bool {
+	var ae *managedActionError
+	if errors.As(err, &ae) {
+		writeError(w, ae.status, ae.code, ae.msg)
+		return true
+	}
+	return false
+}
+
+// managedPlanTarget checks whether a deterministic plan maps onto one of the
+// fixed managed endpoint adapters. It never accepts arbitrary commands, URLs or
+// scripts: only validated package/version or Windows KB identities.
+func managedPlanTarget(plan patchplan.Plan) (platform, kind, manager, reason string, ok bool) {
+	if plan.Readiness != patchplan.ReadinessReady || (plan.Status != patchplan.StatusVerified && plan.Status != patchplan.StatusReview) {
+		reason = "managed execution requires a ready, deterministic plan"
+		if strings.TrimSpace(plan.Reason) != "" {
+			reason += ": " + plan.Reason
+		}
+		return "", "", "", reason, false
+	}
+	switch plan.Kind {
+	case patchplan.KindDebian:
+		platform, kind, manager = "debian", patchwire.KindPackageUpgrade, "apt"
+	case patchplan.KindRPM:
+		platform, kind, manager = "rhel", patchwire.KindPackageUpgrade, "dnf"
+	case patchplan.KindWindowsCumulative:
+		platform, kind, manager = "windows", patchwire.KindWindowsCumulative, "windows_update"
+	default:
+		return "", "", "", "managed execution initially supports Debian/Ubuntu, Rocky/RHEL and Windows cumulative updates; use the manual guidance for this action", false
+	}
+	if kind == patchwire.KindWindowsCumulative && strings.TrimSpace(plan.KB) == "" {
+		return "", "", "", "the Windows action has no validated KB identifier", false
+	}
+	if kind == patchwire.KindPackageUpgrade && (strings.TrimSpace(plan.PackageName) == "" || strings.TrimSpace(plan.Target) == "") {
+		return "", "", "", "the action has no validated package name and target version", false
+	}
+	return platform, kind, manager, "", true
+}
+
+func managedPlanSupported(plan patchplan.Plan) bool {
+	_, _, _, _, ok := managedPlanTarget(plan)
+	return ok
+}
+
+func (s *Server) buildManagedOperationRequest(ctx context.Context, actionID, actor string) (patchops.OperationRequest, error) {
+	actionID = strings.TrimSpace(actionID)
+	if actionID == "" {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusBadRequest, "invalid_request", "action_id is required"}
+	}
+	items, err := s.remediate.ItemsForActionID(ctx, actionID, false)
+	if err != nil {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusInternalServerError, "patch_request_error", err.Error()}
+	}
+	if len(items) == 0 {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusNotFound, "not_found", "no open findings match this corrective action"}
+	}
+	states := s.analystStates(ctx)
+	actionable := make([]remediate.Item, 0, len(items))
+	itemIDs := make([]string, 0, len(items))
+	asset := ""
+	actionKey := items[0].ActionKey
+	for _, it := range items {
+		effective := effectiveApplicabilityForItem(it, states)
+		if strings.EqualFold(effective, "not_affected") {
+			continue
+		}
+		if asset == "" {
+			asset = it.Asset
+		} else if !strings.EqualFold(asset, it.Asset) {
+			return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "action_cross_asset", "this action spans more than one asset"}
+		}
+		if it.ActionKey != "" && actionKey != "" && it.ActionKey != actionKey {
+			return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "action_mismatch", "the findings do not share one corrective action"}
+		}
+		actionable = append(actionable, it)
+		itemIDs = append(itemIDs, it.ID)
+	}
+	if len(actionable) == 0 {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "no_actionable_findings", "no actionable findings remain for this action"}
+	}
+	plan := patchplan.Build(s.fixPlanInputFromItems(actionable))
+	platform, kind, manager, reason, ok := managedPlanTarget(plan)
+	if !ok {
+		code := "managed_unsupported"
+		if plan.Readiness != patchplan.ReadinessReady || (plan.Status != patchplan.StatusVerified && plan.Status != patchplan.StatusReview) {
+			code = "action_not_ready"
+		}
+		status := http.StatusConflict
+		if code == "action_not_ready" {
+			status = http.StatusConflict
+		}
+		return patchops.OperationRequest{}, &managedActionError{status, code, reason}
+	}
+	ag, found := s.agentForAsset(ctx, plan.Asset)
+	if !found {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "agent_required", "no active endpoint agent is enrolled for " + plan.Asset}
+	}
+	if !ag.ManagedPatching {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "endpoint_not_opted_in",
+			"endpoint " + plan.Asset + " has not explicitly enabled managed patching; run `clanker-guard-agent managed-patching enable` on that endpoint and restart its watcher/service"}
+	}
+	return patchops.OperationRequest{
+		ActionID: actionID, ActionKey: actionKey, ActionLabel: plan.Title, Asset: plan.Asset,
+		AgentID: ag.ID, Platform: platform, Kind: kind, Manager: manager,
+		PackageName: plan.PackageName, InstalledVersion: plan.Installed,
+		TargetVersion: plan.Target, TargetBuild: plan.TargetBuild, KB: plan.KB,
+		RestartRequired: plan.Restart.Required, PlanJSON: remediate.EncodePlanJSON(plan),
+		ItemIDs: itemIDs, RequestedBy: actor,
+	}, nil
+}
+
 func (s *Server) handlePatchStatus(w http.ResponseWriter, r *http.Request) {
 	enabled, reason := s.managedPatchEnabled()
 	participating := 0
@@ -101,6 +312,7 @@ func (s *Server) handlePatchStatus(w http.ResponseWriter, r *http.Request) {
 		"enabled": enabled, "reason": reason,
 		"max_concurrency":         s.opts.PatchMaxConcurrency,
 		"participating_endpoints": participating,
+		"policy":                  s.loadPatchPolicy(r.Context()),
 		"supported_kinds": []string{
 			patchwire.KindPackageUpgrade + " (Debian/Ubuntu apt, Rocky/RHEL dnf)",
 			patchwire.KindWindowsCumulative,
@@ -118,92 +330,19 @@ func (s *Server) handleFixVerifyRequestOperation(w http.ResponseWriter, r *http.
 		return
 	}
 	actionID := strings.TrimSpace(r.PathValue("id"))
-	items, err := s.remediate.ItemsForActionID(r.Context(), actionID, false)
+	req, err := s.buildManagedOperationRequest(r.Context(), actionID, s.actorName(r))
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "patch_request_error", err.Error())
-		return
-	}
-	if len(items) == 0 {
-		writeError(w, http.StatusNotFound, "not_found", "no open findings match this corrective action")
-		return
-	}
-	states := s.analystStates(r.Context())
-	actionable := make([]remediate.Item, 0, len(items))
-	itemIDs := make([]string, 0, len(items))
-	asset := ""
-	actionKey := items[0].ActionKey
-	for _, it := range items {
-		effective := effectiveApplicabilityForItem(it, states)
-		if strings.EqualFold(effective, "not_affected") {
-			continue
+		if !writeManagedActionError(w, err) {
+			writeError(w, http.StatusInternalServerError, "patch_request_error", err.Error())
 		}
-		if asset == "" {
-			asset = it.Asset
-		} else if !strings.EqualFold(asset, it.Asset) {
-			writeError(w, http.StatusConflict, "action_cross_asset", "this action spans more than one asset")
-			return
-		}
-		if it.ActionKey != "" && actionKey != "" && it.ActionKey != actionKey {
-			writeError(w, http.StatusConflict, "action_mismatch", "the findings do not share one corrective action")
-			return
-		}
-		actionable = append(actionable, it)
-		itemIDs = append(itemIDs, it.ID)
-	}
-	if len(actionable) == 0 {
-		writeError(w, http.StatusConflict, "no_actionable_findings", "no actionable findings remain for this action")
 		return
 	}
-	in := s.fixPlanInputFromItems(actionable)
-	plan := patchplan.Build(in)
-	if plan.Readiness != patchplan.ReadinessReady || (plan.Status != patchplan.StatusVerified && plan.Status != patchplan.StatusReview) {
-		writeError(w, http.StatusConflict, "action_not_ready", "managed execution requires a ready, deterministic plan: "+plan.Reason)
-		return
-	}
-	var platform, kind, manager string
-	switch plan.Kind {
-	case patchplan.KindDebian:
-		platform, kind, manager = "debian", patchwire.KindPackageUpgrade, "apt"
-	case patchplan.KindRPM:
-		platform, kind, manager = "rhel", patchwire.KindPackageUpgrade, "dnf"
-	case patchplan.KindWindowsCumulative:
-		platform, kind, manager = "windows", patchwire.KindWindowsCumulative, "windows_update"
-	default:
-		writeError(w, http.StatusConflict, "managed_unsupported",
-			"managed execution initially supports Debian/Ubuntu, Rocky/RHEL and Windows cumulative updates; use the manual guidance for this action")
-		return
-	}
-	if kind == patchwire.KindWindowsCumulative && strings.TrimSpace(plan.KB) == "" {
-		writeError(w, http.StatusConflict, "managed_unsupported", "the Windows action has no validated KB identifier")
-		return
-	}
-	if kind == patchwire.KindPackageUpgrade && (strings.TrimSpace(plan.PackageName) == "" || strings.TrimSpace(plan.Target) == "") {
-		writeError(w, http.StatusConflict, "managed_unsupported", "the action has no validated package name and target version")
-		return
-	}
-	ag, ok := s.agentForAsset(r.Context(), plan.Asset)
-	if !ok {
-		writeError(w, http.StatusConflict, "agent_required", "no active endpoint agent is enrolled for "+plan.Asset)
-		return
-	}
-	if !ag.ManagedPatching {
-		writeError(w, http.StatusConflict, "endpoint_not_opted_in",
-			"endpoint "+plan.Asset+" has not explicitly enabled managed patching; run `clanker-guard-agent managed-patching enable` on that endpoint and restart its watcher/service")
-		return
-	}
-	op, err := s.patchops.RequestOperation(r.Context(), patchops.OperationRequest{
-		ActionID: actionID, ActionKey: actionKey, ActionLabel: plan.Title, Asset: plan.Asset,
-		AgentID: ag.ID, Platform: platform, Kind: kind, Manager: manager,
-		PackageName: plan.PackageName, InstalledVersion: plan.Installed,
-		TargetVersion: plan.Target, TargetBuild: plan.TargetBuild, KB: plan.KB,
-		RestartRequired: plan.Restart.Required, PlanJSON: remediate.EncodePlanJSON(plan),
-		ItemIDs: itemIDs, RequestedBy: s.actorName(r),
-	})
+	op, err := s.patchops.RequestOperation(r.Context(), req)
 	if err != nil {
 		patchError(w, err)
 		return
 	}
-	s.audit(r, "patch.request", op.ID, fmt.Sprintf("asset=%s action=%s findings=%d", op.Asset, op.ActionLabel, len(itemIDs)))
+	s.audit(r, "patch.request", op.ID, fmt.Sprintf("asset=%s action=%s findings=%d", op.Asset, op.ActionLabel, len(req.ItemIDs)))
 	writeJSON(w, http.StatusCreated, map[string]any{"operation": op})
 }
 
@@ -283,6 +422,199 @@ func (s *Server) handlePatchCreateCampaign(w http.ResponseWriter, r *http.Reques
 		c = updated
 	}
 	writeJSON(w, http.StatusCreated, map[string]any{"campaign": c})
+}
+
+// handlePatchCampaignFromActions is the automation-first campaign entry point.
+// An administrator selects ready Fix Plan actions (or all matching ready
+// actions in the current scope) and approves one maintenance window; the server
+// creates request records and immediately approves them into a campaign. Every
+// action still passes the full safety gate: deterministic ready plan, supported
+// fixed adapter, active opted-in endpoint agent and validated update identity.
+// For scope-based selection, ineligible actions are skipped and reported rather
+// than failing the whole campaign; explicit action selection fails closed.
+func (s *Server) handlePatchCampaignFromActions(w http.ResponseWriter, r *http.Request) {
+	if enabled, reason := s.managedPatchEnabled(); !enabled {
+		writeError(w, http.StatusConflict, "managed_execution_disabled", reason)
+		return
+	}
+	var body struct {
+		ActionIDs []string `json:"action_ids"`
+		Scope     *struct {
+			Asset     string `json:"asset"`
+			Severity  string `json:"severity"`
+			Query     string `json:"q"`
+			Readiness string `json:"readiness"`
+		} `json:"scope"`
+		Name           string `json:"name"`
+		WindowStart    string `json:"window_start"`
+		WindowEnd      string `json:"window_end"`
+		ScheduledFor   string `json:"scheduled_for"`
+		MaxConcurrency int    `json:"max_concurrency"`
+		CanaryCount    *int   `json:"canary_count"`
+		RebootPolicy   string `json:"reboot_policy"`
+		StopOnFailure  *bool  `json:"stop_on_failure"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
+	const maxBulkActions = 10000
+	explicit := len(body.ActionIDs) > 0
+	ids := make([]string, 0)
+	seen := map[string]bool{}
+	if explicit {
+		for _, raw := range body.ActionIDs {
+			id := strings.TrimSpace(raw)
+			if id == "" || seen[id] {
+				continue
+			}
+			seen[id] = true
+			ids = append(ids, id)
+		}
+		if len(ids) == 0 {
+			writeError(w, http.StatusBadRequest, "invalid_request", "at least one action_id is required")
+			return
+		}
+		if len(ids) > maxBulkActions {
+			writeError(w, http.StatusBadRequest, "too_many_actions", fmt.Sprintf("a single campaign may include at most %d actions", maxBulkActions))
+			return
+		}
+	} else {
+		if body.Scope == nil {
+			writeError(w, http.StatusBadRequest, "invalid_request", "provide action_ids or a scope for ready actions")
+			return
+		}
+		if readiness := strings.TrimSpace(body.Scope.Readiness); readiness != "" && readiness != string(patchplan.ReadinessReady) {
+			writeError(w, http.StatusBadRequest, "invalid_scope", "automated campaigns only select ready actions")
+			return
+		}
+		entries, err := s.buildFixPlanGroups(r.Context(), strings.TrimSpace(body.Scope.Asset), strings.TrimSpace(body.Scope.Severity), strings.TrimSpace(body.Scope.Query))
+		if err != nil {
+			s.writeDatasetError(w, err)
+			return
+		}
+		for _, e := range entries {
+			if e.plan.Readiness != patchplan.ReadinessReady || e.plan.ActionID == "" || seen[e.plan.ActionID] {
+				continue
+			}
+			seen[e.plan.ActionID] = true
+			ids = append(ids, e.plan.ActionID)
+		}
+		if len(ids) == 0 {
+			writeError(w, http.StatusConflict, "no_manageable_actions", "no ready fix actions match this selection")
+			return
+		}
+		if len(ids) > maxBulkActions {
+			writeError(w, http.StatusBadRequest, "too_many_actions", fmt.Sprintf("a single campaign may include at most %d actions; narrow the scope", maxBulkActions))
+			return
+		}
+	}
+	policy := s.loadPatchPolicy(r.Context())
+	actor := s.actorName(r)
+	reqs := make([]patchops.OperationRequest, 0, len(ids))
+	skipped := map[string]int{}
+	for _, id := range ids {
+		req, err := s.buildManagedOperationRequest(r.Context(), id, actor)
+		if err != nil {
+			var ae *managedActionError
+			if explicit || !errors.As(err, &ae) {
+				if !writeManagedActionError(w, err) {
+					writeError(w, http.StatusInternalServerError, "patch_request_error", err.Error())
+				}
+				return
+			}
+			skipped[ae.code]++
+			continue
+		}
+		reqs = append(reqs, req)
+	}
+	if len(reqs) == 0 {
+		detail := "no selected ready actions can be patched automatically"
+		if len(skipped) > 0 {
+			parts := make([]string, 0, len(skipped))
+			for code, n := range skipped {
+				parts = append(parts, fmt.Sprintf("%s=%d", code, n))
+			}
+			// Stable ordering keeps responses and tests deterministic.
+			sort.Strings(parts)
+			detail += ": " + strings.Join(parts, ", ")
+		}
+		writeError(w, http.StatusConflict, "no_manageable_actions", detail)
+		return
+	}
+	ops := make([]patchops.Operation, 0, len(reqs))
+	cleanup := func() {
+		for _, created := range ops {
+			_, _ = s.patchops.CancelOperation(r.Context(), created.ID, actor)
+		}
+	}
+	for _, req := range reqs {
+		op, err := s.patchops.RequestOperation(r.Context(), req)
+		if err != nil {
+			if !explicit && errors.Is(err, patchops.ErrOperationExists) {
+				skipped["already_active"]++
+				continue
+			}
+			cleanup()
+			patchError(w, err)
+			return
+		}
+		ops = append(ops, op)
+	}
+	if len(ops) == 0 {
+		writeError(w, http.StatusConflict, "no_manageable_actions", "every selected action already has an active managed operation")
+		return
+	}
+	opIDs := make([]string, 0, len(ops))
+	for _, op := range ops {
+		opIDs = append(opIDs, op.ID)
+	}
+	maxConcurrency := body.MaxConcurrency
+	if maxConcurrency <= 0 {
+		maxConcurrency = policy.MaxConcurrency
+	}
+	canary := policy.CanaryCount
+	if body.CanaryCount != nil {
+		canary = *body.CanaryCount
+	}
+	if !explicit && canary > len(opIDs) {
+		canary = len(opIDs)
+	}
+	reboot := strings.ToLower(strings.TrimSpace(body.RebootPolicy))
+	if reboot == "" {
+		reboot = policy.RebootPolicy
+	}
+	stop := true
+	if body.StopOnFailure != nil {
+		stop = *body.StopOnFailure
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		name = "Automated patch campaign"
+	}
+	c, err := s.patchops.CreateCampaign(r.Context(), patchops.CampaignRequest{
+		Name: name, OperationIDs: opIDs,
+		WindowStart: body.WindowStart, WindowEnd: body.WindowEnd, ScheduledFor: body.ScheduledFor,
+		MaxConcurrency: maxConcurrency, CanaryCount: canary,
+		RebootPolicy: reboot, StopOnFailure: stop, CreatedBy: actor,
+	})
+	if err != nil {
+		cleanup()
+		patchError(w, err)
+		return
+	}
+	s.audit(r, "patch.campaign_create", c.ID, fmt.Sprintf("operations=%d canary=%d concurrency=%d source=%s",
+		len(c.Items), c.CanaryCount, c.MaxConcurrency, map[bool]string{true: "selected", false: "scope"}[explicit]))
+	s.runPatchQueue(r.Context())
+	updated, gerr := s.patchops.GetCampaign(r.Context(), c.ID)
+	if gerr == nil {
+		c = updated
+	}
+	resp := map[string]any{"campaign": c, "created": len(ops)}
+	if len(skipped) > 0 {
+		resp["skipped"] = skipped
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) handlePatchListOperations(w http.ResponseWriter, r *http.Request) {

@@ -43,6 +43,8 @@ const READY_PLAN = {
   agent_id: "AGT-1",
   agent_online: true,
   can_rescan: true,
+  managed_supported: true,
+  agent_managed_patching: true,
 };
 
 const INVESTIGATE_PLAN = {
@@ -59,6 +61,8 @@ const INVESTIGATE_PLAN = {
   agent_id: "",
   agent_online: false,
   can_rescan: false,
+  managed_supported: false,
+  agent_managed_patching: false,
   target_version: "",
   reason: "Applicability is needs_investigation, not confirmed or validated; verify the finding before changing the system.",
   impact: { ...READY_PLAN.impact, findings: 1, confirmed: 0, uncertain: 1, critical: 0, high: 1, kev: 0, cves: ["CVE-2026-2001"] },
@@ -112,7 +116,7 @@ function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean } =
       const method = (init?.method ?? "GET").toUpperCase();
       calls.push({ url, method, body: typeof init?.body === "string" ? init.body : undefined });
       if (url.startsWith("/api/access/me")) return json({ authenticated: true, username: "dana", role: options.managedEnabled ? "admin" : "operator", permissions: { read: true, write: true, admin: Boolean(options.managedEnabled) }, accounts: 1 });
-      if (url.startsWith("/api/patch/status")) return json(options.managedEnabled ? { enabled: true, reason: "", max_concurrency: 4, participating_endpoints: 1, supported_kinds: [] } : { enabled: false, reason: "managed endpoint patch execution is disabled by default", max_concurrency: 4, participating_endpoints: 0, supported_kinds: [] });
+      if (url.startsWith("/api/patch/status")) return json(options.managedEnabled ? { enabled: true, reason: "", max_concurrency: 4, participating_endpoints: 1, supported_kinds: [], policy: { window_start_utc: "", window_minutes: 60, max_concurrency: 1, canary_count: 1, reboot_policy: "manual" } } : { enabled: false, reason: "managed endpoint patch execution is disabled by default", max_concurrency: 4, participating_endpoints: 0, supported_kinds: [] });
       if (url.startsWith("/api/fix-verify/actions/") && url.endsWith("/operations") && method === "POST") {
         return json({ operation: { id: "POP-1", action_id: "ACT-ready1", asset: "web01", state: "awaiting_approval", reboot_policy: "manual" } });
       }
@@ -122,9 +126,12 @@ function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean } =
       if (url.startsWith("/api/patch/operations")) {
         return json({ items: options.managedEnabled ? [{ id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "queued", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] : [], total: options.managedEnabled ? 1 : 0 });
       }
+      if (url.startsWith("/api/patch/campaigns/from-actions") && method === "POST") {
+        return json({ campaign: { id: "CAMP-1", name: "Patch selected fixes", state: "queued", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", window_start: "2026-01-01T00:00:00Z", window_end: "2026-01-01T01:00:00Z", max_concurrency: 1, canary_count: 1, reboot_policy: "manual", stop_on_failure: true, items: [] }, created: 1 });
+      }
       if (url.startsWith("/api/patch/campaigns")) return json({ items: [], total: 0 });
       if (url.startsWith("/api/session")) return json({ username: "dana", role: "operator" });
-      if (url.startsWith("/api/fix-verify/summary")) return json(SUMMARY);
+      if (url.startsWith("/api/fix-verify/summary")) return json({ ...SUMMARY, automation: options.managedEnabled ? { enabled: true, reason: "" } : SUMMARY.automation });
       if (url.startsWith("/api/fix-verify/plan")) {
         const u = new URL(url, "http://localhost");
         const readiness = u.searchParams.get("readiness") ?? "";
@@ -235,9 +242,9 @@ describe("Fix & Verify workspace", () => {
     const calls = mockApi();
     renderPage();
     await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01");
-    await userEvent.click(screen.getByRole("button", { name: /Record applied/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Record external fix/ }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/It does not resolve any finding/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/does not resolve any finding/i)).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText(/What did you apply/), "ran apt upgrade");
     expect(within(dialog).getByRole("checkbox", { name: /Queue a rescan on this asset now/ })).toBeChecked();
     await userEvent.click(within(dialog).getByRole("button", { name: /^Record applied$/ }));
@@ -315,10 +322,10 @@ describe("Fix & Verify workspace", () => {
     const calls = mockApi({ managedEnabled: true });
     renderPage();
     await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01");
-    await userEvent.click(screen.getByRole("button", { name: /Managed update/ }));
+    await userEvent.click(screen.getByRole("button", { name: /^Patch with agent$/ }));
     const dialog = await screen.findByRole("dialog");
-    expect(within(dialog).getByText(/The endpoint receives only the validated package/)).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole("button", { name: /Request and approve/ }));
+    expect(within(dialog).getByText(/The endpoint agent applies only the validated package/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: /^Patch with agent$/ }));
     await waitFor(() => {
       expect(calls.some((c) => c.url.endsWith("/api/fix-verify/actions/ACT-ready1/operations") && c.method === "POST")).toBe(true);
       const approve = calls.find((c) => c.url.endsWith("/api/patch/operations/POP-1/approve") && c.method === "POST");
@@ -327,6 +334,37 @@ describe("Fix & Verify workspace", () => {
       expect(body.window_start).toBeTruthy();
       expect(body.window_end).toBeTruthy();
       expect(body.reboot_policy).toBe("manual");
+    });
+  });
+
+  it("creates an approved automated campaign from selected Fix Plan actions and from all ready scope", async () => {
+    const calls = mockApi({ managedEnabled: true });
+    renderPage();
+    await screen.findByText("Apply 3.0.13-1ubuntu3.9 to openssl on web01");
+    await userEvent.click(screen.getByRole("checkbox", { name: /Select Apply 3.0.13-1ubuntu3.9 to openssl on web01 for automated patching/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Patch selected \(1\)/ }));
+    let dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(/1 selected action will be validated/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: /Approve and schedule campaign/ }));
+    await waitFor(() => {
+      const call = calls.find((c) => c.url === "/api/patch/campaigns/from-actions" && c.method === "POST");
+      expect(call).toBeDefined();
+      const body = JSON.parse(String(call?.body));
+      expect(body.action_ids).toEqual(["ACT-ready1"]);
+      expect(body.stop_on_failure).toBe(true);
+      expect(body.window_start).toBeTruthy();
+      expect(body.window_end).toBeTruthy();
+    });
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await userEvent.click(screen.getByRole("button", { name: /Automate all ready/ }));
+    dialog = await screen.findByRole("dialog");
+    await userEvent.click(within(dialog).getByRole("button", { name: /Approve and schedule campaign/ }));
+    await waitFor(() => {
+      const calls2 = calls.filter((c) => c.url === "/api/patch/campaigns/from-actions" && c.method === "POST");
+      expect(calls2).toHaveLength(2);
+      const body = JSON.parse(String(calls2[1]?.body));
+      expect(body.scope).toMatchObject({ readiness: "ready" });
+      expect(body.action_ids).toBeUndefined();
     });
   });
 

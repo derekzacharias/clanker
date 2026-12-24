@@ -48,7 +48,7 @@ const ProtocolVersion = 1
 // Capabilities lists optional protocol behaviours implemented by this build.
 // The server may ignore unknown capabilities; the header is diagnostic and
 // lets operators see what an endpoint supports.
-const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version"
+const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching"
 
 // Config is the on-disk enrollment. Token is a per-agent bearer credential.
 type Config struct {

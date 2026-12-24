@@ -88,17 +88,25 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
 * Scans owns both the run history and the stored reports (`/scans?tab=reports`); a report is
   what a scan produced, so it does not need its own navigation slot.
 * Fix & Verify replaces Remediation (`/fix-verify`; legacy `/remediation` and `/ownership`
-  render the same workspace). Its default **Fix Plan** shows one compatible corrective action
-  per asset with exact update, expected impact, evidence, restart requirements, operational
-  considerations, preflight/dry-run/local verification/recovery guidance and the next action.
-  **Verification** shows proof metrics, applied actions, findings waiting for verification and
-  immutable receipts; **Exceptions** manages accepted risk and false positives; **Team Queue**
-  keeps optional ownership, assignment, SLA and ticket workflows (ticket controls hidden unless
-  a provider is ready). Recording an applied fix never resolves a finding; a later qualifying
-  assessment produces Verified / Still present / Inconclusive.
+  render the same workspace) and is **automation-first**. Its default **Fix Plan** shows one
+  compatible corrective action per asset with exact update, expected impact, evidence, restart
+  requirements, operational considerations, preflight/dry-run/local verification/recovery guidance
+  and the next action. For ready actions on opted-in endpoints, **Patch with agent** is the
+  primary row action; administrators can check rows and choose **Patch selected (N)** or
+  **Automate all ready** to approve one canary campaign from Fix Plan. A compact **Automated
+  patch deployments** panel shows active campaigns/operations and links to Verification. Manual
+  commands, **Record external fix** and **Rescan** remain available as secondary fallback.
+  **Verification** shows proof metrics, applied actions, findings waiting for verification,
+  immutable receipts and full managed deployment controls; **Exceptions** manages accepted risk
+  and false positives; **Team Queue** keeps optional ownership, assignment, SLA and ticket
+  workflows (ticket controls hidden unless a provider is ready). Recording or applying a fix
+  never resolves a finding; a later qualifying assessment produces Verified / Still present /
+  Inconclusive.
 * Managed endpoint patch execution controls appear only when the server enables it; operations
   require administrator approval, maintenance windows, explicit endpoint participation and
-  automatic post-install verification.
+  automatic post-install verification. **Administration → Patch automation** stores scheduling
+  defaults (preferred UTC start, window length, concurrency, canary size, reboot policy) that
+  pre-fill campaign approvals without removing the per-campaign approval step.
 * Fleet owns endpoint agents: enrollment commands and token minting, live activity,
   online/offline state, revocation and the hosts that have reported assessments. The Fleet page
   is intentionally unchanged in this release.
