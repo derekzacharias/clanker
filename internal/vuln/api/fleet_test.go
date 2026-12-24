@@ -1397,7 +1397,7 @@ func TestRevokedAssetLeavesTheAssetsList(t *testing.T) {
 	h := srv.Handler()
 	agentID, token := enrollAgent(t, srv, "web04")
 
-	// The host has a report, so it is an asset.
+	// The host has a report, so it is an asset and appears in Fleet's reporting table.
 	payload := minimalReport("web04", "SCAN-20261116T100000Z-bbbb2222")
 	if rec := request(t, h, "POST", "/api/agents/report", string(payload), agentHeaders(token)); rec.Code != 200 {
 		t.Fatalf("report = %d: %s", rec.Code, rec.Body.String())
@@ -1405,13 +1405,20 @@ func TestRevokedAssetLeavesTheAssetsList(t *testing.T) {
 	if !assetListed(t, h, "web04") {
 		t.Fatal("reported host must be listed as an asset")
 	}
+	if !fleetEndpointListed(t, h, "web04") {
+		t.Fatal("reported host must be listed in Fleet endpoints")
+	}
 
-	// Revoke: the asset disappears from the list, the findings do not.
+	// Revoke: the asset disappears from the list and Fleet's reporting table,
+	// while the stored findings remain visible.
 	if rec := request(t, h, "POST", "/api/agents/"+agentID+"/revoke", "", dash()); rec.Code != 200 {
 		t.Fatalf("revoke = %d: %s", rec.Code, rec.Body.String())
 	}
 	if assetListed(t, h, "web04") {
 		t.Fatal("revoked host must leave the assets list")
+	}
+	if fleetEndpointListed(t, h, "web04") {
+		t.Fatal("revoked host must leave Fleet's endpoints-reporting-assessments list")
 	}
 	var findings struct {
 		Total int `json:"total"`
@@ -1423,10 +1430,31 @@ func TestRevokedAssetLeavesTheAssetsList(t *testing.T) {
 		t.Fatal("findings of a revoked host must remain visible")
 	}
 
-	// Re-enroll the same host: the asset returns.
+	// Re-enroll the same host: both lists include it again.
 	if _, _ = enrollAgent(t, srv, "web04"); !assetListed(t, h, "web04") {
 		t.Fatal("re-enrolled host must return to the assets list")
 	}
+	if !fleetEndpointListed(t, h, "web04") {
+		t.Fatal("re-enrolled host must return to Fleet endpoints")
+	}
+}
+
+func fleetEndpointListed(t *testing.T, h http.Handler, host string) bool {
+	t.Helper()
+	var agents struct {
+		Endpoints []struct {
+			Host string `json:"host"`
+		} `json:"endpoints"`
+	}
+	if rec := dashGet(t, h, "/api/agents", &agents); rec.Code != 200 {
+		t.Fatalf("agents = %d: %s", rec.Code, rec.Body.String())
+	}
+	for _, e := range agents.Endpoints {
+		if strings.EqualFold(e.Host, host) {
+			return true
+		}
+	}
+	return false
 }
 
 func assetListed(t *testing.T, h http.Handler, host string) bool {

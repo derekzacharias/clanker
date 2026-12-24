@@ -100,10 +100,23 @@ function agentsFixture() {
   };
 }
 
-function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean }; hostnameMismatch?: boolean }) {
+function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean }; hostnameMismatch?: boolean; unassessed?: boolean }) {
   const payload = agentsFixture();
   if (overrides?.enrolled) payload.fleet.enrolled = overrides.enrolled as typeof payload.fleet.enrolled;
   if (overrides?.hostnameMismatch) payload.fleet.enrolled[1].hostname_mismatch = "db01-renamed";
+  if (overrides?.unassessed) {
+    payload.fleet.enrolled[0] = {
+      ...payload.fleet.enrolled[0],
+      state: "idle",
+      phase: "idle",
+      percent: 100,
+      message: "watching for work",
+      findings: 0,
+      last_report_id: "",
+      watching: true,
+      online: true,
+    };
+  }
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("/api/access/me")) {
@@ -273,6 +286,24 @@ describe("hostname changes", () => {
     expect(within(db01).getByText("hostname changed")).toBeInTheDocument();
     expect(within(db01).getByText(/now reports db01-renamed/)).toBeInTheDocument();
     expect(within(db01).getByText(/hostname changed — re-enroll this agent/)).toBeInTheDocument();
+  });
+});
+
+describe("fleet and assets reconciliation", () => {
+  it("explains enrolled endpoints that have no completed assessment yet", async () => {
+    mockAgents({ unassessed: true });
+    render(<Fleet />);
+
+    expect(
+      await screen.findByText(/1 enrolled endpoint has not completed a first assessment yet/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /New scan → Endpoint Scan/ })).toHaveAttribute("href", "/scans/new");
+
+    const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
+    const web01 = within(table).getByRole("row", { name: /web01/ });
+    expect(within(web01).getByText("no assessment yet")).toBeInTheDocument();
+    expect(within(web01).getByText(/awaiting first assessment/)).toBeInTheDocument();
+    expect(within(web01).getByText("—")).toBeInTheDocument();
   });
 });
 

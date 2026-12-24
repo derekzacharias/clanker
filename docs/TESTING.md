@@ -55,7 +55,7 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Remediation): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-24, server `0.16.4`, agent `0.5.1`):
+Latest local results (2026-12-24, server `0.16.5`, agent `0.5.1`):
 
 - **Go:** `go test -count=1 ./internal/vuln/... ./cmd/clanker-guard-agent` passed,
   including: `regex`/`remediate` acceptance scenario (80 findings → 77 verified,
