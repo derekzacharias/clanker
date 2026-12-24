@@ -3,15 +3,18 @@ import { describe, expect, it, vi } from "vitest";
 import Login from "../pages/Login";
 
 /**
- * The version must come from the server, not from the bundle: it answers "what is
- * deployed here", and a stale tab should report the server it is talking to.
+ * The unauthenticated sign-in page must not disclose deployment facts:
+ * attackers can read this page before authenticating, so it must not fetch or
+ * render the server version or say where vulnerability data is stored.
  */
-describe("deployed version", () => {
-  it("shows the server's version on the sign-in page", async () => {
+describe("sign-in page disclosure", () => {
+  it("does not request or display the server version", async () => {
+    const urls: string[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input);
+        urls.push(url);
         if (url === "/api/health") {
           return new Response(JSON.stringify({ status: "ok", version: "9.9.9-test", uptime: "1s" }), { status: 200 });
         }
@@ -26,19 +29,29 @@ describe("deployed version", () => {
     );
     window.history.replaceState({}, "", "/login");
     render(<Login />);
-    await waitFor(() => expect(screen.getByText("v9.9.9-test")).toBeInTheDocument());
+    await screen.findByLabelText("Username");
+    expect(urls).not.toContain("/api/health");
+    expect(screen.queryByText(/v9\.9\.9-test/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Clanker Guard · v/i)).not.toBeInTheDocument();
   });
 
-  it("renders a placeholder instead of a fake version when the server does not answer", async () => {
+  it("does not disclose that vulnerability data is stored on this machine", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => {
-        throw new TypeError("Failed to fetch");
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === "/api/auth/session") {
+          return new Response(
+            JSON.stringify({ authenticated: false, required: true, methods: { password: true, token: false } }),
+            { status: 200 },
+          );
+        }
+        return new Response("{}", { status: 200 });
       }),
     );
     window.history.replaceState({}, "", "/login");
     render(<Login />);
-    // No invented version: the placeholder is visibly not a release number.
-    await waitFor(() => expect(screen.getByText("v…")).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByLabelText("Username")).toBeInTheDocument());
+    expect(screen.queryByText(/keeps vulnerability data/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/on this machine only/i)).not.toBeInTheDocument();
   });
 });
