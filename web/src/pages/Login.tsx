@@ -1,7 +1,6 @@
 import { Eye, EyeOff, KeyRound, Loader2, LockKeyhole, Check } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { ApiError, api, getToken, setToken, type AuthSession } from "../lib/api";
-import { useAppVersion } from "../lib/version";
 import { navigate, useQueryParam } from "../lib/router";
 import { Brand } from "../components/Brand";
 import { RadarArt } from "../components/RadarArt";
@@ -38,7 +37,6 @@ export default function Login() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
-  const version = useAppVersion();
 
   useEffect(() => {
     let cancelled = false;
@@ -135,7 +133,6 @@ export default function Login() {
             ))}
           </ul>
         </div>
-        <p className="text-xs text-blue-200">Clanker Guard · v{version}</p>
       </aside>
 
       <main className="flex items-center justify-center px-4 py-10 animate-fade-in">
@@ -282,10 +279,6 @@ export default function Login() {
           )}
         </div>
 
-        <p className="mt-4 text-center text-xs text-muted">
-          Clanker Guard keeps vulnerability data on this machine only.
-        </p>
-        <p className="mt-1 text-center text-xs text-muted lg:hidden">v{version}</p>
       </div>
       </main>
     </div>

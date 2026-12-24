@@ -25,6 +25,8 @@ test.describe("password sign-in", () => {
     await expect(page.getByRole("heading", { name: "Sign in" })).toBeVisible();
     await expect(page.getByLabel("Username")).toBeVisible();
     await expect(page.getByRole('textbox', { name: 'Password' })).toBeVisible();
+    await expect(page.getByText(/keeps vulnerability data/i)).toHaveCount(0);
+    await expect(page.getByText(/Clanker Guard · v/i)).toHaveCount(0);
     // The dashboard data never renders while unauthenticated.
     await expect(page.getByRole("heading", { name: /^Overview$/i })).toHaveCount(0);
     expectNoIssues(issues);
