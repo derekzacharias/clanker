@@ -181,6 +181,7 @@ func (r *reporting) progress(st scan.Stage) {
 		TaskID: r.claim.TaskID, Attempt: r.claim.Attempt,
 		State: agentStateScanning, Phase: st.Name, Percent: st.Percent,
 		Message: st.Detail, Version: version, OS: osName(),
+		ManagedPatching: r.cfg.ManagedPatching,
 	}, false)
 	r.note(err)
 }

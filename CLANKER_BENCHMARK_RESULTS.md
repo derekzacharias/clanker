@@ -163,3 +163,38 @@ No index was added without a plan showing a full scan or temp sort it removes. `
 - No finding applicability, backport, Windows patch, evidence-completeness or remediation-closure rule was modified.
 - New permissions/routes tested by the route-inventory suite; metrics tests assert bounded labels and no sensitive values; pprof disabled default and admin-only tested.
 - Exact final test counts and CI results are updated in `docs/TESTING.md` after the full gate run.
+
+## Fix & Verify plan scale (0.16.0)
+
+Harness: `TestFixVerifyPlanScale` (`CLANKER_GUARD_FIXVERIFY_LOAD_TEST=1`,
+`CLANKER_GUARD_FIXVERIFY_SIZES=300,1000,10000`, 10 findings per endpoint; 100,000
+findings / 10,000 compatible actions at the largest size). 300 and 1,000 rows
+were measured after one warm request; 10,000 rows seeded 100,000 remediation
+items and its first summary populated the cached action index. Samples: 3.
+Raw output: `docs/quality/performance/fix-verify-scale-final.txt`.
+
+| Endpoints / findings / actions | Plan page p50/p95 | Filtered plan p50/p95 | Summary p50/p95 |
+|---|---|---|---|
+| 300 / 3,000 / 300 | 35.4 / 44.4 ms | 13.7 / 18.2 ms | 6.8 / 8.4 ms |
+| 1,000 / 10,000 / 1,000 | 23.9 / 24.5 ms | 24.3 / 28.6 ms | 10.1 / 10.3 ms |
+| 10,000 / 100,000 / 10,000 | 22.5 / 23.9 ms | 179.2 / 245.5 ms | 86.0 / 88.5 ms |
+
+Notes and trade-offs:
+
+- The server streams only the lightweight plan metadata from SQLite and builds
+  compact summaries for the action index; full guidance commands/evidence are
+  built only for the page returned (max 100 rows). The action summaries are
+  memoized per server process keyed by a trigger-maintained remediation revision
+  and the analyst overlay hash; any remediation insert/update/delete or analyst
+  correction invalidates the cache. Filtered requests recompute summaries only
+  over matching cached findings.
+- Cost moved to the first request after a write and to seeding: inserting
+  100,000 synthetic items with the revision trigger took ~47 s in this
+  test environment (the single-row trigger update executes per row). Real report
+  ingestion remains batched/transactional; this is documented as a performance
+  backlog opportunity (replace per-row trigger with explicit store-level revision
+  bump if ingest overhead becomes material).
+- Single-request verification evaluation/receipt creation for an 80-finding
+  action is covered by `TestVerificationAcceptanceScenario77Verified2Still1Inconclusive`
+  (80 receipts, 96.25% verification rate, partial verification) and remains
+  sub-second in unit tests.

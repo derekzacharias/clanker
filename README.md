@@ -146,13 +146,13 @@ installers are published at
 # verifies the published SHA-256 and signature, enrolls, scans and reports back
 # (paste the command from Fleet: it carries --server and the
 # enrollment token for your dashboard)
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.sh \
-  | bash -s -- --version 0.4.32 --server http://<dashboard>:8787 --enroll-token <token> --watch
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.sh \
+  | bash -s -- --version 0.5.0 --server http://<dashboard>:8787 --enroll-token <token> --watch
 
 # Windows (PowerShell)
-iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.ps1 `
+iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.ps1 `
   -OutFile "$env:TEMP\install-agent.ps1" -UseBasicParsing
-& "$env:TEMP\install-agent.ps1" -Version 0.4.32 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
+& "$env:TEMP\install-agent.ps1" -Version 0.5.0 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
 ```
 
 An installed endpoint enrolls once (exchanging the enrollment token for its own
@@ -176,20 +176,39 @@ agent holds a request open, so a scan starts the moment it is requested and the
 dashboard can tell online (reachable) from offline (unreachable) — while the server
 still never connects to the endpoint. A request for an endpoint with no watcher is
 queued and can be withdrawn from the dashboard.
+Agent 0.5.0 adds explicit managed-patching participation, off by default. After installing 0.5.0, opt an endpoint in and restart its agent service:
+
+```bash
+clanker-guard-agent managed-patching enable
+# Linux/macOS user service: systemctl --user restart clanker-guard-agent.service
+# Windows service: Restart-Service ClankerGuardAgent
+```
+
 Point the dashboard at the same host to show these commands in Fleet:
 
 ```bash
 # the dashboard advertises cmd.Version as the agent version, so stamp it to match
 # the published tag when building (a default build reports "dev")
-go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.15.72" -o bin/clanker .
+go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.16.1" -o bin/clanker .
 
-CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32 \
+CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0 \
   clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist
 ```
 
 See [docs/VULN.md](docs/VULN.md) for architecture, accuracy rules, coverage limits,
 the confidence model and the roadmap. Planned work lives in
 [docs/BACKLOG.md](docs/BACKLOG.md); deployment in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md).
+
+## Fix & Verify workflow
+
+Clanker Guard now follows the remediation loop **Scan → Prioritize → Review fix → Apply → Verify → Proof**.
+The primary navigation is **Overview → Assets → Scans → Findings → Fix & Verify → Fleet → Administration**. Fleet keeps its existing agent-management page; Assets and Fleet remain separate on purpose.
+
+- **Fix & Verify** replaces the old Remediation work queue as the default workflow and is **automation-first**. Its **Fix Plan** groups compatible findings into one exact corrective action per asset (for example one package upgrade or one Windows cumulative update) and shows impact, restart requirements, evidence and the exact update. For ready actions on opted-in endpoints, the primary action is **Patch with agent**: an administrator selects actions (or chooses **Automate all ready**), confirms one maintenance window, and the server schedules a canary campaign that applies updates through endpoint agents and queues verification scans automatically. Manual commands, **Record external fix** and **Rescan** remain available as a secondary fallback and never resolve findings on their own; no assignment or ticket is required.
+- **Verification** turns the next complete assessment into one of three durable outcomes per targeted finding — **Verified**, **Still present** or **Inconclusive** — with immutable receipts. Install success, a closed ticket, a changed version alone, an incomplete scan, a suppression or a risk acceptance never resolves a finding. A later complete report is required.
+- **Exceptions** manages time-boxed risk acceptances and false positives. **Team Queue** keeps ownership, assignment, SLA and optional GitHub/GitLab ticketing for organisations that need enterprise routing; ticketing is disabled by default and core Fix & Verify never calls a ticket provider.
+- **Proof & reporting** answers how many findings were verified, how many remain, how many need additional evidence, which systems need a reboot or intervention, and the median time from detection to verified receipt.
+- **Managed endpoint patch execution** is **disabled by default** on the server. When enabled explicitly (`--enable-managed-patch-execution` or `CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1`) and an endpoint agent (0.5.0+) opts in (`clanker-guard-agent managed-patching enable`), an administrator can approve a maintenance window and reboot policy for a deterministic campaign. The agent receives only validated package/update identities, runs fixed platform adapters (Debian/Ubuntu apt, Rocky/RHEL dnf, Windows cumulative updates), verifies the installed state, and opens automatic post-install verification. Campaigns add canary/ordered batches, concurrency limits, stop-on-failure, safe cancel/retry and controlled rollback. Saved scheduling defaults live under **Administration → Patch automation**; one explicit administrator approval is still required per campaign. See [CLANKER_PATCH_MANAGEMENT_ARCHITECTURE.md](CLANKER_PATCH_MANAGEMENT_ARCHITECTURE.md) and [CLANKER_FIX_VERIFY_IMPLEMENTATION_PLAN.md](CLANKER_FIX_VERIFY_IMPLEMENTATION_PLAN.md).
 
 ## Install
 

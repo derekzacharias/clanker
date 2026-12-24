@@ -89,4 +89,13 @@ if python3 "$ROOT/scripts/backup-intel.py" --db "$TMP/missing.db" --out-dir "$TM
 fi
 ok
 
+# 7. Managed patch execution is passed to the container only on explicit opt-in.
+out="$(bash "$ROOT/scripts/deploy-docker4.sh" --dry-run --allow-dirty --skip-tests --version 9.9.9 --release-base "$BASE" 2>&1)" ||
+  fail "managed patch default dry-run failed: $out"
+printf '%s' "$out" | grep -q -- "CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION" && fail "managed execution enabled without opt-in: $out"
+out="$(bash "$ROOT/scripts/deploy-docker4.sh" --dry-run --allow-dirty --skip-tests --version 9.9.9 --release-base "$BASE" --enable-managed-patch-execution 2>&1)" ||
+  fail "managed patch opt-in dry-run failed: $out"
+printf '%s' "$out" | grep -q -- "-e CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1" || fail "managed execution opt-in missing from container args: $out"
+ok
+
 echo "${PASS} deploy exposure checks passed"

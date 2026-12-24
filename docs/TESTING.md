@@ -45,37 +45,76 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `scans.spec.ts` | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
 | `scan-selection.spec.ts` | Endpoint Scan target selector at **300 / 1,000 / 10,000 assets**: server pagination, filtering, sorting, cross-page quick selection, selection persistence, exact batch submission bodies, IP/severity/connectivity filters and an explicit target-load error state |
 | Performance harnesses (Go; opt-in workloads) | `TestReadModelScale` (100–10k endpoints / 100k findings read SLO), `TestScanBatchAndTargetsScale` (100–10k durable batch queue/status/targets), `TestAgentFleetSteadyState` (10k check-in/claim), microbenchmarks for assessment/batch/status, and the SQLite query-plan/read-pool/index tests. Results: [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md). |
+| `fix-verify.spec.ts` | Fix & Verify five interactive summary cards/navigation; grouped plan review with guidance/preflight/dry-run/findings; Record external fix + queued rescan (never resolution); automatic verification receipt/proof; exceptions return to plan; optional Team Queue hides ticket controls when no provider is configured; automation-first campaign UI covered by Vitest + Go API tests |
 | `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
-| `settings.spec.ts` | four tabs; policy persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback |
+| `settings.spec.ts` | settings tabs and persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback; patch automation policy defaults covered by Vitest |
 | `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
 | `improvement.spec.ts` | quality metrics + sample caveats; proposal evidence/fixtures/audit trail; approve → deploy → rollback with backend confirmation; rejection requires a written reason |
 | `ask.spec.ts` | grounded answers with citations, no privileged requests, improvement questions, Escape + focus return |
 | `a11y.spec.ts` | axe (WCAG 2.2 AA tags) on all 12 pages + the finding panel, zero serious/critical; skip link; keyboard navigation; dialog focus trap; keyboard-operable filters; table headers + captions |
-| `responsive.spec.ts` | 1920/1366/768/390/320 × five pages: no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
+| `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Fix & Verify): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-23, server `0.15.72`, agent `0.4.32`):
+Latest local results (2026-12-24, server `0.16.1`, agent `0.5.0`):
 
-- **Go:** all packages pass (`go test ./... -count=1`), including the new
-  durable scan-batch/status/cancel/retry tests, read-pool concurrency test,
-  performance metrics/pprof tests, 450-package batch-vs-single equivalence tests,
-  and the 300 / 1,000 / 10,000 target/batch tests.
-- **Web unit tests:** **41 files / 184 tests passed** (`npx vitest run --maxWorkers=2`),
-  including the bulk-selection, single-request durable batch status, bounded
-  batch-chunk, scan target and URL-filter/debounce tests.
-- **Playwright Chromium full suite:** **162 passed, 0 skipped** (including the
-  scan-selection cases at 300, 1,000 and 10,000 assets, exact submitted target
-  sets, filter/sort selection persistence and target-load error).
-- **Performance harnesses (opt-in):** read-model 100 / 300 / 1,000 / 5,000 / 10,000
-  endpoint runs, scan-batch scale 100–10,000, assessment/batch/status benchmarks
-  and 10,000-agent steady state were executed; before/after results are recorded
-  in [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md) and
-  `docs/quality/performance/`.
-- TypeScript/lint (`npm run lint`), production build and docs/version consistency
-  passed locally; `go vet`, gosec, race detection, shell installer/deploy/workflow
-  checks and the full Chromium/Firefox/WebKit matrix run in CI.
-- CI runs the complete browser suite for Chromium, Firefox and WebKit; see the
-  latest green PR/master run for the current browser matrix evidence.
+- **Go:** `go test -count=1 ./internal/vuln/... ./cmd/clanker-guard-agent` passed,
+  including: `regex`/`remediate` acceptance scenario (80 findings → 77 verified,
+  2 still present at a changed version, 1 inconclusive; 96.25% rate; partial
+  classification; 80 receipts), incomplete-scope non-resolution, manual receipt,
+  false-positive Edge 0-action/0-receipt regression, `patchplan` platform/version/
+  supersedence tests, managed operation disabled-by-default/opt-in/approval/
+  execution/verification/campaign-stop/cancel-retry-rollback tests, the new
+  automation-first campaign-from-actions/policy tests (explicit failure on
+  ineligible endpoint, scope skipping/reporting, policy save/validation, canary
+  concurrency), retention protection for receipt-referenced reports, API
+  contract/permission tests and the existing scanner/agent/fleet/improvement/
+  ticketing suites.
+- **Web unit tests:** **43 files / 194 tests passed** (`npx vitest run --maxWorkers=2`),
+  including the new Fix & Verify plan/detail/apply/rescan/verification/exceptions/
+  team-queue/managed-update tests, automation-first campaign creation from
+  selected/scope actions, patch-policy settings, and embedded Ownership heading
+  accessibility; TypeScript lint and production build pass.
+- **Playwright Chromium targeted validation:** `fix-verify.spec.ts` 3/3 and
+  `settings.spec.ts` 7/7 passed; `a11y.spec.ts` 22/23 passed with the sole Team
+  Queue duplicate-h1 failure fixed and verified by a targeted 1/1 pass.
+- **Race and static gates:** targeted `go test -race` passed for `api` managed/
+  Fix & Verify/permission/contract tests; `go vet`, `gofmt -s`, TypeScript lint,
+  production build, `scripts/check-docs-consistency.sh` and
+  `scripts/deploy-docker4.test.sh` (8 checks including managed-execution opt-in)
+  passed locally.
+- **Performance harness (opt-in, measured):** `TestFixVerifyPlanScale` at
+  300 / 1,000 / 10,000 endpoints (100,000 findings) passed its SLOs:
+  10,000 endpoints → plan page p95 23.9 ms, filtered plan p95 245.5 ms, summary
+  p95 88.5 ms; raw output in `docs/quality/performance/fix-verify-scale-final.txt`
+  and [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md).
+  Existing read-model/scan-batch/agent harnesses remain in
+  `scripts/loadtest-read-model.sh` and now include the Fix Plan scale test.
+- **Agent release:** agent 0.5.0 built/signed with the release key; all 18
+  assets published at `v0.5.0`; local `sha256sum -c SHA256SUMS` and raw Ed25519
+  signature verification passed; published `SHA256SUMS`, raw signature and both
+  installer URLs returned 200.
+- **Managed execution live deployment (2026-12-24):** server `0.16.1` was
+  deployed to docker4 with `--enable-managed-patch-execution` and release base
+  `v0.5.0`; pre-upgrade backup was verified `0600` + `integrity_check ok`.
+  `https://clanker.securenetworks.cloud/api/health` returned 200 with version
+  `0.16.1`, `/api/ready` reported ready, `/login` returned 200, and unauthenticated
+  `/api/agents` and `/api/patch/status` returned 401. Container environment
+  confirmed `CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1` and release base
+  `v0.5.0`.
+- **Fleet opt-in:** all six enrolled endpoints — `debian13clanker`,
+  `ubuntu2204clankertest`, `rocky9clanker`, `WIN-PH8JD1L5MM9` (Windows Server
+  2019), `windows11clankertest` and `Windows11ClankerTestVuln` — report agent
+  `0.5.0`, `managed_patching=true`, the same agent IDs, and fresh heartbeats. A
+  pre-existing duplicate-h1 issue on Team Queue (FixVerify header + Ownership)
+  was fixed by rendering the embedded Ownership heading as `h2`.
+- **Not executed live:** no administrator-approved package/KB patch operation
+  was executed against the production fleet during this rollout; adapter
+  execution and full campaign/verification flows are covered by Go tests with a
+  fake command runner and HTTP agents. The live server and endpoints are
+  enabled and opted in, ready for an administrator-approved campaign.
+- CI runs `go vet`, race detector, gosec, full Go tests, Windows PowerShell
+  installer checks, frontend build/lint/tests, docs consistency, shell gates and
+  the complete Chromium/Firefox/WebKit browser matrix.
 
 ## 3. Defects found and fixed
 

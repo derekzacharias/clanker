@@ -6,12 +6,15 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
+	"runtime"
 	"strings"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
 
@@ -28,6 +31,7 @@ func cmdWatch(args []string) int {
 	once := fs.Bool("once", false, "claim and run at most one task, then exit")
 	configPath := fs.String("config", "", "agent enrollment config path")
 	lockWait := fs.Duration("lock-wait", 0, "wait up to this long for a previous watcher to exit before giving up")
+	managedPatching := fs.Bool("managed-patching", false, "explicitly enable administrator-approved managed patch operations on this endpoint")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}
@@ -64,6 +68,12 @@ func cmdWatch(args []string) int {
 		return 4
 	}
 	defer unlock()
+	if *managedPatching && !cfg.ManagedPatching {
+		cfg.ManagedPatching = true
+		if err := agent.SaveConfig(*configPath, cfg); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: could not save managed-patching participation: "+err.Error())
+		}
+	}
 	// A replacement watcher may acquire the lock after the previous process
 	// exited without consuming its handover marker. Clear any stale marker now
 	// that we own the enrollment; ConsumeRestartRequest below handles requests
@@ -99,7 +109,7 @@ func cmdWatch(args []string) int {
 	// unreachable the claim loop retries the announcement later.
 	versionAnnounced := false
 	announceCtx, announceCancel := context.WithTimeout(ctx, 10*time.Second)
-	if err := client.Checkin(announceCtx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version}); err == nil {
+	if err := client.Checkin(announceCtx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching}); err == nil {
 		versionAnnounced = true
 	}
 	announceCancel()
@@ -162,7 +172,7 @@ func cmdWatch(args []string) int {
 		// Fallback announcement when the startup check-in failed because the
 		// server was unreachable: retry once the claim loop reconnects.
 		if !versionAnnounced && task == nil {
-			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version}); err == nil {
+			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching}); err == nil {
 				versionAnnounced = true
 			}
 		}
@@ -253,6 +263,10 @@ var (
 // uploaded even when the scan was incomplete, so partial evidence is kept, but
 // the task only succeeds when the stored report declares complete coverage.
 func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
+	if task.Kind == "patch" {
+		runPatchTask(ctx, cfg, task, configPath)
+		return
+	}
 	agent.AppendLog("task %s: starting scan", task.ID)
 	fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
 	client := agent.New(cfg.Server, cfg.Token)
@@ -304,6 +318,96 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath
 	}
 	printSummary(res)
 	agent.AppendLog("task %s: %s", task.ID, rep.claim.Note)
+}
+
+// runPatchTask executes one explicitly authorized structured patch operation.
+// The endpoint must report managed-patching participation; otherwise the task
+// is refused and reported failed without running any command.
+func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
+	client := agent.New(cfg.Server, cfg.Token)
+	result := patchwire.Result{OperationID: "", TaskID: task.ID, Attempt: task.Attempts, Status: "failed", CompletedAt: time.Now().UTC()}
+	fail := func(note string) {
+		result.Note = note
+		result.Healthy = false
+		reportCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		if err := client.CompletePatchResult(reportCtx, task.ID, task.Attempts, result); err != nil {
+			agent.AppendLog("task %s: patch failure delivery: %v", task.ID, err)
+		}
+	}
+	if !cfg.ManagedPatching {
+		fail("this endpoint has not explicitly enabled managed patching")
+		return
+	}
+	if task.Patch == nil {
+		fail("patch task is missing its authorized operation")
+		return
+	}
+	op := *task.Patch
+	result.OperationID = op.ID
+	agent.AppendLog("task %s: starting managed operation %s (%s %s)", task.ID, op.ID, op.Kind, op.Manager)
+	pulseCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-pulseCtx.Done():
+				return
+			case <-ticker.C:
+				ping, cancel := context.WithTimeout(pulseCtx, 5*time.Second)
+				_ = client.Checkin(ping, agent.Status{
+					State: agentStateScanning, TaskID: task.ID, Attempt: task.Attempts, Heartbeat: true,
+					ManagedPatching: cfg.ManagedPatching,
+				})
+				cancel()
+			}
+		}
+	}()
+	res := agent.RunPatchOperation(ctx, op, agent.PatchOptions{})
+	res.OperationID, res.TaskID, res.Attempt = op.ID, task.ID, task.Attempts
+	if res.CompletedAt.IsZero() {
+		res.CompletedAt = time.Now().UTC()
+	}
+	reportCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var sendErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if sendErr = client.CompletePatchResult(reportCtx, task.ID, task.Attempts, res); sendErr == nil {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			attempt = 3
+		case <-time.After(time.Duration(attempt+1) * time.Second):
+		}
+	}
+	if sendErr != nil {
+		agent.AppendLog("task %s: patch result delivery: %v", task.ID, sendErr)
+		return
+	}
+	agent.AppendLog("task %s: managed operation %s %s: %s", task.ID, op.ID, res.Status, res.Note)
+	fmt.Fprintf(os.Stderr, "task %s: managed operation %s %s\n", task.ID, op.ID, res.Status)
+	// Automatic reboot is off by default and only possible when the approved
+	// operation explicitly allowed it. The result is delivered before restarting.
+	if res.Status == "done" && res.RestartPending && op.AllowReboot {
+		rebootWithFixedCommand(ctx)
+	}
+}
+
+func rebootWithFixedCommand(ctx context.Context) {
+	var cmd *exec.Cmd
+	if runtime.GOOS == "windows" {
+		cmd = exec.CommandContext(ctx, "shutdown.exe", "/r", "/t", "30", "/c", "Clanker Guard managed patch reboot")
+	} else {
+		cmd = exec.CommandContext(ctx, "shutdown", "-r", "+1")
+	}
+	if err := cmd.Run(); err != nil {
+		agent.AppendLog("managed reboot command failed: %v", err)
+	} else {
+		agent.AppendLog("managed reboot scheduled by approved reboot policy")
+	}
 }
 
 // shouldPullIntel decides whether the watcher refreshes the intelligence
@@ -363,6 +467,7 @@ func heartbeatTask(ctx context.Context, client *agent.Client, cfg agent.Config, 
 			ping, cancel := context.WithTimeout(ctx, 5*time.Second)
 			err := client.Checkin(ping, agent.Status{
 				State: agentStateScanning, TaskID: task.ID, Attempt: task.Attempts, Heartbeat: true,
+				ManagedPatching: cfg.ManagedPatching,
 			})
 			cancel()
 			if err == nil {

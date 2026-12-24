@@ -42,15 +42,23 @@ test.describe("P2 state consistency", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
   });
 
-  test("remediation tabs and overdue filter survive reload", async ({ page }) => {
-    await page.goto("/remediation?tab=upgrades&overdue=1");
-    await expect(page.getByRole("tab", { name: /By upgrade/ })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("button", { name: /Overdue only/ })).toBeVisible();
+  test("Fix & Verify tabs, lane filter and page survive reload", async ({ page }) => {
+    await page.goto("/fix-verify?tab=fix-plan&readiness=ready&page=1");
+    await expect(page.getByRole("tab", { name: /Fix Plan/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByLabel("Filter fix plan lane")).toHaveValue("ready");
     await page.reload();
-    await expect(page.getByRole("tab", { name: /By upgrade/ })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("button", { name: /Overdue only/ })).toBeVisible();
-    await page.getByRole("tab", { name: /^Queue/ }).click();
-    await expect.poll(() => new URL(page.url()).search).not.toContain("tab=upgrades");
+    await expect(page.getByRole("tab", { name: /Fix Plan/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByLabel("Filter fix plan lane")).toHaveValue("ready");
+    await page.getByRole("tab", { name: /Verification/ }).click();
+    await expect.poll(() => new URL(page.url()).search).toContain("tab=verification");
+    await expect(page.getByRole("heading", { name: "Proof & reporting" })).toBeVisible();
+    await page.getByRole("tab", { name: /Team Queue/ }).click();
+    await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveAttribute("aria-selected", "true");
+    // Legacy bookmarks keep working and land in Fix & Verify.
+    await page.goto("/remediation");
+    await expect(page.getByRole("heading", { level: 1, name: "Fix & Verify" })).toBeVisible();
+    await page.goto("/ownership");
+    await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveAttribute("aria-selected", "true");
   });
 
   test("revoking an endpoint requires a confirmation naming the target", async ({ page }) => {
@@ -75,11 +83,11 @@ test.describe("P2 state consistency", () => {
     await expect(page.getByRole("row", { name: new RegExp(endpoint.host) })).toHaveCount(0);
   });
 
-  test("overview shows an explicit error instead of zero counts when remediation fails", async ({ page }) => {
-    await page.route("**/api/remediation/summary", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "remediation store offline", code: "unavailable" }) }));
+  test("overview shows an explicit error instead of zero counts when Fix & Verify fails", async ({ page }) => {
+    await page.route("**/api/fix-verify/summary", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "fix verify store offline", code: "unavailable" }) }));
     await page.goto("/");
     await expect(page.getByText(/Some overview data could not be loaded/i)).toBeVisible();
-    await expect(page.getByText(/remediation store offline/i).first()).toBeVisible();
+    await expect(page.getByText(/fix verify store offline/i).first()).toBeVisible();
     await expect(page.getByText(/unknown \(—\), not zero/i)).toBeVisible();
   });
 });

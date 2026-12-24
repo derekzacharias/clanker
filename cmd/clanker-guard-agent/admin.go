@@ -38,16 +38,17 @@ type adminStatus struct {
 		Running   bool   `json:"running"`
 		Detail    string `json:"detail,omitempty"`
 	} `json:"service"`
-	Server        string           `json:"server,omitempty"`
-	TLS           string           `json:"tls"`
-	Heartbeat     *agent.Heartbeat `json:"heartbeat,omitempty"`
-	HeartbeatAgeS int64            `json:"heartbeat_age_seconds,omitempty"`
-	LastReportID  string           `json:"last_report_id,omitempty"`
-	LastReportAt  string           `json:"last_report_at,omitempty"`
-	Queue         agent.QueueState `json:"queue"`
-	PendingTasks  string           `json:"pending_tasks"` // "n/a while not watching"
-	Overall       string           `json:"overall"`
-	ExitCode      int              `json:"exit_code"`
+	Server          string           `json:"server,omitempty"`
+	ManagedPatching bool             `json:"managed_patching"`
+	TLS             string           `json:"tls"`
+	Heartbeat       *agent.Heartbeat `json:"heartbeat,omitempty"`
+	HeartbeatAgeS   int64            `json:"heartbeat_age_seconds,omitempty"`
+	LastReportID    string           `json:"last_report_id,omitempty"`
+	LastReportAt    string           `json:"last_report_at,omitempty"`
+	Queue           agent.QueueState `json:"queue"`
+	PendingTasks    string           `json:"pending_tasks"` // "n/a while not watching"
+	Overall         string           `json:"overall"`
+	ExitCode        int              `json:"exit_code"`
 }
 
 func buildAdminStatus(cfg agent.Config) (adminStatus, error) {
@@ -66,6 +67,7 @@ func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 	st.Registered = cfg.AgentID != ""
 	st.AgentID = cfg.AgentID
 	st.Server = cfg.Server
+	st.ManagedPatching = cfg.ManagedPatching
 	queueConfig := config
 	if queueConfig == "" {
 		queueConfig = agent.ConfigPath()
@@ -336,6 +338,7 @@ func cmdConfig(args []string) int {
 	fmt.Printf("transport:     %s\n", map[bool]string{true: "https", false: "plain http"}[!s.AllowInsecureHTTP || strings.HasPrefix(s.Server, "https://")])
 	fmt.Printf("auto update:   %v\n", s.AutoUpdate)
 	fmt.Printf("pull intel:    %v\n", s.PullIntel)
+	fmt.Printf("managed patch: %v\n", cfg.ManagedPatching)
 	fmt.Printf("enrolled at:   %s\n", s.EnrolledAt.UTC().Format(time.RFC3339))
 	return agent.ExitOK
 }

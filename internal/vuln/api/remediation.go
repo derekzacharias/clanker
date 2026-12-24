@@ -128,6 +128,14 @@ func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSou
 	if merr := s.ensureReadModel(ctx); merr != nil {
 		return reopened, remediated, fmt.Errorf("refresh read model: %w", merr)
 	}
+	// Managed patch operations derive their final state from remediation
+	// verification receipts; advance campaigns once a report settles them.
+	if s.patchops != nil {
+		if _, perr := s.patchops.SyncActionStates(ctx); perr != nil {
+			s.log.Warn("sync managed patch operation states", "report", rep.ReportID, "err", perr)
+		}
+		s.runPatchQueue(ctx)
+	}
 	return reopened, remediated, nil
 }
 
@@ -472,7 +480,7 @@ func (s *Server) handleRemediationSummary(w http.ResponseWriter, r *http.Request
 		"policy":    s.currentPolicy(r),
 		// Nothing can be executed yet: the agent has no remediation action, and the
 		// dashboard says so rather than offering a button that cannot work.
-		"automation": map[string]any{"enabled": false, "reason": "automated remediation is not implemented in this build"},
+		"automation": map[string]any{"enabled": false, "reason": "managed endpoint patch execution is disabled by default; apply updates manually and record them in Fix & Verify"},
 	})
 }
 
@@ -640,7 +648,7 @@ func (s *Server) handleRemediationVerify(w http.ResponseWriter, r *http.Request)
 			return
 		}
 	}
-	updated, err := s.remediate.MarkVerified(r.Context(), item.ID, rec.ID)
+	updated, err := s.remediate.MarkVerifiedWithReceipt(r.Context(), item.ID, rec.ID, "manual", s.actorName(r))
 	if err != nil {
 		if errors.Is(err, remediate.ErrNotFound) {
 			writeError(w, http.StatusNotFound, "not_found", "no such remediation item")

@@ -21,8 +21,9 @@ go test ./internal/vuln/... ./cmd/...
 cd web && npm run build && cd ..
 
 # 2. deploy to docker4 (builds static binary + UI, ships, restarts, verifies)
-./scripts/deploy-docker4.sh --version 0.15.72 \
-    --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32
+./scripts/deploy-docker4.sh --version 0.16.1 \
+    --release-base https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0 \
+    --enable-managed-patch-execution
 
 # 3. verify from the inside and the outside
 curl -sS http://127.0.0.1:8787/api/health
@@ -39,7 +40,7 @@ version you asked for, `/login` is 200 and `/api/agents` is 401. It can also do
 steps 2–4 in one go:
 
 ```bash
-./scripts/deploy-docker4.sh --version 0.15.72 --commit "fix: ..." --push
+./scripts/deploy-docker4.sh --version 0.16.1 --commit "fix: ..." --push
 ```
 
 ## What the container is
@@ -95,6 +96,17 @@ The dashboard is internet-facing, so four things matter:
 4. **Proxy settings that must stay on:** *Force SSL*, *HTTP/2* (optional), *Block
    common exploits*, and **no caching for `/api/*`** (a cached 401 or stale JSON
    will confuse both the UI and agents). Websockets are not used.
+
+## Managed patch execution
+
+Managed endpoint patch execution is off by default. Deployments that intentionally use the automated patch workflow pass `--enable-managed-patch-execution` (or set `CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1`). Even when enabled, an operation cannot run unless:
+
+1. the action comes from a ready, deterministic Fix Plan on Debian/Ubuntu, Rocky/RHEL or Windows cumulative updates with a validated package/version or KB identity;
+2. an active endpoint agent explicitly opted in with `clanker-guard-agent managed-patching enable` and reports participation on check-in;
+3. an administrator approved a maintenance window and reboot policy (directly for one action, or through one campaign approval);
+4. the window is open and global/campaign concurrency limits allow it.
+
+Use **Administration → Patch automation** to save default window length, preferred UTC start, concurrency, canary size and reboot policy. These defaults only pre-fill the approval form; each campaign still requires explicit administrator approval. Campaigns run canary batches first, require each batch to verify before the next starts, stop later batches on failed health/verification, and create immutable verification receipts from the automatic post-install scans. Keep `--trusted-proxies` and the reverse-proxy HTTPS setup above in place; agent credentials remain per-endpoint and patch results are authenticated by the agent bearer token.
 
 ## Sessions and tokens
 

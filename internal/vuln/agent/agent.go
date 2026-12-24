@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/securefile"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 )
 
 // ErrNotEnrolled means the agent has no config: purely local operation.
@@ -47,7 +48,7 @@ const ProtocolVersion = 1
 // Capabilities lists optional protocol behaviours implemented by this build.
 // The server may ignore unknown capabilities; the header is diagnostic and
 // lets operators see what an endpoint supports.
-const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version"
+const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching"
 
 // Config is the on-disk enrollment. Token is a per-agent bearer credential.
 type Config struct {
@@ -81,6 +82,10 @@ type Config struct {
 	PullIntel bool `json:"pull_intel,omitempty"`
 	// LastIntelPull is when the watcher last pulled the snapshot.
 	LastIntelPull time.Time `json:"last_intel_pull,omitempty"`
+	// ManagedPatching is explicit endpoint participation in administrator-approved
+	// managed patch operations. Off by default; a scan-only agent never accepts a
+	// patch task.
+	ManagedPatching bool `json:"managed_patching,omitempty"`
 }
 
 // loopback reports whether the URL host is this machine.
@@ -221,17 +226,18 @@ func RemoveConfig(path string) error {
 
 // Status is what the agent reports about itself.
 type Status struct {
-	TaskID    string `json:"task_id,omitempty"`
-	Attempt   int    `json:"attempt,omitempty"`
-	Heartbeat bool   `json:"heartbeat,omitempty"`
-	Probe     bool   `json:"probe,omitempty"`
-	State     string `json:"state"`
-	Phase     string `json:"phase,omitempty"`
-	Percent   int    `json:"percent"`
-	Message   string `json:"message,omitempty"`
-	Findings  int    `json:"findings"`
-	Version   string `json:"version,omitempty"`
-	OS        string `json:"os,omitempty"`
+	TaskID          string `json:"task_id,omitempty"`
+	Attempt         int    `json:"attempt,omitempty"`
+	Heartbeat       bool   `json:"heartbeat,omitempty"`
+	Probe           bool   `json:"probe,omitempty"`
+	State           string `json:"state"`
+	Phase           string `json:"phase,omitempty"`
+	Percent         int    `json:"percent"`
+	Message         string `json:"message,omitempty"`
+	Findings        int    `json:"findings"`
+	Version         string `json:"version,omitempty"`
+	OS              string `json:"os,omitempty"`
+	ManagedPatching bool   `json:"managed_patching,omitempty"`
 }
 
 // Ack is the server's answer to an ingested report.
@@ -479,6 +485,8 @@ type Task struct {
 	// Attempts identifies this claim: the server echoes it back on completion
 	// so an outcome from an obsolete claim cannot be accepted.
 	Attempts int `json:"attempts,omitempty"`
+	// Patch is populated only for an explicitly authorized managed patch task.
+	Patch *patchwire.Operation `json:"patch,omitempty"`
 }
 
 // ClaimTask returns the next queued task, or nil when there is nothing to do.
@@ -574,6 +582,16 @@ func (c *Client) CompleteTaskAttempt(ctx context.Context, taskID string, attempt
 		ReportID string `json:"report_id"`
 	}{TaskID: taskID, Attempt: attempt, Status: status, Note: note, ReportID: reportID}
 	return c.post(ctx, "/api/agents/tasks/complete", body, nil, nil)
+}
+
+// CompletePatchResult reports the structured outcome of a managed patch task.
+func (c *Client) CompletePatchResult(ctx context.Context, taskID string, attempt int, result patchwire.Result) error {
+	body := struct {
+		TaskID  string           `json:"task_id"`
+		Attempt int              `json:"attempt"`
+		Result  patchwire.Result `json:"result"`
+	}{TaskID: taskID, Attempt: attempt, Result: result}
+	return c.post(ctx, "/api/agents/patch-result", body, nil, nil)
 }
 
 func (c *Client) authorize(req *http.Request) {

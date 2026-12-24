@@ -43,6 +43,10 @@ func requiredPermission(r *http.Request) auth.Permission {
 		// The exact path and every child route are covered so new settings
 		// endpoints inherit admin instead of falling through to operator.
 		return auth.PermAdmin
+	case strings.HasPrefix(path, "/api/patch/"):
+		// Approval, cancellation, retry, rollback and campaign creation are
+		// administrator actions. Read routes are handled above.
+		return auth.PermAdmin
 	case path == "/api/remediation/policy":
 		// SLA and routing policy changes affect the whole fleet.
 		return auth.PermAdmin

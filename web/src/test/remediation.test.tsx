@@ -4,10 +4,10 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import Remediation from "../pages/Remediation";
 
 /**
- * The remediation queue answers "who owes what, by when". These assertions pin the
- * parts an operator relies on: triage is visible as unassigned (never silently
- * routed), overdue is called out, assignment posts the change, and the page never
- * implies automated execution exists.
+ * The legacy /remediation route now opens Fix & Verify. The optional Team Queue tab
+ * keeps the enterprise workflow assertions: triage is visible as unassigned (never
+ * silently routed), overdue is called out, assignment posts the change, and the page
+ * never implies automated execution exists.
  */
 const summary = {
   summary: {
@@ -50,9 +50,27 @@ function mockApi() {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+    if (url.startsWith("/api/fix-verify/summary")) return json({
+      cards: [
+        { id: "ready", label: "Ready to patch", count: 1, actions: 1, hint: "" },
+        { id: "investigation", label: "Needs investigation", count: 1, actions: 1, hint: "" },
+        { id: "waiting", label: "Waiting for verification", count: 0, actions: 0, hint: "" },
+        { id: "verified", label: "Verified recently", count: 0, actions: 0, hint: "" },
+        { id: "accepted", label: "Accepted risk", count: 0, actions: 0, hint: "" },
+      ],
+      totals: { waiting_for_verification: 0, verified_recently: 0, verified_window_days: 30, accepted_risk: 0, resolved: 0, false_positive: 0, actions_waiting: 0 },
+      generated: new Date().toISOString(),
+      automation: { enabled: false, reason: "managed endpoint patch execution is disabled by default" },
+    });
+    if (url.startsWith("/api/fix-verify/plan")) return json({ items: [], total: 0, page: 1, page_size: 20, pages: 1, generated: new Date().toISOString() });
+    if (url.startsWith("/api/access/me")) return json({ authenticated: true, username: "dana", role: "operator", permissions: { read: true, write: true, admin: false }, accounts: 1 });
+    if (url.startsWith("/api/session")) return json({ username: "dana", role: "operator" });
     if (url.startsWith("/api/remediation/summary")) return json(summary);
+    if (url.startsWith("/api/remediation/groups")) return json({ items: [], total: 0, findings: 0 });
     if (url.startsWith("/api/remediation/") && init?.method === "PATCH") return json({ item: items[0] });
     if (url.startsWith("/api/remediation")) return json({ items, total: items.length });
+    if (url.startsWith("/api/ownership")) return json({ items: [], total: 0 });
+    if (url.startsWith("/api/integrations/ticketing/providers")) return json({ items: [], total: 0 });
     return json({});
   });
   vi.stubGlobal("fetch", fetchMock);
@@ -64,9 +82,11 @@ beforeEach(() => {
 });
 
 describe("remediation queue", () => {
-  it("shows owners, states, overdue work and the triage item", async () => {
+  it("shows owners, states, overdue work and the triage item in the optional team queue", async () => {
     mockApi();
     render(<Remediation />);
+    expect(await screen.findByRole("heading", { name: "Fix & Verify" })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("tab", { name: /Team Queue/i }));
 
     const table = await screen.findByRole("table", { name: /Remediation work items/i });
     const routed = within(table).getByRole("row", { name: /CVE-2026-1/ });
@@ -78,13 +98,14 @@ describe("remediation queue", () => {
     expect(within(triage).getByText(/overdue/i)).toBeInTheDocument();
 
     // The page must not imply that automated execution exists.
-    expect(screen.getByText(/Automated remediation is not available in this build/i)).toBeInTheDocument();
+    expect(screen.getByText(/Managed endpoint execution is disabled by default/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Remediate$/i })).not.toBeInTheDocument();
   });
 
   it("assigns an item to a team and refreshes the queue", async () => {
     const fetchMock = mockApi();
     render(<Remediation />);
+    await userEvent.click(await screen.findByRole("tab", { name: /Team Queue/i }));
     const table = await screen.findByRole("table", { name: /Remediation work items/i });
     const triage = within(table).getByRole("row", { name: /CVE-2026-2/ });
 
@@ -102,12 +123,21 @@ describe("remediation queue", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) =>
-        String(input).startsWith("/api/remediation/summary")
-          ? new Response(JSON.stringify({ ...summary, teams: [] }), { status: 200 })
-          : new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 }),
+        String(input).startsWith("/api/fix-verify/summary")
+          ? new Response(JSON.stringify({ cards: [], totals: { waiting_for_verification: 0, verified_recently: 0, verified_window_days: 30, accepted_risk: 0, resolved: 0, false_positive: 0, actions_waiting: 0 }, generated: "", automation: { enabled: false, reason: "" } }), { status: 200 })
+          : String(input).startsWith("/api/remediation/summary")
+            ? new Response(JSON.stringify({ ...summary, teams: [] }), { status: 200 })
+            : String(input).startsWith("/api/access/me")
+              ? new Response(JSON.stringify({ authenticated: true, role: "operator", permissions: { read: true, write: true, admin: false } }), { status: 200 })
+              : String(input).startsWith("/api/session")
+                ? new Response(JSON.stringify({ username: "dana", role: "operator" }), { status: 200 })
+                : String(input).startsWith("/api/fix-verify/plan")
+                  ? new Response(JSON.stringify({ items: [], total: 0, page: 1, page_size: 20, pages: 1 }), { status: 200 })
+                  : new Response(JSON.stringify({ items: [], total: 0 }), { status: 200 }),
       ),
     );
     render(<Remediation />);
-    expect(await screen.findByText(/No remediation work matches these filters/i)).toBeInTheDocument();
+    await userEvent.click(await screen.findByRole("tab", { name: /Team Queue/i }));
+    expect(await screen.findByText(/No work matches these filters/i)).toBeInTheDocument();
   });
 });

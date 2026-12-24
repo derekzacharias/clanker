@@ -58,3 +58,39 @@ process gauges, scan queue/read-model backlog, cache lookups, report ingestion
 and background loop failures with fixed bounded labels. Profiling endpoints at
 `/api/operations/pprof/` require `--enable-pprof` and administrator permission;
 they return 404 when disabled. See [OBSERVABILITY.md](OBSERVABILITY.md).
+
+## Fix & Verify APIs (0.16.1)
+
+Legacy `/api/remediation/*` and `/api/ownership/*` remain available for compatibility. New clients use:
+
+- `GET /api/fix-verify/summary` (**read**) → five cards + totals + automation state.
+- `GET /api/fix-verify/plan` (**read**) → paginated deterministic actions; filters `readiness`, `asset`, `severity`, `q`, `page`, `page_size`. Each row embeds the patch plan plus `agent_id`, `agent_online`, `can_rescan`, `managed_supported` and `agent_managed_patching`.
+- `GET /api/fix-verify/actions/{id}` (**read**) → stored/open plan and individually traceable findings with outcomes.
+- `POST /api/fix-verify/actions/{id}/apply` (**write**) `{note}` → records external remediation and opens verification. It never resolves findings.
+- `POST /api/fix-verify/assets/{asset}/rescan` (**write**) → queues the same read-only assessment on the enrolled agent; returns `409 agent_required` when none exists. One pending task per endpoint is preserved.
+- `GET /api/fix-verify/verification` (**read**) → applied actions, pending items, receipts, totals and proof.
+- `GET /api/fix-verify/proof?days=30` (**read**) → receipts-based proof metrics.
+- `GET /api/fix-verify/receipts` and `/api/fix-verify/receipts/{id}` (**read**) → append-only receipts with `verified|still_present|inconclusive`, evidence scope and report IDs.
+- `GET /api/fix-verify/exceptions` (**read**) → accepted risk and false positives.
+
+Verification integrity: findings resolve only when absent from a newer same-asset report whose
+`ScopeVerdict(item.EvidenceScope)` is complete. Incomplete evidence yields `inconclusive` and keeps
+the item pending; still-reported findings (including at a changed installed version) yield
+`still_present` and reopen to the Fix Plan. Each outcome writes a receipt; retries are idempotent
+by unique `(action_id,item_id,verification_report_id,source)`. Retention protects reports referenced
+by receipts.
+
+## Managed patch operations (disabled by default)
+
+- `GET /api/patch/status` (**read**) reports feature disabled by default, max concurrency, opted-in endpoint count and saved `policy`.
+- `GET /api/patch/policy` (**read**) and `PUT /api/patch/policy` (**admin**) store scheduling defaults `{window_start_utc, window_minutes, max_concurrency, canary_count, reboot_policy}`. The policy only pre-fills approvals; one administrator approval per campaign remains required.
+- `POST /api/fix-verify/actions/{id}/operations` (**write**) requests an operation for a ready supported action (Debian/Ubuntu apt, Rocky/RHEL dnf, Windows cumulative KB) only when managed execution is enabled and the endpoint reported `managed_patching=true`.
+- `POST /api/patch/campaigns/from-actions` (**admin**) is the automation-first campaign endpoint. Body: `action_ids` (explicit selection, fails closed on any ineligible action) **or** `scope: {asset?, severity?, q?, readiness:"ready"}` (selects matching ready actions, skipping ineligible actions and reporting counts in `skipped`), plus `name`, `window_start`, `window_end`, `max_concurrency`, `canary_count`, `reboot_policy` and `stop_on_failure` (default true). It creates operation requests, approves them into one campaign and queues eligible work; response includes `campaign`, `created` and optional `skipped`.
+- `POST /api/patch/operations/{id}/approve` (**admin**) requires `{window_start, window_end, scheduled_for?, reboot_policy: manual|defer|automatic}`.
+- `POST /api/patch/operations/{id}/cancel|retry|rollback` (**admin**); running cancellation returns `409 cannot_cancel_running`; retry needs a future window when the old one ended; rollback creates a controlled inverse operation with the recorded previous version/KB.
+- `GET /api/patch/operations`, `/api/patch/operations/{id}`, `/api/patch/campaigns`, `/api/patch/campaigns/{id}` (**read**).
+- `POST /api/patch/campaigns` (**admin**) bulk-approves awaiting operations into canary/ordered batches (`max_concurrency`, `canary_count`, `stop_on_failure`). A failed health check or verification outcome stops later batches and cancels approved later work.
+- Agent 0.5.0 sends `X-Guard-Agent-Capabilities: durable-queue,task-attempts,heartbeat,idle-version,managed-patching` and reports `managed_patching` only after explicit local opt-in; legacy agents remain accepted as scan-only.
+- Agent claim returns `task.patch` (validated identities only) for `kind=patch`; `POST /api/agents/patch-result` (agent bearer auth, public path with handler auth) accepts the structured result with attempt/lease fencing and idempotent duplicate delivery.
+
+Managed execution initial support: apt/dnf package upgrade and rollback, Windows Update Agent KB install and wusa uninstall, fixed executable/argument adapters (no shell, no URLs, no arbitrary scripts/AI output), explicit root check, safe dry-run before apt/dnf changes.

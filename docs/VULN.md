@@ -557,20 +557,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.4.32      # linux/darwin/windows × amd64/arm64
-# -> dist/v0.4.32/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.5.0       # linux/darwin/windows × amd64/arm64
+# -> dist/v0.5.0/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
 The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
-Publish the directory as a release (tag `v0.4.32`) under
-`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32`.
+Publish the directory as a release (tag `v0.5.0`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0`.
 The installers default to that base URL and verify the published checksum before
 installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
 preflight before writing anything if `curl` is missing; `openssl` and
 `sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.4.32/install-agent.sh | bash -s -- --version 0.4.32
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.sh | bash -s -- --version 0.5.0
 ```
 
 Verified locally in this build: install from a release base directory, version
@@ -690,3 +690,86 @@ each finding is attributed to its discovered target host (`finding.asset`) for
 both the dashboard row identity and remediation work items, and network reports
 skip absence reconciliation so a single scan scope cannot mutate unrelated
 hosts. SBOM/image reports use their single subject host.
+
+## Fix & Verify, patch planning and managed execution (0.16.0–0.16.1)
+
+The remediation workflow is `Scan → Prioritize → Review Fix → Apply → Verify → Proof` (see
+[UI.md](UI.md) and [API-CONTRACT.md](API-CONTRACT.md)). The `Fix & Verify` workspace replaces the
+old Remediation work queue as the default experience; legacy `/remediation`, `/ownership` and
+`/api/remediation/*` routes remain compatible, and the optional enterprise ownership/SLA/ticket
+flow lives in its **Team Queue** tab. The Fleet page/API contract is unchanged.
+
+**Deterministic planning (`internal/vuln/patchplan`).** A Fix Plan row is one compatible
+corrective action on one asset (for example one package upgrade or one Windows cumulative update)
+covering many individually traceable findings. Plans are generated from stored assessment
+evidence: exact installed component, vendor-published fixed version/KB, `internal/vuln/version`
+ordering (Debian/RPM/semver/PEP 440/Maven), Windows KB supersedence and fixed-build checks,
+restart/service requirements, operational notes, read-only preflight checks, dry-run where the
+platform supports it, local verification checks and recovery guidance. A newer version merely
+existing is never a recommendation. Uncertain applicability (`probable`, `potential`,
+`needs_investigation`), missing fixed versions and ambiguous/unsafe package tokens remain **Needs
+investigation** with no update command. False-positive Edge findings never produce actions or
+verified credits.
+
+**Independent verification.** Recording a change as applied only opens a verification expectation.
+Findings resolve only when absent from a **newer same-asset report whose evidence scope is declared
+complete**. Each targeted finding gets one of three durable outcomes:
+
+- **Verified** — absent and the relevant evidence scope is complete; item resolves; immutable
+  receipt recorded.
+- **Still present** — still reported in the newer assessment, including at a changed installed
+  version/build; item reopens to the Fix Plan; receipt recorded.
+- **Inconclusive** — absent but the evidence scope is incomplete/missing; item stays pending;
+  receipt recorded; later complete report re-evaluates it.
+
+Action outcomes roll up to `verified`, `partially_verified`, `still_present` or `inconclusive`.
+A mixed result (for example 77 verified, 2 still present, 1 inconclusive) is never reported as
+fully successful. Risk acceptance, suppression, ticket closure, manual state edits and install
+success never resolve a finding. Receipts are append-only and protected from retention pruning
+along with the report they reference.
+
+**Automated patching is the primary Fix Plan flow (0.16.1).** Ready actions on opted-in
+endpoints expose **Patch with agent** directly on the row; administrators can also tick a selection
+for **Patch selected (N)** or choose **Automate all ready** to apply the current filters. One
+administrator approval schedules a campaign with the chosen maintenance window, concurrency,
+canary size and reboot policy, and the server returns skipped/ineligible reasons rather than
+failing an entire scope selection. Campaign progress and verification state appear on the Fix
+Plan; **Administration → Patch automation** saves the default scheduling policy
+(`GET/PUT /api/patch/policy`). The Review drawer still shows exact commands and evidence as a
+secondary manual fallback; **Record external fix** stores the maintenance note and optionally
+queues a rescan, and **Rescan** queues the same read-only assessment on the enrolled endpoint agent
+(`POST /api/fix-verify/assets/{asset}/rescan`). Neither manual action resolves findings. No
+assignment, ownership or ticket is required.
+
+**Managed endpoint patch execution is disabled by default.**
+- Server opt-in: `clanker vuln serve --enable-managed-patch-execution` (or
+  `CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1`). Approval, campaign, cancel, retry and rollback
+  routes are administrator-only; all actions are audited. Starting disabled cancels queued
+  (not yet claimed) managed work.
+- Endpoint opt-in: `clanker-guard-agent managed-patching enable` (or `watch --managed-patching`),
+  restart the watcher/service so the next check-in announces participation. Default is off;
+  agents older than 0.5.0 lack the managed-patching capability and remain scan-only. Agent 0.5.0
+  publishes the `managed-patching` capability, the opt-in command and the fixed patch adapters.
+- Supported initial adapters: Debian/Ubuntu `apt`, Rocky/RHEL `dnf`, Windows cumulative updates via
+  the built-in Windows Update Agent script / `wusa` rollback. `internal/vuln/agent/patch.go` uses
+  fixed executables and arguments with no shell, validates package/version/KB tokens, requires root
+  for package managers, runs a safe dry-run (apt refuses transactions that would remove packages;
+  dnf dry-run must show the target), verifies installed state after applying and is idempotent when
+  the target is already installed.
+- Approval requires a future maintenance window and a reboot policy (`manual` default, `defer`,
+  `automatic`); queued work runs only inside the window and within global/campaign concurrency
+  limits. Deployment campaigns support canary/ordered batches; the next batch starts only after the
+  previous batch is fully verified, and a failed health check/verification stops the campaign and
+  cancels later approved work. Safe cancellation only cancels approved/queued work (running work
+  returns 409); retries need a fresh future window; rollback creates a controlled inverse operation
+  using the recorded previous package version or Windows KB removal.
+- On a healthy result the server records the remediation action as applied, queues an automatic
+  post-install verification scan and maps its receipt outcome back onto the operation/campaign.
+
+**Validation note:** agent 0.5.0 is the signed release that carries managed-patching capability
+and adapters. Server/agent orchestration is covered by unit and HTTP integration tests with fake
+agents; platform adapters are covered with a command-runner seam. On 2026-12-24 server 0.16.1
+was deployed with `--enable-managed-patch-execution` and all six fleet endpoints were upgraded to
+agent 0.5.0, explicitly opted in and reported `managed_patching=true`. Actual package/KB patch
+operations were not executed against the fleet during that rollout; the server flag remains off by
+default on fresh installs even though the agent supports the capability.

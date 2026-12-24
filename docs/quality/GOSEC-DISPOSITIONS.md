@@ -48,11 +48,12 @@ intentionally detach sync/feed jobs from the request that started them so a
 browser refresh cannot cancel a running sync. Both jobs are tracked in the
 server registry / job manager and are cancellable through their own context.
 
-### Subprocess invocations — G204 (7), G702 (1)
+### Subprocess invocations — G204 (8), G702 (1)
 
 | Location | Why it is safe |
 | --- | --- |
 | `internal/vuln/api/intsnapshot.go` snapshot builder | Re-executes this binary (`os.Executable`) with its own argument vector. No shell, no untrusted path; flagged for both G204 and G702. |
+| `internal/vuln/agent/patch.go` `execRunner` | Managed patch adapters pass allow-listed executable names (`apt-get`, `dnf`, `rpm`, `dpkg-query`, `id`, `powershell.exe`, `wusa.exe`) and fixed arguments whose only variable parts are regex-validated package names, versions and KB identifiers; no shell is used. |
 | `internal/vuln/service/service.go` `execRunner` | Callers pass fixed service-manager command names and argument slices (`systemctl`, `schtasks`, `tasklist`, `launchctl`, …); no shell interpolation. |
 | `internal/vuln/service/watcher_other.go` | Executes the installed agent binary with fixed `watch --config` arguments. |
 | `internal/vuln/agent/restart_watcher_other.go` / `restart_watcher_windows.go` | Same detached agent restart with the installed binary path and fixed arguments; on Windows it runs through `conhost.exe --headless`. |
@@ -117,3 +118,11 @@ annotations cover operator-configured credential/catalog file paths and
 read-only SQLite spool files introduced by P2-2/P2-5/P2-7; each names its
 specific rule and trusted source. The inherited CLI baseline outside the Guard
 scope remains tracked in P2-9/P3-5 and is not suppressed.
+
+## 2026-12-24 baseline — managed patch runner
+
+One new narrow annotation (`#nosec G204`) covers the managed patch command
+runner (`internal/vuln/agent/patch.go`). Executables are fixed by the platform
+adapters and variable arguments are restricted to validated package names,
+versions and Windows KB identifiers; tests inject a fake runner seam. No
+blanket exclusion or threshold change was made.

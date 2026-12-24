@@ -1,7 +1,7 @@
 openapi: 3.0.3
 info:
   title: Clanker Guard API
-  version: 0.15.72
+  version: 0.16.1
   description: >
     Contract for the Clanker Guard dashboard API. The web client's read fields
     are tracked in web/src/lib/contract-fields.json and checked against live
@@ -145,6 +145,122 @@ paths:
       responses:
         "200": { description: Number of revoked sessions }
         "400": { description: Password session required }
+  /api/fix-verify/summary:
+    get:
+      summary: Five interactive Fix and Verify summary cards and totals
+      responses: { "200": { description: FixVerifySummary } }
+  /api/fix-verify/plan:
+    get:
+      summary: Paginated deterministic Fix Plan actions (readiness, asset, severity, q, page, page_size)
+      responses: { "200": { description: FixPlanResponse } }
+  /api/fix-verify/actions/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Action plan and individually traceable findings with verification outcomes
+      responses: { "200": { description: FixActionDetail } }
+  /api/fix-verify/actions/{id}/apply:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Record an externally applied fix and open verification (never resolves findings)
+      responses: { "200": { description: FixVerifyAction } }
+  /api/fix-verify/assets/{asset}/rescan:
+    post:
+      parameters: [{ name: asset, in: path, required: true, schema: { type: string } }]
+      summary: Queue the same read-only assessment on the enrolled endpoint agent
+      responses:
+        "200": { description: QueuedTask }
+        "409": { description: No active agent or revoked }
+  /api/fix-verify/verification:
+    get:
+      summary: Applied actions, pending findings, verification receipts, totals and proof
+      responses: { "200": { description: FixVerifyVerification } }
+  /api/fix-verify/proof:
+    get:
+      summary: Durable proof metrics for a day window
+      responses: { "200": { description: ProofMetrics } }
+  /api/fix-verify/receipts:
+    get:
+      summary: Append-only verification receipts (outcome, asset, action, item, days, limit, offset)
+      responses: { "200": { description: ReceiptList } }
+  /api/fix-verify/receipts/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: VerificationReceipt } }
+  /api/fix-verify/exceptions:
+    get:
+      summary: Active accepted risks and false-positive exceptions
+      responses: { "200": { description: FixVerifyExceptions } }
+  /api/fix-verify/actions/{id}/operations:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Request an explicitly gated managed patch operation (server must be enabled and endpoint opted in)
+      responses:
+        "201": { description: PatchOperation awaiting administrator approval }
+        "409": { description: Managed execution disabled/unsupported or endpoint not opted in }
+  /api/patch/status:
+    get:
+      summary: Managed execution feature state, limits, policy defaults and endpoint participation
+      responses: { "200": { description: PatchStatus } }
+  /api/patch/policy:
+    get:
+      summary: Saved scheduling defaults for automated patch campaigns
+      responses: { "200": { description: PatchPolicy } }
+    put:
+      summary: Save patch automation defaults (administrator; still requires approval per campaign)
+      responses:
+        "200": { description: PatchPolicy }
+        "400": { description: Invalid policy value }
+  /api/patch/operations:
+    get:
+      summary: Recent managed patch operations
+      responses: { "200": { description: PatchOperationList } }
+  /api/patch/operations/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: PatchOperation } }
+  /api/patch/operations/{id}/approve:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Administrator approval with maintenance window and reboot policy
+      responses: { "200": { description: Approved/PatchOperation } }
+  /api/patch/operations/{id}/cancel:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Cancel an approved/queued operation (running returns 409)
+      responses: { "200": { description: Canceled/PatchOperation } }
+  /api/patch/operations/{id}/retry:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Retry a failed/canceled operation with a fresh maintenance window
+      responses: { "200": { description: Retried/PatchOperation } }
+  /api/patch/operations/{id}/rollback:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Create a controlled inverse operation for an applied change
+      responses: { "201": { description: Rollback/PatchOperation } }
+  /api/patch/campaigns:
+    get:
+      summary: Deployment campaigns with ordered batches
+      responses: { "200": { description: CampaignList } }
+    post:
+      summary: Administrator bulk approval and ordered/canary campaign creation
+      responses: { "201": { description: Campaign } }
+  /api/patch/campaigns/from-actions:
+    post:
+      summary: Approve ready Fix Plan actions (action_ids or current scope) into one automated canary campaign
+      responses:
+        "201": { description: Campaign with created count and optional skipped reasons }
+        "409": { description: Managed execution disabled or no manageable actions }
+  /api/patch/campaigns/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses: { "200": { description: Campaign } }
+  /api/agents/patch-result:
+    post:
+      summary: Agent bearer-token structured patch result (attempt-fenced, idempotent)
+      responses:
+        "200": { description: Operation state }
+        "409": { description: stale_task }
 components:
   schemas:
     Applicability:

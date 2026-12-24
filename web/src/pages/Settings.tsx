@@ -7,6 +7,7 @@ import { useAsync } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import Improvement from "./Improvement";
 import { TicketingSettings } from "../components/TicketingSettings";
+import { PatchPolicySettings } from "../components/PatchPolicySettings";
 import { AISettings } from "../components/AISettings";
 import { IssueAutomation } from "../components/IssueAutomation";
 import { AuditLog } from "../components/AuditLog";
@@ -25,7 +26,7 @@ import { useToast } from "../components/ui/Toast";
 import { DetailRow } from "../components/ui/DetailRow";
 import { ToggleRow } from "../components/ui/ToggleRow";
 
-const TABS = ["general", "intelligence", "integrations", "ai", "automation", "improvement", "access", "audit"] as const;
+const TABS = ["general", "intelligence", "integrations", "ai", "automation", "patch", "improvement", "access", "audit"] as const;
 
 export default function Settings({ initialTab: initialTabProp }: { initialTab?: string } = {}) {
   const [params, updateParams] = useUrlState();
@@ -101,6 +102,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
             ["integrations", "Integrations"],
             ["ai", "AI & Models"],
             ["automation", "Issue automation"],
+            ["patch", "Patch automation"],
             ["improvement", "Continuous improvement"],
             ["access", "Access"],
             ["audit", "Audit log"],
@@ -157,6 +159,10 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
           </Card>
         </Tabs.Content>
 
+        <Tabs.Content value="patch">
+          <PatchPolicySettings />
+        </Tabs.Content>
+
         <Tabs.Content value="improvement">
           <Improvement />
         </Tabs.Content>
@@ -174,7 +180,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
             </Card>
           ) : (
             <Banner tone="info" title="Account management needs the administrator role">
-              You can still use Remediation, Findings and Scans. Ask an administrator for account changes.
+              You can still use Fix & Verify, Findings and Scans. Ask an administrator for account changes.
             </Banner>
           )}
         </Tabs.Content>
@@ -225,7 +231,7 @@ function GeneralTab() {
         <Banner tone={deriv.failed > 0 ? "danger" : "warn"} title="Report derivations need repair">
           {deriv.failed > 0
             ? `${deriv.failed} report derivation${deriv.failed === 1 ? "" : "s"} failed: ${deriv.last_error || "see server logs"}. The next repair sweep and duplicate uploads retry automatically.`
-            : `${deriv.pending} report derivation${deriv.pending === 1 ? "" : "s"} are pending repair. Remediation, trends and diagnostics will update as they complete.`}
+            : `${deriv.pending} report derivation${deriv.pending === 1 ? "" : "s"} are pending repair. Fix & Verify, trends and diagnostics will update as they complete.`}
         </Banner>
       ) : null}
       <Card>
@@ -722,7 +728,7 @@ function GeneralOperations() {
           </Field>
         </div>
         <Field
-          label="Remediation runbook template"
+          label="Optional ticket runbook template"
           htmlFor="ops-runbook"
           hint="Included in every ticket as “Team runbook”. Placeholders: {{asset}} {{hostname}} {{team}} {{product}} {{installed_version}} {{fixed_version}} {{cve}} {{severity}} {{ssh_command}} {{runbook_url}}"
         >

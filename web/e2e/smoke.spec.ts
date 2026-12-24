@@ -16,6 +16,11 @@ const ROUTES: { path: string; heading: RegExp }[] = [
   { path: "/settings", heading: /^Administration$/i },
   { path: "/settings?tab=intelligence", heading: /^Administration$/i },
   { path: "/fleet", heading: /^Fleet$/i },
+  { path: "/fix-verify", heading: /^Fix & Verify$/i },
+  { path: "/fix-verify?tab=verification", heading: /^Fix & Verify$/i },
+  { path: "/fix-verify?tab=exceptions", heading: /^Fix & Verify$/i },
+  { path: "/fix-verify?tab=team", heading: /^Fix & Verify$/i },
+  { path: "/remediation", heading: /^Fix & Verify$/i },
   { path: "/settings?tab=improvement", heading: /^Administration$/i },
   { path: "/settings?tab=access", heading: /^Administration$/i },
   { path: "/account", heading: /^Profile & Account$/i },
@@ -45,10 +50,10 @@ test("sidebar navigation reaches every section", async ({ page }) => {
   await page.goto("/");
   for (const [label, url] of [
     ["Assets", /\/assets$/],
-    ["Fleet", /\/fleet$/],
-    ["Findings", /\/vulnerabilities/],
     ["Scans", /\/scans$/],
-    ["Remediation", /\/remediation/],
+    ["Findings", /\/vulnerabilities/],
+    ["Fix & Verify", /\/fix-verify/],
+    ["Fleet", /\/fleet$/],
     ["Administration", /\/settings/],
     ["Overview", /\/$/],
   ] as const) {

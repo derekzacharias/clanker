@@ -27,17 +27,17 @@ import { ErrorBoundary } from "./ErrorBoundary";
 import { ApiError, api, getToken, setToken, type AuthSession } from "../lib/api";
 import { useAppVersion } from "../lib/version";
 
-// Navigation follows the workflow, not the data model: assess, review, fix, administer.
-// Fleet owns endpoint agents as a top-level destination. Ownership lives inside Remediation
-// (it is the first step of assignment), and Reports live inside Scans (they are the stored
-// result of a scan), so neither competes for a top-level slot.
+// Navigation follows the workflow: scan → prioritize → review fix → apply → verify → proof.
+// Primary navigation is Overview, Assets, Scans, Findings, Fix & Verify, Fleet, Administration.
+// Fleet owns endpoint agents as a top-level destination; legacy /remediation and /ownership
+// routes render Fix & Verify so old bookmarks keep working.
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/assets", label: "Assets", icon: Server },
-  { to: "/fleet", label: "Fleet", icon: Network },
   { to: "/scans", label: "Scans", icon: Radar },
   { to: "/vulnerabilities", label: "Findings", icon: ShieldAlert },
-  { to: "/remediation", label: "Remediation", icon: Wrench },
+  { to: "/fix-verify", label: "Fix & Verify", icon: Wrench },
+  { to: "/fleet", label: "Fleet", icon: Network },
 ];
 
 // Administration is separated: it is not part of the daily loop, and mixing it into the list
@@ -198,7 +198,11 @@ export function AppShell({ children }: { children: ReactNode }) {
     <nav aria-label={label} className="flex flex-col gap-1">
       {items.map((item) => {
         const active =
-          item.to === "/" ? pathname === "/" : pathname === item.to || pathname.startsWith(item.to + "/");
+          item.to === "/"
+            ? pathname === "/"
+            : item.to === "/fix-verify"
+              ? pathname === "/fix-verify" || pathname.startsWith("/fix-verify/") || pathname === "/remediation" || pathname === "/ownership"
+              : pathname === item.to || pathname.startsWith(item.to + "/");
         const Icon = item.icon;
         return (
           <Link

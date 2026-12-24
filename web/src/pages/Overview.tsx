@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronRight, Clock3, Plus, Radar, Server, ShieldAlert, Timer, TriangleAlert, Users } from "lucide-react";
+import { ArrowRight, CheckCircle2, ChevronRight, Clock3, ListChecks, Plus, Radar, Server, ShieldAlert, TriangleAlert } from "lucide-react";
 import { RadarArt } from "../components/RadarArt";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useApi";
@@ -22,11 +22,10 @@ import { effectiveApplicability } from "../lib/applicability";
 export default function Overview() {
 
   const overview = useAsync(() => api.overview());
-  const remediation = useAsync(() => api.remediationSummary());
+  const fixSummary = useAsync(() => api.fixVerifySummary());
   const metrics = useAsync(() => api.metrics());
-  const groups = useAsync(() => api.remediationGroups());
 
-  const loading = (overview.loading && !overview.data) || (remediation.loading && !remediation.data);
+  const loading = (overview.loading && !overview.data) || (fixSummary.loading && !fixSummary.data);
   if (loading) return <LoadingBlock label="Loading security overview" />;
   if (overview.error) return <ErrorState message={overview.error.message} onRetry={overview.reload} />;
   if (!overview.data) return null;
@@ -68,30 +67,35 @@ export default function Overview() {
   const feeds = data.feeds ?? [];
   const severity = data.severity ?? [];
   const staleFeeds = feeds.filter((f) => f.stale);
-  const sum = remediation.data?.summary;
   const m = metrics.data;
-  const remediationKnown = Boolean(sum) && !remediation.error;
-  const open = sum?.open ?? 0;
+  const fixKnown = Boolean(fixSummary.data) && !fixSummary.error;
+  const cards = fixSummary.data?.cards ?? [];
+  const card = (id: string) => cards.find((c) => c.id === id);
+  const readyFindings = card("ready")?.count ?? 0;
+  const readyActions = card("ready")?.actions ?? 0;
+  const investigationFindings = card("investigation")?.count ?? 0;
+  const investigationActions = card("investigation")?.actions ?? 0;
+  const waiting = card("waiting")?.count ?? 0;
+  const verifiedRecently = card("verified")?.count ?? 0;
+  const accepted = card("accepted")?.count ?? 0;
+  const open = readyFindings + investigationFindings;
+  const units = readyActions + investigationActions;
   const coverageComplete = coverageIsCurrent(data.coverage);
-  const posture = postureFor({ coverageComplete, remediationKnown, open, actionable: data.metrics.actionable ?? 0 });
-  const overdue = sum?.overdue ?? 0;
-  const triage = sum?.triage_assets ?? 0;
-  const units = groups.error ? undefined : groups.data?.total;
+  const posture = postureFor({ coverageComplete, remediationKnown: fixKnown, open, actionable: data.metrics.actionable ?? 0 });
   const staleAssets = data.coverage.stale;
   const loadErrors: { label: string; message: string; retry: () => void }[] = [];
-  if (remediation.error) loadErrors.push({ label: "remediation summary", message: remediation.error.message, retry: remediation.reload });
-  if (metrics.error) loadErrors.push({ label: "remediation metrics", message: metrics.error.message, retry: metrics.reload });
-  if (groups.error) loadErrors.push({ label: "remediation units", message: groups.error.message, retry: groups.reload });
+  if (fixSummary.error) loadErrors.push({ label: "Fix & Verify summary", message: fixSummary.error.message, retry: fixSummary.reload });
+  if (metrics.error) loadErrors.push({ label: "Fix & Verify metrics", message: metrics.error.message, retry: metrics.reload });
 
   // The next action is derived, not decorative: the first thing that is actually blocking
-  // the workflow, in workflow order.
+  // the workflow, in workflow order: scan → prioritize → review fix → apply → verify → proof.
   const nextAction = (() => {
-    if (!remediationKnown) {
+    if (!fixKnown) {
       return {
-        title: "Remediation status unavailable",
-        why: remediation.error?.message ?? "The remediation summary could not be loaded, so open and overdue counts are unknown rather than zero.",
-        label: "Open remediation",
-        to: "/remediation",
+        title: "Fix & Verify status unavailable",
+        why: fixSummary.error?.message ?? "The Fix & Verify summary could not be loaded, so actionable and verification counts are unknown rather than zero.",
+        label: "Open Fix & Verify",
+        to: "/fix-verify",
       };
     }
     if (staleFeeds.length > 0) {
@@ -102,28 +106,28 @@ export default function Overview() {
         to: "/settings?tab=intelligence",
       };
     }
-    if (triage > 0) {
+    if (waiting > 0) {
       return {
-        title: `Route ${pluralize(triage, "unowned asset")}`,
-        why: "Assign an owner to route remediation work for these assets.",
-        label: "Set ownership",
-        to: "/remediation?tab=ownership",
+        title: `Verify ${pluralize(waiting, "finding")} waiting for proof`,
+        why: "A later complete assessment is the only thing that proves a finding is gone; an install success is not proof.",
+        label: "Review verification",
+        to: "/fix-verify?tab=verification",
       };
     }
-    if (overdue > 0) {
+    if (readyFindings > 0) {
       return {
-        title: `Work ${pluralize(overdue, "overdue item")}`,
-        why: "Review the findings that have passed their agreed deadlines.",
-        label: "Open overdue work",
-        to: "/remediation?tab=queue&overdue=1",
+        title: `Review ${pluralize(readyActions, "ready fix action")}`,
+        why: `${pluralize(readyFindings, "finding")} have an exact update, preflight checks and verification guidance ready to review.`,
+        label: "Open Fix Plan",
+        to: "/fix-verify?tab=fix-plan&readiness=ready",
       };
     }
-    if ((sum?.by_state?.pending_verification ?? 0) > 0) {
+    if (investigationFindings > 0) {
       return {
-        title: `Verify ${pluralize(sum?.by_state?.pending_verification ?? 0, "fix")}`,
-        why: "A rescan is the only thing that proves a finding is gone.",
-        label: "Review verification queue",
-        to: "/remediation?tab=queue&state=pending_verification",
+        title: `Investigate ${pluralize(investigationFindings, "finding")}`,
+        why: "These findings need more evidence before a confirmed update can be recommended.",
+        label: "Review investigation",
+        to: "/fix-verify?tab=fix-plan&readiness=needs_investigation",
       };
     }
     if (staleAssets > 0) {
@@ -134,52 +138,44 @@ export default function Overview() {
         to: "/scans",
       };
     }
-    if (open === 0) {
-      return {
-        title: "No open remediation work",
-        why: "Check scan coverage and reassess after changes.",
-        label: "Run a scan",
-        to: "/scans/new",
-      };
-    }
     return {
-      title: "Work the remediation queue",
-      why: `${pluralize(open, "open item")} across ${pluralize(units ?? 0, "upgrade")} — nothing is late.`,
-      label: "Open remediation",
-      to: "/remediation",
+      title: "No open findings in the fix plan",
+      why: "Check scan coverage and reassess after changes.",
+      label: "Run a scan",
+      to: "/scans/new",
     };
   })();
 
   const steps: ProcessStep[] = [
-    {
-      key: "discover", label: "Discover", to: "/assets",
-      count: data.metrics.assets, tone: data.metrics.assets > 0 ? "done" : "action",
-      hint: data.metrics.assets > 0 ? "endpoints enrolled" : "enroll an endpoint",
-    },
     {
       key: "scan", label: "Scan", to: "/scans",
       count: data.coverage.assessed, tone: coverageComplete ? "done" : "action",
       hint: staleAssets > 0 ? `${staleAssets} stale` : coverageComplete ? "all current" : "coverage incomplete",
     },
     {
-      key: "review", label: "Review", to: "/vulnerabilities",
-      count: data.metrics.actionable ?? open, tone: "info",
+      key: "prioritize", label: "Prioritize", to: "/vulnerabilities",
+      count: data.metrics.actionable ?? 0, tone: "info",
       hint: "actionable findings",
     },
     {
-      key: "assign", label: "Assign", to: "/remediation?tab=ownership",
-      count: triage, tone: triage > 0 ? "action" : "done",
-      hint: triage > 0 ? "waiting for an owner" : "every asset owned",
+      key: "review-fix", label: "Review fix", to: "/fix-verify?tab=fix-plan",
+      count: units, tone: units > 0 ? "info" : "done",
+      hint: fixKnown ? `${pluralize(readyActions, "ready action")} · ${investigationActions} to investigate` : "fix plan unavailable",
     },
     {
-      key: "fix", label: "Fix", to: "/remediation?tab=upgrades",
-      count: units ?? 0, tone: "info",
-      hint: groups.error ? "units unavailable" : "upgrades in flight",
+      key: "apply", label: "Apply", to: "/fix-verify?tab=fix-plan&readiness=ready",
+      count: readyActions, tone: "info",
+      hint: "updates to apply manually",
     },
     {
-      key: "verify", label: "Verify", to: "/remediation?tab=queue&state=pending_verification",
-      count: sum?.by_state?.pending_verification ?? 0, tone: "info",
-      hint: "waiting for a rescan",
+      key: "verify", label: "Verify", to: "/fix-verify?tab=verification",
+      count: waiting, tone: waiting > 0 ? "action" : "info",
+      hint: "waiting for a qualifying rescan",
+    },
+    {
+      key: "proof", label: "Proof", to: "/fix-verify?tab=verification",
+      count: verifiedRecently, tone: "info",
+      hint: "verified in the last 30 days",
     },
   ];
 
@@ -226,39 +222,39 @@ export default function Overview() {
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:gap-5">
         <MetricCard
-          label="Open findings"
-          value={remediationKnown ? open : "—"}
-          hint={remediationKnown ? `${units ?? "—"} ${units === 1 ? "upgrade" : "upgrades"} to apply` : "remediation summary unavailable"}
-          icon={ShieldAlert}
-          to="/vulnerabilities"
-          help={<>Every finding still reported by the latest completed scan of each system. One upgrade often closes many findings, so this number is always larger than the number of changes to make.</>}
+          label="Ready to patch"
+          value={fixKnown ? readyFindings : "—"}
+          hint={fixKnown ? `${pluralize(readyActions, "fix action")} with exact update guidance` : "Fix & Verify summary unavailable"}
+          icon={ListChecks}
+          to="/fix-verify?tab=fix-plan&readiness=ready"
+          help={<>Open findings with an exact, evidence-backed corrective action. One package upgrade or cumulative update can close many findings, so the number of actions is smaller than the number of findings.</>}
         />
         <MetricCard
-          label="Critical findings"
-          value={data.metrics.critical}
-          hint="By advisory severity"
+          label="Needs investigation"
+          value={fixKnown ? investigationFindings : "—"}
+          hint={fixKnown ? `${pluralize(investigationActions, "action")} without a confirmed update` : "unknown"}
           icon={TriangleAlert}
-          to="/vulnerabilities?severity=critical"
-          tone={data.metrics.critical > 0 ? "critical" : "neutral"}
-          help={<>Findings whose advisory rates them critical. Severity describes the vulnerability, not how urgent it is here — priority adds known exploitation, internet exposure and what the system is worth.</>}
+          to="/fix-verify?tab=fix-plan&readiness=needs_investigation"
+          tone={investigationFindings > 0 ? "high" : "neutral"}
+          help={<>Findings where the evidence is uncertain, no fixed version is published, or the update path needs a human decision. Clanker never presents an uncertain update as confirmed remediation.</>}
         />
         <MetricCard
-          label="Unowned systems"
-          value={remediationKnown ? triage : "—"}
-          hint={remediationKnown ? "Awaiting assignment" : "unknown"}
-          icon={Users}
-          to="/remediation?tab=ownership"
-          tone={triage > 0 ? "high" : "positive"}
-          help={<>Assets whose findings could not be routed, because no team owns the asset and its packages could not be classified. Clanker never guesses a team: someone records the owner once, and the work routes from then on.</>}
+          label="Waiting for verification"
+          value={fixKnown ? waiting : "—"}
+          hint={fixKnown ? "Awaiting a qualifying rescan" : "unknown"}
+          icon={Clock3}
+          to="/fix-verify?tab=verification"
+          tone={waiting > 0 ? "high" : "neutral"}
+          help={<>Findings whose update was recorded as applied but has not yet been proven gone by a complete later assessment. Installation success is not verification.</>}
         />
         <MetricCard
-          label="Past deadline"
-          value={remediationKnown ? overdue : "—"}
-          hint={remediationKnown ? (overdue > 0 ? "Beyond the agreed SLA" : "No overdue findings") : "unknown"}
-          icon={Timer}
-          to="/remediation?tab=queue&overdue=1"
-          tone={overdue > 0 ? "critical" : "positive"}
-          help={<>Open findings older than the deadline set for their severity (7 days for critical through 90 for low, unless the policy was changed). A finding past its deadline is still open work, not an escalation — nothing notifies anyone automatically.</>}
+          label="Verified recently"
+          value={fixKnown ? verifiedRecently : "—"}
+          hint={fixKnown ? "Verified in the last 30 days" : "unknown"}
+          icon={CheckCircle2}
+          to="/fix-verify?tab=verification"
+          tone={verifiedRecently > 0 ? "positive" : "neutral"}
+          help={<>Findings independently verified resolved by a later qualifying assessment, each backed by an immutable receipt referencing that assessment.</>}
         />
       </div>
 
@@ -285,16 +281,16 @@ export default function Overview() {
                 <>
                   <span className="block font-semibold">
                     {pluralize(open, "open finding")} across{" "}
-                    <span className="whitespace-nowrap">{pluralize(units ?? 0, "upgrade")}</span>
+                    <span className="whitespace-nowrap">{pluralize(units, "fix action")}</span>
                   </span>
                   <span className="mt-1.5 block text-sm tracking-normal text-blue-100">
-                    {overdue > 0 ? (
-                      <span className="font-semibold text-[#ffafbf]">{overdue} past deadline</span>
+                    {waiting > 0 ? (
+                      <span className="font-semibold text-[#ffd091]">{pluralize(waiting, "finding")} waiting for verification</span>
                     ) : (
-                      "No findings past deadline"
+                      "Nothing waiting for verification"
                     )}
-                    {triage > 0 ? (
-                      <span className="font-semibold text-[#ffd091]"> · {pluralize(triage, "asset")} with no owner</span>
+                    {accepted > 0 ? (
+                      <span className="font-semibold text-[#ffd091]"> · {pluralize(accepted, "accepted risk")}</span>
                     ) : null}
                   </span>
                 </>
@@ -319,7 +315,7 @@ export default function Overview() {
               <InfoTooltip label="About severity mix">
                 What the open findings look like by advisory severity, across every assessed system.
                 Select a band to jump to those findings. Severity is the advisory&apos;s rating; priority
-                on the Remediation page is when this organisation should act.
+                on the Fix & Verify page is when this organisation should act.
               </InfoTooltip>
             </h2>
             <Link to="/vulnerabilities" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
@@ -445,7 +441,7 @@ export default function Overview() {
         {/* 4: progress, from stored evidence. */}
         <Card className="p-4 sm:p-5">
           <h2 className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
-            Remediation progress
+            Fix &amp; verification progress
             <InfoTooltip label="About process metrics">
               Time to fix is measured from the first scan that reported a finding to the scan that
               proved it gone. It only appears for findings that have been verified, so a new

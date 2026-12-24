@@ -18,9 +18,12 @@ test.describe("overview", () => {
     await page.goto("/");
     await expect(page.getByRole("heading", { level: 1, name: /^Overview$/i })).toBeVisible();
 
-    // V2: the asset count lives in the workflow strip's Discover step.
-    const discover = page.getByRole("navigation", { name: /Security workflow/ }).getByRole("link", { name: /Discover/ });
-    await expect(discover).toContainText(String(api.metrics.assets));
+    // The asset count is in the page header; the workflow strip now follows
+    // Scan → Prioritize → Review fix → Apply → Verify → Proof.
+    await expect(page.getByText(`${api.metrics.assets} asset`).first()).toBeVisible();
+    const workflow = page.getByRole("navigation", { name: /Security workflow/ });
+    await expect(workflow.getByRole("link", { name: /Scan/ })).toContainText(String(api.coverage.assessed));
+    await expect(workflow.getByRole("link", { name: /Review fix/ })).toBeVisible();
     // V2 has no KEV total tile; the KEV badge on a priority finding is the
     // visible surface of the same number.
     if (api.metrics.kev > 0) {

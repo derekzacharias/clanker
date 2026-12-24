@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
 
 	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
@@ -71,7 +72,21 @@ CREATE TABLE IF NOT EXISTS remediation_items (
   notes             TEXT NOT NULL DEFAULT '',
   first_seen        TEXT NOT NULL,
   last_seen         TEXT NOT NULL,
-  updated_at        TEXT NOT NULL
+  updated_at        TEXT NOT NULL,
+  applicability     TEXT NOT NULL DEFAULT '',
+  confidence        TEXT NOT NULL DEFAULT '',
+  required_build    TEXT NOT NULL DEFAULT '',
+  package_ref       TEXT NOT NULL DEFAULT '',
+  source            TEXT NOT NULL DEFAULT '',
+  kev               INTEGER NOT NULL DEFAULT 0,
+  supersedes_json   TEXT NOT NULL DEFAULT '[]',
+  evidence_json     TEXT NOT NULL DEFAULT '[]',
+  action_key        TEXT NOT NULL DEFAULT '',
+  action_id         TEXT NOT NULL DEFAULT '',
+  applied_at        TEXT,
+  applied_by        TEXT NOT NULL DEFAULT '',
+  applied_note      TEXT NOT NULL DEFAULT '',
+  verification_action_id TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_rem_state ON remediation_items(state);
 CREATE INDEX IF NOT EXISTS idx_rem_team ON remediation_items(team, state);
@@ -82,6 +97,91 @@ CREATE TABLE IF NOT EXISTS remediation_host_state (
   last_report_id   TEXT NOT NULL DEFAULT '',
   last_finished_at TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS remediation_actions (
+  id                   TEXT PRIMARY KEY,
+  action_key           TEXT NOT NULL DEFAULT '',
+  asset                TEXT NOT NULL,
+  product              TEXT NOT NULL DEFAULT '',
+  kind                 TEXT NOT NULL DEFAULT '',
+  target_version       TEXT NOT NULL DEFAULT '',
+  target_build         TEXT NOT NULL DEFAULT '',
+  kb                   TEXT NOT NULL DEFAULT '',
+  package_name         TEXT NOT NULL DEFAULT '',
+  action_label         TEXT NOT NULL DEFAULT '',
+  plan_json            TEXT NOT NULL DEFAULT '{}',
+  restart_required     INTEGER NOT NULL DEFAULT 0,
+  state                TEXT NOT NULL DEFAULT 'awaiting_verification',
+  baseline_report_id   TEXT NOT NULL DEFAULT '',
+  applied_by           TEXT NOT NULL DEFAULT '',
+  applied_at           TEXT NOT NULL DEFAULT '',
+  notes                TEXT NOT NULL DEFAULT '',
+  created_at           TEXT NOT NULL,
+  updated_at           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_remediation_actions_asset ON remediation_actions(asset, updated_at DESC);
+CREATE TABLE IF NOT EXISTS verification_action_items (
+  action_id            TEXT NOT NULL,
+  item_id              TEXT NOT NULL,
+  vulnerability_id     TEXT NOT NULL DEFAULT '',
+  outcome              TEXT NOT NULL DEFAULT 'pending',
+  reason               TEXT NOT NULL DEFAULT '',
+  baseline_report_id   TEXT NOT NULL DEFAULT '',
+  outcome_report_id    TEXT NOT NULL DEFAULT '',
+  outcome_at           TEXT,
+  PRIMARY KEY (action_id, item_id)
+);
+CREATE INDEX IF NOT EXISTS idx_verification_action_items_item ON verification_action_items(item_id);
+CREATE TABLE IF NOT EXISTS verification_receipts (
+  id                          TEXT PRIMARY KEY,
+  action_id                   TEXT NOT NULL DEFAULT '',
+  item_id                     TEXT NOT NULL DEFAULT '',
+  asset                       TEXT NOT NULL,
+  vulnerability_id            TEXT NOT NULL DEFAULT '',
+  product                     TEXT NOT NULL DEFAULT '',
+  action_label                TEXT NOT NULL DEFAULT '',
+  outcome                     TEXT NOT NULL,
+  reason                      TEXT NOT NULL DEFAULT '',
+  evidence_scope              TEXT NOT NULL DEFAULT '',
+  reporting_report_id         TEXT NOT NULL DEFAULT '',
+  baseline_report_id          TEXT NOT NULL DEFAULT '',
+  verification_report_id      TEXT NOT NULL DEFAULT '',
+  verification_report_finished TEXT NOT NULL DEFAULT '',
+  finding_first_seen          TEXT NOT NULL DEFAULT '',
+  finding_last_seen           TEXT NOT NULL DEFAULT '',
+  verified_at                 TEXT NOT NULL,
+  source                      TEXT NOT NULL DEFAULT 'report',
+  actor                       TEXT NOT NULL DEFAULT '',
+  created_at                  TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_verification_receipts_unique ON verification_receipts(action_id, item_id, verification_report_id, source);
+CREATE INDEX IF NOT EXISTS idx_verification_receipts_asset ON verification_receipts(asset, verified_at DESC);
+CREATE INDEX IF NOT EXISTS idx_verification_receipts_report ON verification_receipts(verification_report_id);
+CREATE INDEX IF NOT EXISTS idx_verification_receipts_time ON verification_receipts(verified_at DESC);
+CREATE TABLE IF NOT EXISTS fix_plan_meta (
+  k TEXT PRIMARY KEY,
+  v INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO fix_plan_meta(k, v) VALUES ('version', 0);
+`
+
+// postMigrationSchema creates indexes and triggers that reference columns added
+// to remediation_items by the additive migrations. It must run after those
+// migrations; creating them in schema above made an upgrade fail on databases
+// that predate action_id/action_key or the plan metadata columns.
+const postMigrationSchema = `
+CREATE INDEX IF NOT EXISTS idx_rem_action ON remediation_items(action_id, state);
+CREATE INDEX IF NOT EXISTS idx_rem_action_key ON remediation_items(action_key, state);
+DROP TRIGGER IF EXISTS trg_fix_plan_items_ins;
+DROP TRIGGER IF EXISTS trg_fix_plan_items_upd;
+DROP TRIGGER IF EXISTS trg_fix_plan_items_del;
+CREATE TRIGGER trg_fix_plan_items_ins AFTER INSERT ON remediation_items
+BEGIN UPDATE fix_plan_meta SET v = v + 1 WHERE k = 'version'; END;
+CREATE TRIGGER trg_fix_plan_items_upd AFTER UPDATE OF asset, product, vulnerability_id, installed_version,
+  fixed_version, ecosystem, severity, category, evidence_scope, applicability, confidence, required_build,
+  package_ref, source, kev, supersedes_json, evidence_json, state, action_key, action_id ON remediation_items
+BEGIN UPDATE fix_plan_meta SET v = v + 1 WHERE k = 'version'; END;
+CREATE TRIGGER trg_fix_plan_items_del AFTER DELETE ON remediation_items
+BEGIN UPDATE fix_plan_meta SET v = v + 1 WHERE k = 'version'; END;
 `
 
 // Store owns the ownership and remediation tables in the shared cache database.
@@ -117,6 +217,20 @@ func New(db *sql.DB) (*Store, error) {
 			{"accepted_by", "TEXT NOT NULL DEFAULT ''"},
 			{"accept_expires_at", "TEXT"},
 			{"evidence_scope", "TEXT NOT NULL DEFAULT ''"},
+			{"applicability", "TEXT NOT NULL DEFAULT ''"},
+			{"confidence", "TEXT NOT NULL DEFAULT ''"},
+			{"required_build", "TEXT NOT NULL DEFAULT ''"},
+			{"package_ref", "TEXT NOT NULL DEFAULT ''"},
+			{"source", "TEXT NOT NULL DEFAULT ''"},
+			{"kev", "INTEGER NOT NULL DEFAULT 0"},
+			{"supersedes_json", "TEXT NOT NULL DEFAULT '[]'"},
+			{"evidence_json", "TEXT NOT NULL DEFAULT '[]'"},
+			{"action_key", "TEXT NOT NULL DEFAULT ''"},
+			{"action_id", "TEXT NOT NULL DEFAULT ''"},
+			{"applied_at", "TEXT"},
+			{"applied_by", "TEXT NOT NULL DEFAULT ''"},
+			{"applied_note", "TEXT NOT NULL DEFAULT ''"},
+			{"verification_action_id", "TEXT NOT NULL DEFAULT ''"},
 		},
 		"asset_owners": {
 			{"ssh_user", "TEXT NOT NULL DEFAULT ''"},
@@ -133,7 +247,46 @@ func New(db *sql.DB) (*Store, error) {
 			}
 		}
 	}
+	if _, err := db.Exec(postMigrationSchema); err != nil {
+		return nil, fmt.Errorf("initialise remediation action indexes and triggers: %w", err)
+	}
+	if err := backfillActionKeys(db); err != nil {
+		return nil, err
+	}
 	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+}
+
+// backfillActionKeys gives pre-existing work items the Fix & Verify action
+// identity without touching their lifecycle state or evidence.
+func backfillActionKeys(db *sql.DB) error {
+	rows, err := db.Query(`SELECT id, asset, category, product, ecosystem, fixed_version, applicability
+		FROM remediation_items WHERE action_key = '' OR action_id = ''`)
+	if err != nil {
+		return fmt.Errorf("list remediation items for action key backfill: %w", err)
+	}
+	type pendingRow struct{ id, key, actionID string }
+	var updates []pendingRow
+	for rows.Next() {
+		var id, asset, category, product, ecosystem, fixed, app string
+		if err := rows.Scan(&id, &asset, &category, &product, &ecosystem, &fixed, &app); err != nil {
+			rows.Close()
+			return err
+		}
+		key := patchplan.ActionKey(asset, category, product, ecosystem, strings.TrimSpace(fixed) != "", app)
+		updates = append(updates, pendingRow{id: id, key: key, actionID: patchplan.ActionID(key)})
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, u := range updates {
+		if _, err := db.Exec(`UPDATE remediation_items SET action_key = ?, action_id = ? WHERE id = ?`,
+			u.key, u.actionID, u.id); err != nil {
+			return fmt.Errorf("backfill action key for %s: %w", u.id, err)
+		}
+	}
+	return nil
 }
 
 // SetClock is for tests.
@@ -330,10 +483,7 @@ type Filter struct {
 
 // List returns items matching the filter, most urgent first (due date, then severity).
 func (s *Store) List(ctx context.Context, f Filter, policy Policy) ([]Item, error) {
-	q := `SELECT id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem,
-		severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
-		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at, evidence_scope
+	q := `SELECT ` + remediationItemColumns + `
 		FROM remediation_items WHERE 1=1`
 	args := []any{}
 	if f.Team != "" {
@@ -388,10 +538,7 @@ func (s *Store) List(ctx context.Context, f Filter, policy Policy) ([]Item, erro
 
 // Get returns one item.
 func (s *Store) Get(id string) (*Item, error) {
-	row := s.db.QueryRow(`SELECT id, asset, finding_key, vulnerability_id, product, installed_version,
-		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
-		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at, evidence_scope
+	row := s.db.QueryRow(`SELECT `+remediationItemColumns+`
 		FROM remediation_items WHERE id = ?`, id)
 	item, err := scanItem(row)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -449,34 +596,6 @@ func (s *Store) Update(ctx context.Context, id string, patch Patch) (Item, error
 		item.State = next
 	}
 	item.UpdatedAt = now
-	if err := s.update(*item); err != nil {
-		return Item{}, err
-	}
-	return *item, nil
-}
-
-// MarkVerified resolves an item after a later assessment no longer reports it. This is
-// the only path to "resolved" from a state that is waiting for verification.
-func (s *Store) MarkVerified(ctx context.Context, id, reportID string) (Item, error) {
-	item, err := s.Get(id)
-	if err != nil {
-		return Item{}, err
-	}
-	// A verified rescan is itself the evidence: it may resolve an item that is
-	// waiting for verification or one where the remediation was already applied.
-	if item.State != StatePendingVerification && item.State != StateApplied {
-		return Item{}, fmt.Errorf("item is %s; verification resolves items that have been remediated", item.State)
-	}
-	// The receipt is mandatory. The caller is responsible for having checked the report's
-	// contents and date; storing the id makes the claim auditable afterwards.
-	if strings.TrimSpace(reportID) == "" {
-		return Item{}, errors.New("verification needs the id of the assessment that no longer reports this finding")
-	}
-	now := s.now()
-	item.State = StateResolved
-	item.VerifiedReport = strings.TrimSpace(reportID)
-	item.UpdatedAt = now
-	item.Notes = strings.TrimSpace(item.Notes + " | verified resolved in " + reportID)
 	if err := s.update(*item); err != nil {
 		return Item{}, err
 	}
@@ -752,15 +871,23 @@ func scanItem(r rowScanner) (Item, error) {
 		firstSeen, lastSeen, upd string
 		acceptExpires            sql.NullString
 		due                      sql.NullString
+		appliedAt                sql.NullString
+		supersedesJSON           string
+		evidenceJSON             string
+		kev                      int
 	)
 	if err := r.Scan(&it.ID, &it.Asset, &it.FindingKey, &it.VulnerabilityID, &it.Product,
-		&it.InstalledVersion, &it.Ecosystem, &it.Severity, &it.Category, &it.Team, &it.Owner,
-		&state, &it.Priority, &due, &it.FixedVersion, &it.Remediation, &it.Evidence,
-		&it.ReportID, &it.VerifiedReport, &it.AcceptReason, &it.AcceptedBy, &acceptExpires,
-		&it.Notes, &firstSeen, &lastSeen, &upd, &it.EvidenceScope); err != nil {
+		&it.InstalledVersion, &it.Ecosystem, &it.Severity, &it.Category, &it.EvidenceScope,
+		&it.Applicability, &it.Confidence, &it.RequiredBuild, &it.PackageRef, &it.Source,
+		&kev, &supersedesJSON, &evidenceJSON,
+		&it.Team, &it.Owner, &state, &it.Priority, &due, &it.FixedVersion, &it.Remediation,
+		&it.Evidence, &it.ReportID, &it.VerifiedReport, &it.AcceptReason, &it.AcceptedBy, &acceptExpires,
+		&it.Notes, &firstSeen, &lastSeen, &upd, &it.ActionKey, &it.ActionID,
+		&appliedAt, &it.AppliedBy, &it.AppliedNote, &it.VerificationActionID); err != nil {
 		return Item{}, err
 	}
 	it.State = State(state)
+	it.KEV = kev != 0
 	it.FirstSeen, _ = time.Parse(time.RFC3339, firstSeen)
 	it.LastSeen, _ = time.Parse(time.RFC3339, lastSeen)
 	it.UpdatedAt, _ = time.Parse(time.RFC3339, upd)
@@ -774,14 +901,48 @@ func scanItem(r rowScanner) (Item, error) {
 			it.DueAt = &ts
 		}
 	}
+	if appliedAt.Valid && appliedAt.String != "" {
+		if ts, err := time.Parse(time.RFC3339, appliedAt.String); err == nil {
+			it.AppliedAt = &ts
+		}
+	}
+	if supersedesJSON != "" {
+		_ = json.Unmarshal([]byte(supersedesJSON), &it.Supersedes)
+	}
+	if evidenceJSON != "" {
+		_ = json.Unmarshal([]byte(evidenceJSON), &it.EvidenceDetails)
+	}
 	_ = dueAt
 	return it, nil
 }
 
 const remediationItemColumns = `id, asset, finding_key, vulnerability_id, product, installed_version,
-		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
-		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at, evidence_scope`
+		ecosystem, severity, category, evidence_scope, applicability, confidence, required_build,
+		package_ref, source, kev, supersedes_json, evidence_json, team, owner, state, priority,
+		due_at, fixed_version, remediation, evidence, report_id, verified_report_id, accept_reason,
+		accepted_by, accept_expires_at, notes, first_seen, last_seen, updated_at, action_key,
+		action_id, applied_at, applied_by, applied_note, verification_action_id`
+
+func boolInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
+}
+
+func jsonOrEmptyList(v any) string {
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return "[]"
+	}
+	return string(b)
+}
+
+func actionIdentity(item Item) (string, string) {
+	key := patchplan.ActionKey(item.Asset, item.Category, item.Product, item.Ecosystem,
+		strings.TrimSpace(item.FixedVersion) != "", item.Applicability)
+	return key, patchplan.ActionID(key)
+}
 
 // getItemQ reads an item using the supplied connection or transaction.
 func (s *Store) getItemQ(ctx context.Context, q queryer, id string) (*Item, error) {
@@ -796,8 +957,9 @@ func (s *Store) getItemQ(ctx context.Context, q queryer, id string) (*Item, erro
 	return &item, nil
 }
 
-// windowsItemIDForQ is windowsItemIDFor on a transaction.
-func (s *Store) windowsItemIDForQ(ctx context.Context, q queryer, asset string, f model.Finding) (string, error) {
+// logicalItemIDForQ finds an existing item for the same asset, vulnerability,
+// product, and ecosystem even when the installed version changed.
+func (s *Store) logicalItemIDForQ(ctx context.Context, q queryer, asset string, f model.Finding) (string, error) {
 	var id string
 	err := q.QueryRowContext(ctx, `SELECT id FROM remediation_items
 		WHERE lower(asset)=lower(?) AND lower(vulnerability_id)=lower(?)
@@ -834,35 +996,47 @@ func (s *Store) canonicalAssetQ(ctx context.Context, q queryer, asset string) (s
 }
 
 func (s *Store) insertQ(ctx context.Context, q queryer, item Item) error {
+	item.ActionKey, item.ActionID = actionIdentity(item)
 	_, err := q.ExecContext(ctx, `INSERT INTO remediation_items
 		(id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem, severity,
-		 category, team, owner, state, priority, due_at, fixed_version, remediation, evidence,
-		 report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		 notes, first_seen, last_seen, updated_at, evidence_scope)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 category, evidence_scope, applicability, confidence, required_build, package_ref, source,
+		 kev, supersedes_json, evidence_json, team, owner, state, priority, due_at, fixed_version,
+		 remediation, evidence, report_id, verified_report_id, accept_reason, accepted_by,
+		 accept_expires_at, notes, first_seen, last_seen, updated_at, action_key, action_id,
+		 applied_at, applied_by, applied_note, verification_action_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		item.ID, item.Asset, item.FindingKey, item.VulnerabilityID, item.Product,
-		item.InstalledVersion, item.Ecosystem, item.Severity, item.Category, item.Team,
-		item.Owner, string(item.State), item.Priority, timePtr(item.DueAt),
+		item.InstalledVersion, item.Ecosystem, item.Severity, item.Category, item.EvidenceScope,
+		item.Applicability, item.Confidence, item.RequiredBuild, item.PackageRef, item.Source,
+		boolInt(item.KEV), jsonOrEmptyList(item.Supersedes), jsonOrEmptyList(item.EvidenceDetails),
+		item.Team, item.Owner, string(item.State), item.Priority, timePtr(item.DueAt),
 		item.FixedVersion, item.Remediation, item.Evidence, item.ReportID, item.VerifiedReport,
 		item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt), item.Notes,
 		item.FirstSeen.Format(time.RFC3339), item.LastSeen.Format(time.RFC3339),
-		item.UpdatedAt.Format(time.RFC3339), item.EvidenceScope)
+		item.UpdatedAt.Format(time.RFC3339), item.ActionKey, item.ActionID,
+		timePtr(item.AppliedAt), item.AppliedBy, item.AppliedNote, item.VerificationActionID)
 	return err
 }
 
 func (s *Store) updateQ(ctx context.Context, q queryer, item Item) error {
+	item.ActionKey, item.ActionID = actionIdentity(item)
 	_, err := q.ExecContext(ctx, `UPDATE remediation_items SET
-		finding_key=?, installed_version=?, severity=?, category=?, evidence_scope=?, team=?, owner=?, state=?,
-		priority=?, due_at=?, fixed_version=?,
-		remediation=?, evidence=?, report_id=?, verified_report_id=?, accept_reason=?,
-		accepted_by=?, accept_expires_at=?, notes=?, last_seen=?, updated_at=?
+		finding_key=?, installed_version=?, severity=?, category=?, evidence_scope=?, applicability=?,
+		confidence=?, required_build=?, package_ref=?, source=?, kev=?, supersedes_json=?, evidence_json=?,
+		team=?, owner=?, state=?, priority=?, due_at=?, fixed_version=?, remediation=?, evidence=?,
+		report_id=?, verified_report_id=?, accept_reason=?, accepted_by=?, accept_expires_at=?,
+		notes=?, last_seen=?, updated_at=?, action_key=?, action_id=?, applied_at=?, applied_by=?,
+		applied_note=?, verification_action_id=?
 		WHERE id=?`,
-		item.FindingKey, item.InstalledVersion, item.Severity, item.Category, item.EvidenceScope, item.Team,
-		item.Owner, string(item.State), item.Priority,
+		item.FindingKey, item.InstalledVersion, item.Severity, item.Category, item.EvidenceScope,
+		item.Applicability, item.Confidence, item.RequiredBuild, item.PackageRef, item.Source,
+		boolInt(item.KEV), jsonOrEmptyList(item.Supersedes), jsonOrEmptyList(item.EvidenceDetails),
+		item.Team, item.Owner, string(item.State), item.Priority,
 		timePtr(item.DueAt), item.FixedVersion, item.Remediation, item.Evidence, item.ReportID,
 		item.VerifiedReport, item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt),
 		item.Notes, item.LastSeen.Format(time.RFC3339),
-		item.UpdatedAt.Format(time.RFC3339), item.ID)
+		item.UpdatedAt.Format(time.RFC3339), item.ActionKey, item.ActionID,
+		timePtr(item.AppliedAt), item.AppliedBy, item.AppliedNote, item.VerificationActionID, item.ID)
 	return err
 }
 
@@ -888,35 +1062,47 @@ func (s *Store) itemsForAssetQ(ctx context.Context, q queryer, asset string) ([]
 }
 
 func (s *Store) insert(item Item) error {
+	item.ActionKey, item.ActionID = actionIdentity(item)
 	_, err := s.db.Exec(`INSERT INTO remediation_items
 		(id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem, severity,
-		 category, team, owner, state, priority, due_at, fixed_version, remediation, evidence,
-		 report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		 notes, first_seen, last_seen, updated_at, evidence_scope)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 category, evidence_scope, applicability, confidence, required_build, package_ref, source,
+		 kev, supersedes_json, evidence_json, team, owner, state, priority, due_at, fixed_version,
+		 remediation, evidence, report_id, verified_report_id, accept_reason, accepted_by,
+		 accept_expires_at, notes, first_seen, last_seen, updated_at, action_key, action_id,
+		 applied_at, applied_by, applied_note, verification_action_id)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		item.ID, item.Asset, item.FindingKey, item.VulnerabilityID, item.Product,
-		item.InstalledVersion, item.Ecosystem, item.Severity, item.Category, item.Team,
-		item.Owner, string(item.State), item.Priority, timePtr(item.DueAt),
+		item.InstalledVersion, item.Ecosystem, item.Severity, item.Category, item.EvidenceScope,
+		item.Applicability, item.Confidence, item.RequiredBuild, item.PackageRef, item.Source,
+		boolInt(item.KEV), jsonOrEmptyList(item.Supersedes), jsonOrEmptyList(item.EvidenceDetails),
+		item.Team, item.Owner, string(item.State), item.Priority, timePtr(item.DueAt),
 		item.FixedVersion, item.Remediation, item.Evidence, item.ReportID, item.VerifiedReport,
 		item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt), item.Notes,
 		item.FirstSeen.Format(time.RFC3339), item.LastSeen.Format(time.RFC3339),
-		item.UpdatedAt.Format(time.RFC3339), item.EvidenceScope)
+		item.UpdatedAt.Format(time.RFC3339), item.ActionKey, item.ActionID,
+		timePtr(item.AppliedAt), item.AppliedBy, item.AppliedNote, item.VerificationActionID)
 	return err
 }
 
 func (s *Store) update(item Item) error {
+	item.ActionKey, item.ActionID = actionIdentity(item)
 	_, err := s.db.Exec(`UPDATE remediation_items SET
-		finding_key=?, installed_version=?, severity=?, category=?, evidence_scope=?, team=?, owner=?, state=?,
-		priority=?, due_at=?, fixed_version=?,
-		remediation=?, evidence=?, report_id=?, verified_report_id=?, accept_reason=?,
-		accepted_by=?, accept_expires_at=?, notes=?, last_seen=?, updated_at=?
+		finding_key=?, installed_version=?, severity=?, category=?, evidence_scope=?, applicability=?,
+		confidence=?, required_build=?, package_ref=?, source=?, kev=?, supersedes_json=?, evidence_json=?,
+		team=?, owner=?, state=?, priority=?, due_at=?, fixed_version=?, remediation=?, evidence=?,
+		report_id=?, verified_report_id=?, accept_reason=?, accepted_by=?, accept_expires_at=?,
+		notes=?, last_seen=?, updated_at=?, action_key=?, action_id=?, applied_at=?, applied_by=?,
+		applied_note=?, verification_action_id=?
 		WHERE id=?`,
-		item.FindingKey, item.InstalledVersion, item.Severity, item.Category, item.EvidenceScope, item.Team,
-		item.Owner, string(item.State), item.Priority,
+		item.FindingKey, item.InstalledVersion, item.Severity, item.Category, item.EvidenceScope,
+		item.Applicability, item.Confidence, item.RequiredBuild, item.PackageRef, item.Source,
+		boolInt(item.KEV), jsonOrEmptyList(item.Supersedes), jsonOrEmptyList(item.EvidenceDetails),
+		item.Team, item.Owner, string(item.State), item.Priority,
 		timePtr(item.DueAt), item.FixedVersion, item.Remediation, item.Evidence, item.ReportID,
 		item.VerifiedReport, item.AcceptReason, item.AcceptedBy, timePtr(item.AcceptExpiresAt),
 		item.Notes, item.LastSeen.Format(time.RFC3339),
-		item.UpdatedAt.Format(time.RFC3339), item.ID)
+		item.UpdatedAt.Format(time.RFC3339), item.ActionKey, item.ActionID,
+		timePtr(item.AppliedAt), item.AppliedBy, item.AppliedNote, item.VerificationActionID, item.ID)
 	return err
 }
 
@@ -1226,10 +1412,7 @@ func (s *Store) ExpireAcceptances(ctx context.Context) ([]Item, error) {
 // team hears about it before the exception silently lapses.
 func (s *Store) AcceptancesDue(ctx context.Context, window time.Duration) ([]Item, error) {
 	until := s.now().Add(window).UTC().Format(time.RFC3339)
-	rows, err := s.db.QueryContext(ctx, `SELECT id, asset, finding_key, vulnerability_id, product, installed_version,
-		ecosystem, severity, category, team, owner, state, priority, due_at, fixed_version, remediation,
-		evidence, report_id, verified_report_id, accept_reason, accepted_by, accept_expires_at,
-		notes, first_seen, last_seen, updated_at, evidence_scope FROM remediation_items
+	rows, err := s.db.QueryContext(ctx, `SELECT `+remediationItemColumns+` FROM remediation_items
 		WHERE state = ? AND accept_expires_at IS NOT NULL AND accept_expires_at < ?
 		AND accept_expires_at >= ?`,
 		string(StateRiskAccepted), until, s.now().UTC().Format(time.RFC3339))

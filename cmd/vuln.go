@@ -582,20 +582,21 @@ scripts/build-agent-release.sh and host them under your own release base URL.
 
 func newVulnServeCmd() *cobra.Command {
 	var (
-		common         vulnCommonFlags
-		listen         string
-		webDir         string
-		releaseBase    string
-		authFile       string
-		gitlabFile     string
-		githubFile     string
-		retentionDays  int
-		backupDir      string
-		sessionTTL     time.Duration
-		trustedProxies string
-		agentVersion   string
-		noBackground   bool
-		enablePprof    bool
+		common             vulnCommonFlags
+		listen             string
+		webDir             string
+		releaseBase        string
+		authFile           string
+		gitlabFile         string
+		githubFile         string
+		retentionDays      int
+		backupDir          string
+		sessionTTL         time.Duration
+		trustedProxies     string
+		agentVersion       string
+		noBackground       bool
+		enablePprof        bool
+		enableManagedPatch bool
 	)
 	cmd := &cobra.Command{
 		Use:   "serve",
@@ -632,21 +633,22 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				releaseBase = os.Getenv("CLANKER_GUARD_RELEASE_BASE")
 			}
 			srv, err := api.New(api.Options{
-				CachePath:             common.path(),
-				WebDir:                webDir,
-				ToolVersion:           Version,
-				Token:                 os.Getenv("CLANKER_GUARD_TOKEN"),
-				ReleaseBase:           releaseBase,
-				AuthPath:              authFile,
-				GitLabPath:            gitlabFile,
-				GitHubPath:            githubFile,
-				RetentionDays:         retentionDays,
-				BackupDir:             backupDir,
-				SessionTTL:            sessionTTL,
-				TrustedProxies:        splitList(trustedProxies),
-				AgentVersion:          agentVersion,
-				DisableBackgroundJobs: noBackground,
-				EnablePprof:           enablePprof || strings.TrimSpace(os.Getenv("CLANKER_GUARD_ENABLE_PPROF")) == "1",
+				CachePath:                   common.path(),
+				WebDir:                      webDir,
+				ToolVersion:                 Version,
+				Token:                       os.Getenv("CLANKER_GUARD_TOKEN"),
+				ReleaseBase:                 releaseBase,
+				AuthPath:                    authFile,
+				GitLabPath:                  gitlabFile,
+				GitHubPath:                  githubFile,
+				RetentionDays:               retentionDays,
+				BackupDir:                   backupDir,
+				SessionTTL:                  sessionTTL,
+				TrustedProxies:              splitList(trustedProxies),
+				AgentVersion:                agentVersion,
+				DisableBackgroundJobs:       noBackground,
+				EnablePprof:                 enablePprof || strings.TrimSpace(os.Getenv("CLANKER_GUARD_ENABLE_PPROF")) == "1",
+				EnableManagedPatchExecution: enableManagedPatch || strings.TrimSpace(os.Getenv("CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION")) == "1",
 			})
 			if err != nil {
 				return err
@@ -681,6 +683,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 	cmd.Flags().StringVar(&listen, "listen", "127.0.0.1:8787", "address to listen on (non-loopback requires CLANKER_GUARD_TOKEN or a password)")
 	cmd.Flags().BoolVar(&noBackground, "no-background-jobs", false, "disable maintenance sweeps and scheduled intelligence synchronization (tests)")
 	cmd.Flags().BoolVar(&enablePprof, "enable-pprof", false, "expose administrator-only /api/operations/pprof endpoints (development/diagnostics only)")
+	cmd.Flags().BoolVar(&enableManagedPatch, "enable-managed-patch-execution", false, "enable authorized managed endpoint patch operations (disabled by default; requires endpoint opt-in and administrator approval with a maintenance window; also CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1)")
 	cmd.Flags().StringVar(&webDir, "web-dir", "web/dist", "directory containing the built web UI")
 	cmd.Flags().StringVar(&releaseBase, "release-base", "", "published agent artifact base URL (or CLANKER_GUARD_RELEASE_BASE)")
 	cmd.Flags().StringVar(&authFile, "auth-file", auth.DefaultPath(), "password credential file (empty disables password sign-in)")

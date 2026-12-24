@@ -18,8 +18,10 @@ export CLANKER_GUARD_LOAD_TEST=1
 export CLANKER_GUARD_LOAD_SIZES="$SIZES"
 export CLANKER_GUARD_LOAD_SAMPLES="$SAMPLES"
 export CLANKER_GUARD_SCAN_LOAD_SIZES="$SIZES"
+export CLANKER_GUARD_FIXVERIFY_SIZES="$SIZES"
+export CLANKER_GUARD_FIXVERIFY_FINDINGS="${CLANKER_GUARD_LOAD_FINDINGS:-10}"
 export CLANKER_GUARD_LOAD_REPORT="$REPORT"
 mkdir -p "$(dirname "$REPORT")"
 rm -f "$REPORT"
 cd "$ROOT"
-go test ./internal/vuln/api -run '^(TestReadModelScale|TestScanBatchAndTargetsScale|TestAgentFleetSteadyState)$' -count=1 -timeout=15m -v
+go test ./internal/vuln/api -run '^(TestReadModelScale|TestScanBatchAndTargetsScale|TestFixVerifyPlanScale|TestAgentFleetSteadyState)$' -count=1 -timeout=15m -v

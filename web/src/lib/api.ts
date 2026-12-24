@@ -1408,6 +1408,90 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  verifyRemediation: (id: string, body: { report_id?: string } = {}) =>
+    request<{ item: RemediationItem }>(`/api/remediation/${encodeURIComponent(id)}/verify`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  fixVerifySummary: () => request<FixVerifySummary>("/api/fix-verify/summary"),
+  fixVerifyPlan: (
+    params: { readiness?: string; asset?: string; severity?: string; q?: string; page?: number; page_size?: number } = {},
+  ) => request<FixPlanResponse>(`/api/fix-verify/plan${qs(params)}`),
+  fixVerifyAction: (id: string) => request<FixActionDetail>(`/api/fix-verify/actions/${encodeURIComponent(id)}`),
+  applyFixVerifyAction: (id: string, body: { note?: string } = {}) =>
+    request<{ action: FixVerifyAction; plan: FixPlan }>(`/api/fix-verify/actions/${encodeURIComponent(id)}/apply`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  rescanFixVerifyAsset: (asset: string) =>
+    request<{ asset: string; agent_id: string; task: { id: string; status: string }; created: boolean }>(
+      `/api/fix-verify/assets/${encodeURIComponent(asset)}/rescan`,
+      { method: "POST", body: "{}" },
+    ),
+  fixVerifyVerification: (asset?: string) =>
+    request<FixVerifyVerification>(`/api/fix-verify/verification${qs({ asset })}`),
+  fixVerifyProof: (days = 30) => request<ProofMetrics>(`/api/fix-verify/proof${qs({ days })}`),
+  fixVerifyReceipts: (
+    params: { outcome?: string; asset?: string; action?: string; item?: string; days?: number; limit?: number; offset?: number } = {},
+  ) => request<{ items: VerificationReceipt[]; total: number }>(`/api/fix-verify/receipts${qs(params)}`),
+  fixVerifyReceipt: (id: string) =>
+    request<{ receipt: VerificationReceipt }>(`/api/fix-verify/receipts/${encodeURIComponent(id)}`),
+  fixVerifyExceptions: () => request<FixVerifyExceptions>("/api/fix-verify/exceptions"),
+
+  patchStatus: () => request<PatchStatus>("/api/patch/status"),
+  patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
+  savePatchPolicy: (policy: PatchPolicy) =>
+    request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
+  patchOperations: (asset?: string) => request<{ items: PatchOperation[]; total: number }>(`/api/patch/operations${qs({ asset })}`),
+  patchOperation: (id: string) => request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}`),
+  requestManagedOperation: (actionId: string) =>
+    request<{ operation: PatchOperation }>(`/api/fix-verify/actions/${encodeURIComponent(actionId)}/operations`, {
+      method: "POST",
+      body: "{}",
+    }),
+  approvePatchOperation: (id: string, body: PatchApprovalInput) =>
+    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  cancelPatchOperation: (id: string) =>
+    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
+  retryPatchOperation: (id: string, body: PatchApprovalInput = { window_start: "", window_end: "" }) =>
+    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/retry`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  rollbackPatchOperation: (id: string) =>
+    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/rollback`, { method: "POST", body: "{}" }),
+  patchCampaigns: () => request<{ items: PatchCampaign[]; total: number }>("/api/patch/campaigns"),
+  createPatchCampaign: (body: {
+    name: string;
+    operation_ids: string[];
+    window_start: string;
+    window_end: string;
+    scheduled_for?: string;
+    max_concurrency: number;
+    canary_count: number;
+    reboot_policy: string;
+    stop_on_failure: boolean;
+  }) =>
+    request<{ campaign: PatchCampaign }>("/api/patch/campaigns", { method: "POST", body: JSON.stringify(body) }),
+  createPatchCampaignFromActions: (body: {
+    action_ids?: string[];
+    scope?: { asset?: string; severity?: string; q?: string; readiness?: "ready" };
+    name: string;
+    window_start: string;
+    window_end: string;
+    scheduled_for?: string;
+    max_concurrency: number;
+    canary_count: number;
+    reboot_policy: string;
+    stop_on_failure: boolean;
+  }) =>
+    request<{ campaign: PatchCampaign; created: number; skipped?: Record<string, number> }>(
+      "/api/patch/campaigns/from-actions",
+      { method: "POST", body: JSON.stringify(body) },
+    ),
   remediationGroups: (params: { team?: string; state?: string; owner?: string; asset?: string; overdue?: boolean } = {}) =>
     request<{ items: RemediationGroup[]; total: number; findings: number }>(`/api/remediation/groups${qs(params)}`),
   metrics: () => request<ProcessMetrics>("/api/metrics"),
@@ -1985,6 +2069,347 @@ export interface RemediationItem {
   last_seen: string;
   updated_at: string;
   overdue: boolean;
+  evidence_scope?: string;
+  applicability?: string;
+  confidence?: string;
+  required_build?: string;
+  package_ref?: string;
+  source?: string;
+  kev?: boolean;
+  supersedes?: string[];
+  evidence_details?: Evidence[];
+  action_id?: string;
+  applied_at?: string;
+  applied_by?: string;
+  applied_note?: string;
+  verification_action_id?: string;
+}
+
+export interface FixPlanCommand {
+  lang: string;
+  lines: string[];
+}
+
+export interface FixPlanStep {
+  title: string;
+  detail?: string;
+  commands?: FixPlanCommand[];
+  disruptive?: boolean;
+}
+
+export interface FixPlanEvidence {
+  kind: string;
+  source?: string;
+  detail?: string;
+  url?: string;
+}
+
+export interface FixPlanReference {
+  label: string;
+  url: string;
+}
+
+export interface FixPlanImpact {
+  findings: number;
+  confirmed: number;
+  uncertain: number;
+  critical: number;
+  high: number;
+  medium: number;
+  low: number;
+  unknown: number;
+  kev: number;
+  cves: string[];
+  superseded_updates?: string[];
+}
+
+export interface FixPlanRestart {
+  required: boolean;
+  services?: string[];
+  reason?: string;
+  check_pending_reboot?: boolean;
+}
+
+export interface FixPlan {
+  action_id: string;
+  asset: string;
+  product: string;
+  installed_version: string;
+  target_version?: string;
+  target_build?: string;
+  kb?: string;
+  package_name?: string;
+  kind: string;
+  platform: string;
+  manager?: string;
+  status: "verified" | "requires_review" | "no_fix" | "unsupported" | "needs_investigation";
+  readiness: "ready" | "needs_investigation";
+  status_label: string;
+  confidence: string;
+  reason?: string;
+  title: string;
+  summary: string;
+  impact: FixPlanImpact;
+  restart: FixPlanRestart;
+  operational_considerations: string[];
+  prerequisites: string[];
+  warnings: string[];
+  guidance: FixPlanStep[];
+  preflight: FixPlanCommand[];
+  dry_run: FixPlanCommand[];
+  verify: FixPlanCommand[];
+  rollback: FixPlanCommand[];
+  recovery_note?: string;
+  disruptive: boolean;
+  evidence: FixPlanEvidence[];
+  references: FixPlanReference[];
+  finding_ids: string[];
+}
+
+export interface FixPlanRow extends FixPlan {
+  agent_id?: string;
+  agent_online: boolean;
+  can_rescan: boolean;
+  managed_supported?: boolean;
+  agent_managed_patching?: boolean;
+}
+
+export interface FixPlanResponse {
+  items: FixPlanRow[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  generated: string;
+}
+
+export interface FixVerifySummary {
+  cards: { id: string; label: string; count: number; actions: number; hint: string }[];
+  totals: {
+    waiting_for_verification: number;
+    verified_recently: number;
+    verified_window_days: number;
+    accepted_risk: number;
+    resolved: number;
+    false_positive: number;
+    actions_waiting: number;
+  };
+  generated: string;
+  automation: { enabled: boolean; reason: string };
+}
+
+export interface FixVerifyAction {
+  id: string;
+  asset: string;
+  product: string;
+  kind: string;
+  target_version?: string;
+  target_build?: string;
+  kb?: string;
+  package_name?: string;
+  action_label?: string;
+  plan_json?: string;
+  restart_required: boolean;
+  state: string;
+  baseline_report_id?: string;
+  applied_by?: string;
+  applied_at?: string;
+  notes?: string;
+  created_at: string;
+  updated_at: string;
+  counts: {
+    total: number;
+    pending: number;
+    verified: number;
+    still_present: number;
+    inconclusive: number;
+  };
+}
+
+export interface FixActionItem {
+  item: RemediationItem;
+  outcome: "open" | "pending" | "verified" | "still_present" | "inconclusive";
+  reason?: string;
+  baseline_report_id?: string;
+  outcome_report_id?: string;
+  outcome_at?: string;
+}
+
+export interface FixActionDetail {
+  action: FixVerifyAction | null;
+  plan: FixPlan;
+  items: FixActionItem[];
+  agent_id?: string;
+  can_rescan: boolean;
+  agent_online?: boolean;
+}
+
+export interface VerificationReceipt {
+  id: string;
+  action_id?: string;
+  item_id?: string;
+  asset: string;
+  vulnerability_id: string;
+  product?: string;
+  action_label?: string;
+  outcome: "verified" | "still_present" | "inconclusive";
+  reason?: string;
+  evidence_scope?: string;
+  reporting_report_id?: string;
+  baseline_report_id?: string;
+  verification_report_id: string;
+  verification_report_finished?: string;
+  finding_first_seen?: string;
+  finding_last_seen?: string;
+  verified_at: string;
+  source: string;
+  actor?: string;
+  created_at: string;
+}
+
+export interface ProofMetrics {
+  since: string;
+  generated_at: string;
+  outcome_counts: Record<string, number>;
+  targeted_findings: number;
+  verified_findings: number;
+  still_present_findings: number;
+  inconclusive_findings: number;
+  verification_rate: number;
+  actions_applied: number;
+  actions_verified: number;
+  actions_partially_verified: number;
+  actions_still_open: number;
+  actions_failed: number;
+  actions_canceled: number;
+  failed_operation_ids?: string[];
+  requires_reboot_assets?: string[];
+  requires_action_assets?: string[];
+  findings_remaining: number;
+  pending_verification: number;
+  reopened_findings: number;
+  reopened_details?: string[];
+  systems_requiring_reboot: number;
+  systems_requiring_action: number;
+  median_time_to_verify_hours: number;
+  resolved_total: number;
+  accepted_risk_total: number;
+  false_positive_total: number;
+}
+
+export interface FixVerifyVerification {
+  actions: FixVerifyAction[];
+  pending_items: RemediationItem[];
+  receipts: VerificationReceipt[];
+  totals: FixVerifySummary["totals"];
+  proof: ProofMetrics;
+  generated: string;
+}
+
+
+export interface PatchPolicy {
+  window_start_utc: string;
+  window_minutes: number;
+  max_concurrency: number;
+  canary_count: number;
+  reboot_policy: string;
+}
+
+export interface PatchStatus {
+  enabled: boolean;
+  reason: string;
+  max_concurrency: number;
+  participating_endpoints: number;
+  supported_kinds: string[];
+  policy?: PatchPolicy;
+}
+
+export interface PatchResult {
+  status: string;
+  healthy: boolean;
+  note?: string;
+  before_version?: string;
+  after_version?: string;
+  before_build?: string;
+  after_build?: string;
+  restart_pending?: boolean;
+  already_applied?: boolean;
+  rollback_attempted?: boolean;
+  rollback_succeeded?: boolean;
+  output?: string;
+  completed_at?: string;
+}
+
+export interface PatchOperation {
+  id: string;
+  action_id?: string;
+  action_label?: string;
+  asset: string;
+  agent_id: string;
+  platform: string;
+  kind: string;
+  manager: string;
+  package_name?: string;
+  installed_version?: string;
+  target_version?: string;
+  target_build?: string;
+  kb?: string;
+  previous_version?: string;
+  restart_required: boolean;
+  allow_reboot: boolean;
+  state: string;
+  requested_by?: string;
+  requested_at: string;
+  approved_by?: string;
+  approved_at?: string;
+  window_start?: string;
+  window_end?: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  campaign_id?: string;
+  task_id?: string;
+  scan_task_id?: string;
+  attempts: number;
+  note?: string;
+  item_ids?: string[];
+  result?: PatchResult;
+  original_operation_id?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatchCampaign {
+  id: string;
+  name: string;
+  state: string;
+  created_by?: string;
+  created_at: string;
+  updated_at: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  max_concurrency: number;
+  canary_count: number;
+  reboot_policy: string;
+  stop_on_failure: boolean;
+  note?: string;
+  items?: { operation_id: string; batch: number; position: number }[];
+}
+
+export interface PatchApprovalInput {
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy?: string;
+}
+
+export interface FixVerifyExceptions {
+  items: (RemediationItem & { overdue: boolean; accept_expired: boolean; accept_ends_soon: boolean })[];
+  false_positives: (RemediationItem & { overdue: boolean })[];
+  total: number;
+  accepted_risk: number;
+  false_positive: number;
+  generated: string;
 }
 
 /** One remediation unit: the findings on an asset that a single change closes. */
