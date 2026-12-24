@@ -906,18 +906,37 @@ func (s *Server) handleAgents(w http.ResponseWriter, r *http.Request) {
 	// Map enrolled agent versions so the endpoints table can show the agent
 	// version alongside the scanner build that produced the latest report.
 	agentVersions := map[string]string{}
-	if list, err := s.fleet.List(r.Context()); err == nil {
-		for _, a := range list {
-			if !a.Revoked {
-				agentVersions[strings.ToLower(a.Host)] = a.Version
+	liveAgents := map[string]bool{}
+	if s.fleet != nil {
+		if list, err := s.fleet.List(r.Context()); err == nil {
+			for _, a := range list {
+				if !a.Revoked {
+					key := strings.ToLower(a.Host)
+					agentVersions[key] = a.Version
+					liveAgents[key] = true
+				}
 			}
+		}
+	}
+	// Match the Assets screen: a revoked endpoint's historical assessment stays
+	// stored for audit, but it is no longer a current asset or a reporting
+	// endpoint. Without this filter Fleet kept showing a renamed host's old name
+	// while Assets correctly hid it.
+	removedHosts := map[string]bool{}
+	if s.fleet != nil {
+		if removed, err := s.fleet.RemovedHosts(r.Context()); err == nil {
+			removedHosts = removed
 		}
 	}
 	endpoints := []map[string]any{}
 	for _, hv := range ds.Hosts {
+		key := strings.ToLower(hv.Host)
+		if removedHosts[key] && !liveAgents[key] {
+			continue
+		}
 		endpoints = append(endpoints, map[string]any{
 			"host": hv.Host, "scan_tool": hv.ToolVersion,
-			"agent_version": agentVersions[strings.ToLower(hv.Host)],
+			"agent_version": agentVersions[key],
 			"last_scan":     hv.FinishedAt.UTC().Format(time.RFC3339),
 			"os":            hv.Asset.OS, "os_version": hv.Asset.OSVersion,
 			"findings": len(hv.Findings), "mode": hv.Mode,

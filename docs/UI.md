@@ -113,6 +113,10 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
   toggle. When an enrolled machine's hostname changes, Fleet shows a prominent **Hostname changed
   — re-enroll the agent** warning naming the old and new hostnames and explaining the revoke and
   re-enroll steps; the affected row shows a `hostname changed` badge and `now reports <new name>`.
+  Enrolled endpoints that have not completed a first assessment show `no assessment yet` and a
+  `—` findings count, with a note explaining they enter Assets and Endpoints reporting assessments
+  only after their first scan reports. Removed/revoked hosts are hidden from both Fleet's reporting
+  table and Assets.
 * Assets answers what software and findings exist on each assessed machine; it stays separate
   from Fleet because assessment inventory and agent lifecycle are different jobs.
 * Endpoint scanning uses server-side target pages and selection: `/api/scan-targets`

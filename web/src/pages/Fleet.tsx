@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { api, type EnrolledAgent } from "../lib/api";
 import { formatDate, relativeTime } from "../lib/format";
 import { useAsync } from "../lib/useApi";
+import { Link } from "../lib/router";
 import { PageHeader } from "../components/PageHeader";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -55,9 +56,9 @@ export default function Fleet() {
     );
   }
   if (!data) return header;
-  const hostnameChanges = (data.fleet?.enrolled ?? []).filter(
-    (agent) => !agent.revoked && Boolean(agent.hostname_mismatch),
-  );
+  const enrolled = data.fleet?.enrolled ?? [];
+  const hostnameChanges = enrolled.filter((agent) => !agent.revoked && Boolean(agent.hostname_mismatch));
+  const unassessed = enrolled.filter(awaitingFirstAssessment);
 
   return (
     <div>
@@ -178,6 +179,19 @@ export default function Fleet() {
           title="Enrolled endpoints"
           description="Agents that hold a per-agent token for this server, and what they are doing."
         />
+        {unassessed.length > 0 ? (
+          <CardBody>
+            <p className="text-xs leading-5 text-muted">
+              {unassessed.length} enrolled endpoint{unassessed.length === 1 ? " has" : "s have"} not completed a first
+              assessment yet, so {unassessed.length === 1 ? "it does" : "they do"} not appear in Assets or Endpoints
+              reporting assessments until a scan reports. Start one from{" "}
+              <Link to="/scans/new" className="font-medium text-accent underline underline-offset-2 hover:text-accent-hover">
+                New scan → Endpoint Scan
+              </Link>
+              .
+            </p>
+          </CardBody>
+        ) : null}
         {hostnameChanges.length > 0 ? (
           <CardBody>
             <Banner tone="warn" title="Hostname changed — re-enroll the agent">
@@ -228,6 +242,9 @@ export default function Fleet() {
                       {!agent.revoked && agent.hostname_mismatch ? (
                         <span className="block text-xs font-medium text-high">now reports {agent.hostname_mismatch}</span>
                       ) : null}
+                      {awaitingFirstAssessment(agent) ? (
+                        <span className="block text-xs text-subtle">no assessment yet</span>
+                      ) : null}
                     </Td>
                     <Td className="mono text-xs">{agent.id}</Td>
                     <Td>{agentStatus(agent)}</Td>
@@ -237,17 +254,19 @@ export default function Fleet() {
                           ? "removed by operator"
                           : agent.hostname_mismatch
                             ? "hostname changed — re-enroll this agent"
-                            : agent.state === "scanning" || agent.state === "reporting"
-                            ? [agent.phase, `${agent.percent}%`].filter(Boolean).join(" · ")
-                            : agent.watching
-                              ? "watching for work"
-                              : agent.message || agent.state}
+                            : awaitingFirstAssessment(agent)
+                              ? "awaiting first assessment — scan from New scan"
+                              : agent.state === "scanning" || agent.state === "reporting"
+                                ? [agent.phase, `${agent.percent}%`].filter(Boolean).join(" · ")
+                                : agent.watching
+                                  ? "watching for work"
+                                  : agent.message || agent.state}
                       </span>
                     </Td>
                     <Td>
                       <span className="text-xs text-muted">{agent.last_seen ? relativeSeconds(agent.seconds_since_seen) : "never"}</span>
                     </Td>
-                    <Td className="text-right mono text-xs">{agent.findings}</Td>
+                    <Td className="text-right mono text-xs">{awaitingFirstAssessment(agent) ? "—" : agent.findings}</Td>
                     <Td className="mono text-xs">{agent.version || "—"}</Td>
                     <Td className="text-right">
                       {canWrite && agent.task?.status === "queued" ? (
@@ -423,6 +442,16 @@ function InstallCommand({ title, command }: { title: string; command: string }) 
  * and if not, why. Revoked and stalled agents are visually distinct from healthy
  * ones rather than all rendering the same grey badge.
  */
+function awaitingFirstAssessment(agent: EnrolledAgent): boolean {
+  return (
+    !agent.revoked &&
+    !agent.hostname_mismatch &&
+    !agent.last_report_id &&
+    agent.state !== "scanning" &&
+    agent.state !== "reporting"
+  );
+}
+
 function agentStatus(agent: EnrolledAgent) {
   if (agent.revoked) return <Badge className="border-critical/30 bg-critical-soft text-critical">revoked</Badge>;
   if (agent.hostname_mismatch)
