@@ -92,8 +92,6 @@ CREATE INDEX IF NOT EXISTS idx_rem_state ON remediation_items(state);
 CREATE INDEX IF NOT EXISTS idx_rem_team ON remediation_items(team, state);
 CREATE INDEX IF NOT EXISTS idx_rem_asset ON remediation_items(asset);
 CREATE INDEX IF NOT EXISTS idx_rem_due ON remediation_items(due_at);
-CREATE INDEX IF NOT EXISTS idx_rem_action ON remediation_items(action_id, state);
-CREATE INDEX IF NOT EXISTS idx_rem_action_key ON remediation_items(action_key, state);
 CREATE TABLE IF NOT EXISTS remediation_host_state (
   host             TEXT PRIMARY KEY,
   last_report_id   TEXT NOT NULL DEFAULT '',
@@ -164,13 +162,25 @@ CREATE TABLE IF NOT EXISTS fix_plan_meta (
   v INTEGER NOT NULL DEFAULT 0
 );
 INSERT OR IGNORE INTO fix_plan_meta(k, v) VALUES ('version', 0);
-CREATE TRIGGER IF NOT EXISTS trg_fix_plan_items_ins AFTER INSERT ON remediation_items
+`
+
+// postMigrationSchema creates indexes and triggers that reference columns added
+// to remediation_items by the additive migrations. It must run after those
+// migrations; creating them in schema above made an upgrade fail on databases
+// that predate action_id/action_key or the plan metadata columns.
+const postMigrationSchema = `
+CREATE INDEX IF NOT EXISTS idx_rem_action ON remediation_items(action_id, state);
+CREATE INDEX IF NOT EXISTS idx_rem_action_key ON remediation_items(action_key, state);
+DROP TRIGGER IF EXISTS trg_fix_plan_items_ins;
+DROP TRIGGER IF EXISTS trg_fix_plan_items_upd;
+DROP TRIGGER IF EXISTS trg_fix_plan_items_del;
+CREATE TRIGGER trg_fix_plan_items_ins AFTER INSERT ON remediation_items
 BEGIN UPDATE fix_plan_meta SET v = v + 1 WHERE k = 'version'; END;
-CREATE TRIGGER IF NOT EXISTS trg_fix_plan_items_upd AFTER UPDATE OF asset, product, vulnerability_id, installed_version,
+CREATE TRIGGER trg_fix_plan_items_upd AFTER UPDATE OF asset, product, vulnerability_id, installed_version,
   fixed_version, ecosystem, severity, category, evidence_scope, applicability, confidence, required_build,
   package_ref, source, kev, supersedes_json, evidence_json, state, action_key, action_id ON remediation_items
 BEGIN UPDATE fix_plan_meta SET v = v + 1 WHERE k = 'version'; END;
-CREATE TRIGGER IF NOT EXISTS trg_fix_plan_items_del AFTER DELETE ON remediation_items
+CREATE TRIGGER trg_fix_plan_items_del AFTER DELETE ON remediation_items
 BEGIN UPDATE fix_plan_meta SET v = v + 1 WHERE k = 'version'; END;
 `
 
@@ -236,6 +246,9 @@ func New(db *sql.DB) (*Store, error) {
 				return nil, err
 			}
 		}
+	}
+	if _, err := db.Exec(postMigrationSchema); err != nil {
+		return nil, fmt.Errorf("initialise remediation action indexes and triggers: %w", err)
 	}
 	if err := backfillActionKeys(db); err != nil {
 		return nil, err
