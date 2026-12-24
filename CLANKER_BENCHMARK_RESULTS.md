@@ -164,7 +164,7 @@ No index was added without a plan showing a full scan or temp sort it removes. `
 - New permissions/routes tested by the route-inventory suite; metrics tests assert bounded labels and no sensitive values; pprof disabled default and admin-only tested.
 - Exact final test counts and CI results are updated in `docs/TESTING.md` after the full gate run.
 
-## Fix & Verify plan scale (0.16.0)
+## Remediation plan scale (0.16.0; formerly Fix & Verify)
 
 Harness: `TestFixVerifyPlanScale` (`CLANKER_GUARD_FIXVERIFY_LOAD_TEST=1`,
 `CLANKER_GUARD_FIXVERIFY_SIZES=300,1000,10000`, 10 findings per endpoint; 100,000

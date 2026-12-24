@@ -45,17 +45,17 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `scans.spec.ts` | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
 | `scan-selection.spec.ts` | Endpoint Scan target selector at **300 / 1,000 / 10,000 assets**: server pagination, filtering, sorting, cross-page quick selection, selection persistence, exact batch submission bodies, IP/severity/connectivity filters and an explicit target-load error state |
 | Performance harnesses (Go; opt-in workloads) | `TestReadModelScale` (100–10k endpoints / 100k findings read SLO), `TestScanBatchAndTargetsScale` (100–10k durable batch queue/status/targets), `TestAgentFleetSteadyState` (10k check-in/claim), microbenchmarks for assessment/batch/status, and the SQLite query-plan/read-pool/index tests. Results: [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md). |
-| `fix-verify.spec.ts` | Fix & Verify five interactive summary cards/navigation; grouped plan review with guidance/preflight/dry-run/findings; Record external fix + queued rescan (never resolution); automatic verification receipt/proof; exceptions return to plan; optional Team Queue hides ticket controls when no provider is configured; automation-first campaign UI covered by Vitest + Go API tests |
+| `fix-verify.spec.ts` | Remediation five interactive summary cards/navigation; grouped plan review with guidance/preflight/dry-run/findings; Record external fix + queued rescan (never resolution); automatic verification receipt/proof; exceptions return to plan; optional Team Queue hides ticket controls when no provider is configured; automation-first campaign UI covered by Vitest + Go API tests |
 | `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
 | `settings.spec.ts` | settings tabs and persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback; patch automation policy defaults covered by Vitest |
 | `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
 | `improvement.spec.ts` | quality metrics + sample caveats; proposal evidence/fixtures/audit trail; approve → deploy → rollback with backend confirmation; rejection requires a written reason |
 | `ask.spec.ts` | grounded answers with citations, no privileged requests, improvement questions, Escape + focus return |
 | `a11y.spec.ts` | axe (WCAG 2.2 AA tags) on all 12 pages + the finding panel, zero serious/critical; skip link; keyboard navigation; dialog focus trap; keyboard-operable filters; table headers + captions |
-| `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Fix & Verify): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
+| `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Remediation): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-24, server `0.16.2`, agent `0.5.0`):
+Latest local results (2026-12-24, server `0.16.3`, agent `0.5.0`):
 
 - **Go:** `go test -count=1 ./internal/vuln/... ./cmd/clanker-guard-agent` passed,
   including: `regex`/`remediate` acceptance scenario (80 findings → 77 verified,
@@ -70,7 +70,7 @@ Latest local results (2026-12-24, server `0.16.2`, agent `0.5.0`):
   contract/permission tests and the existing scanner/agent/fleet/improvement/
   ticketing suites.
 - **Web unit tests:** **43 files / 194 tests passed** (`npx vitest run --maxWorkers=2`),
-  including the new Fix & Verify plan/detail/apply/rescan/verification/exceptions/
+  including the Remediation plan/detail/apply/rescan/verification/exceptions/
   team-queue/managed-update tests, automation-first campaign creation from
   selected/scope actions, patch-policy settings, and embedded Ownership heading
   accessibility; TypeScript lint and production build pass.
@@ -78,7 +78,7 @@ Latest local results (2026-12-24, server `0.16.2`, agent `0.5.0`):
   `settings.spec.ts` 7/7 passed; `a11y.spec.ts` 22/23 passed with the sole Team
   Queue duplicate-h1 failure fixed and verified by a targeted 1/1 pass.
 - **Race and static gates:** targeted `go test -race` passed for `api` managed/
-  Fix & Verify/permission/contract tests; `go vet`, `gofmt -s`, TypeScript lint,
+  Remediation/permission/contract tests; `go vet`, `gofmt -s`, TypeScript lint,
   production build, `scripts/check-docs-consistency.sh` and
   `scripts/deploy-docker4.test.sh` (8 checks including managed-execution opt-in)
   passed locally.

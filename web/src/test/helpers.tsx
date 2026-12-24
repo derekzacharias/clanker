@@ -31,7 +31,7 @@ export function mockApi(routes: Array<[string, unknown]>) {
         });
       }
     }
-    // Fix & Verify summary is part of the Overview in every screen; tests that
+    // Remediation summary is part of the Overview in every screen; tests that
     // care about a failed summary override it explicitly.
     if (url.startsWith("/api/fix-verify/summary") && !routes.some(([p]) => p.startsWith("/api/fix-verify/summary"))) {
       return new Response(JSON.stringify(fixVerifySummaryFixture), {

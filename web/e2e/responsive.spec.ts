@@ -14,7 +14,7 @@ const PAGES = [
   { path: "/scans/new", name: "new-scan" },
   { path: "/settings?tab=improvement", name: "improvement" },
   { path: "/reports", name: "reports" },
-  { path: "/fix-verify", name: "fix-verify" },
+  { path: "/remediation", name: "remediation" },
 ];
 
 /** Horizontal overflow of the page itself (tables are allowed to scroll internally). */

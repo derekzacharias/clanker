@@ -30,10 +30,10 @@ function Routes() {
   if (pathname === "/scans") return <Scans />;
   if (pathname === "/scans/new") return <NewScan />;
   if (pathname === "/fleet") return <Fleet />;
-  if (pathname === "/fix-verify") return <FixVerify />;
-  // Old bookmarks keep working: remediation became Fix & Verify, ownership moved into the
-  // optional Team Queue tab, and reports live inside Scans.
   if (pathname === "/remediation") return <FixVerify />;
+  // Old bookmarks keep working: /fix-verify and /ownership still render Remediation;
+  // reports live inside Scans.
+  if (pathname === "/fix-verify") return <FixVerify />;
   if (pathname === "/ownership") return <FixVerify initialTab="team" />;
   if (pathname === "/reports") return <Scans initialTab="reports" />;
   const report = matchRoute("/reports/:id", pathname);

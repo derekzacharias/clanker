@@ -42,7 +42,7 @@ test.describe("P2 state consistency", () => {
     await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
   });
 
-  test("Fix & Verify tabs, lane filter and page survive reload", async ({ page }) => {
+  test("Remediation tabs, lane filter and page survive reload", async ({ page }) => {
     await page.goto("/fix-verify?tab=fix-plan&readiness=ready&page=1");
     await expect(page.getByRole("tab", { name: /Fix Plan/ })).toHaveAttribute("aria-selected", "true");
     await expect(page.getByLabel("Filter fix plan lane")).toHaveValue("ready");
@@ -54,9 +54,9 @@ test.describe("P2 state consistency", () => {
     await expect(page.getByRole("heading", { name: "Proof & reporting" })).toBeVisible();
     await page.getByRole("tab", { name: /Team Queue/ }).click();
     await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveAttribute("aria-selected", "true");
-    // Legacy bookmarks keep working and land in Fix & Verify.
+    // Legacy /fix-verify bookmarks keep working and land in Remediation.
     await page.goto("/remediation");
-    await expect(page.getByRole("heading", { level: 1, name: "Fix & Verify" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Remediation" })).toBeVisible();
     await page.goto("/ownership");
     await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveAttribute("aria-selected", "true");
   });
@@ -83,7 +83,7 @@ test.describe("P2 state consistency", () => {
     await expect(page.getByRole("row", { name: new RegExp(endpoint.host) })).toHaveCount(0);
   });
 
-  test("overview shows an explicit error instead of zero counts when Fix & Verify fails", async ({ page }) => {
+  test("overview shows an explicit error instead of zero counts when Remediation fails", async ({ page }) => {
     await page.route("**/api/fix-verify/summary", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "fix verify store offline", code: "unavailable" }) }));
     await page.goto("/");
     await expect(page.getByText(/Some overview data could not be loaded/i)).toBeVisible();

@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import Remediation from "../pages/Remediation";
 
 /**
- * The legacy /remediation route now opens Fix & Verify. The optional Team Queue tab
+ * The /remediation route opens the Remediation workspace. The optional Team Queue tab
  * keeps the enterprise workflow assertions: triage is visible as unassigned (never
  * silently routed), overdue is called out, assignment posts the change, and the page
  * never implies automated execution exists.
@@ -85,7 +85,7 @@ describe("remediation queue", () => {
   it("shows owners, states, overdue work and the triage item in the optional team queue", async () => {
     mockApi();
     render(<Remediation />);
-    expect(await screen.findByRole("heading", { name: "Fix & Verify" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Remediation" })).toBeInTheDocument();
     await userEvent.click(screen.getByRole("tab", { name: /Team Queue/i }));
 
     const table = await screen.findByRole("table", { name: /Remediation work items/i });

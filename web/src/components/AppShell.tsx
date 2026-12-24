@@ -28,15 +28,15 @@ import { ApiError, api, getToken, setToken, type AuthSession } from "../lib/api"
 import { useAppVersion } from "../lib/version";
 
 // Navigation follows the workflow: scan → prioritize → review fix → apply → verify → proof.
-// Primary navigation is Overview, Assets, Scans, Findings, Fix & Verify, Fleet, Administration.
-// Fleet owns endpoint agents as a top-level destination; legacy /remediation and /ownership
-// routes render Fix & Verify so old bookmarks keep working.
+// Primary navigation is Overview, Assets, Scans, Findings, Remediation, Fleet, Administration.
+// Fleet owns endpoint agents as a top-level destination; legacy /fix-verify and /ownership
+// routes render Remediation so old bookmarks keep working.
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/assets", label: "Assets", icon: Server },
   { to: "/scans", label: "Scans", icon: Radar },
   { to: "/vulnerabilities", label: "Findings", icon: ShieldAlert },
-  { to: "/fix-verify", label: "Fix & Verify", icon: Wrench },
+  { to: "/remediation", label: "Remediation", icon: Wrench },
   { to: "/fleet", label: "Fleet", icon: Network },
 ];
 
@@ -200,8 +200,8 @@ export function AppShell({ children }: { children: ReactNode }) {
         const active =
           item.to === "/"
             ? pathname === "/"
-            : item.to === "/fix-verify"
-              ? pathname === "/fix-verify" || pathname.startsWith("/fix-verify/") || pathname === "/remediation" || pathname === "/ownership"
+            : item.to === "/remediation"
+              ? pathname === "/remediation" || pathname.startsWith("/remediation/") || pathname === "/fix-verify" || pathname.startsWith("/fix-verify/") || pathname === "/ownership"
               : pathname === item.to || pathname.startsWith(item.to + "/");
         const Icon = item.icon;
         return (
