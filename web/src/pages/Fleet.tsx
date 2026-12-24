@@ -55,6 +55,9 @@ export default function Fleet() {
     );
   }
   if (!data) return header;
+  const hostnameChanges = (data.fleet?.enrolled ?? []).filter(
+    (agent) => !agent.revoked && Boolean(agent.hostname_mismatch),
+  );
 
   return (
     <div>
@@ -175,6 +178,25 @@ export default function Fleet() {
           title="Enrolled endpoints"
           description="Agents that hold a per-agent token for this server, and what they are doing."
         />
+        {hostnameChanges.length > 0 ? (
+          <CardBody>
+            <Banner tone="warn" title="Hostname changed — re-enroll the agent">
+              <div className="space-y-1">
+                {hostnameChanges.map((agent) => (
+                  <p key={agent.id}>
+                    <span className="mono text-fg">{agent.host}</span> now reports{" "}
+                    <span className="mono text-fg">{agent.hostname_mismatch}</span>.
+                  </p>
+                ))}
+                <p>
+                  An agent credential stays bound to its enrolled hostname, so this endpoint is no longer accepted under
+                  its new name. Revoke the old endpoint here, create a new enrollment token, then enroll the machine again
+                  under its new hostname.
+                </p>
+              </div>
+            </Banner>
+          </CardBody>
+        ) : null}
         {(data.fleet?.enrolled ?? []).length === 0 ? (
           <CardBody>
             <p className="text-sm text-muted">
@@ -203,6 +225,9 @@ export default function Fleet() {
                     <Td>
                       <span className="mono text-xs">{agent.host}</span>
                       {agent.os ? <span className="block text-xs text-subtle">{agent.os}</span> : null}
+                      {!agent.revoked && agent.hostname_mismatch ? (
+                        <span className="block text-xs font-medium text-high">now reports {agent.hostname_mismatch}</span>
+                      ) : null}
                     </Td>
                     <Td className="mono text-xs">{agent.id}</Td>
                     <Td>{agentStatus(agent)}</Td>
@@ -210,7 +235,9 @@ export default function Fleet() {
                       <span className="text-xs text-muted">
                         {agent.revoked
                           ? "removed by operator"
-                          : agent.state === "scanning" || agent.state === "reporting"
+                          : agent.hostname_mismatch
+                            ? "hostname changed — re-enroll this agent"
+                            : agent.state === "scanning" || agent.state === "reporting"
                             ? [agent.phase, `${agent.percent}%`].filter(Boolean).join(" · ")
                             : agent.watching
                               ? "watching for work"
@@ -398,6 +425,8 @@ function InstallCommand({ title, command }: { title: string; command: string }) 
  */
 function agentStatus(agent: EnrolledAgent) {
   if (agent.revoked) return <Badge className="border-critical/30 bg-critical-soft text-critical">revoked</Badge>;
+  if (agent.hostname_mismatch)
+    return <Badge className="border-high/30 bg-high-soft text-high">hostname changed</Badge>;
   if (agent.state === "error")
     return <Badge className="border-critical/30 bg-critical-soft text-critical">error</Badge>;
   if (agent.state === "scanning" || agent.state === "reporting")

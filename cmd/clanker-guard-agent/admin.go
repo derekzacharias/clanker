@@ -40,6 +40,8 @@ type adminStatus struct {
 	} `json:"service"`
 	Server          string           `json:"server,omitempty"`
 	ManagedPatching bool             `json:"managed_patching"`
+	EnrolledHost    string           `json:"enrolled_host,omitempty"`
+	HostnameChanged bool             `json:"hostname_changed,omitempty"`
 	TLS             string           `json:"tls"`
 	Heartbeat       *agent.Heartbeat `json:"heartbeat,omitempty"`
 	HeartbeatAgeS   int64            `json:"heartbeat_age_seconds,omitempty"`
@@ -68,6 +70,10 @@ func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 	st.AgentID = cfg.AgentID
 	st.Server = cfg.Server
 	st.ManagedPatching = cfg.ManagedPatching
+	st.EnrolledHost = cfg.Host
+	if cfg.Host != "" && st.Hostname != "" && !strings.EqualFold(strings.TrimSpace(st.Hostname), strings.TrimSpace(cfg.Host)) {
+		st.HostnameChanged = true
+	}
 	queueConfig := config
 	if queueConfig == "" {
 		queueConfig = agent.ConfigPath()
@@ -120,6 +126,8 @@ func statusForConfig(cfg agent.Config, config string) (adminStatus, error) {
 	// heartbeat can outlive a stopped watcher, especially during upgrades.
 	alive := st.Service.Running || (runtime.GOOS != "windows" && st.Heartbeat != nil && st.HeartbeatAgeS >= 0 && st.HeartbeatAgeS < 90)
 	switch {
+	case st.HostnameChanged:
+		st.Overall, st.ExitCode = "hostname changed — re-enroll required", agent.ExitAuth
 	case !st.Registered:
 		st.Overall, st.ExitCode = "not registered", agent.ExitAuth
 	case !alive && st.Service.Installed:
@@ -161,6 +169,9 @@ func cmdAdminStatus(args []string) int {
 	fmt.Println("==========================================")
 	fmt.Printf("Agent Version:       %s\n", st.Version)
 	fmt.Printf("Hostname:            %s\n", st.Hostname)
+	if st.HostnameChanged {
+		fmt.Printf("Enrolled Hostname:   %s (hostname changed; revoke this endpoint in Fleet and re-enroll it)\n", st.EnrolledHost)
+	}
 	fmt.Printf("Operating System:    %s %s\n", st.OS, st.Arch)
 	fmt.Printf("Agent ID:            %s\n", valueOrDash(st.AgentID))
 	fmt.Printf("Service Status:      %s\n", serviceState(st))
@@ -502,6 +513,17 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 	}
 	record("Configuration", "pass", "configuration file is valid", agent.ExitOK)
 
+	hostnameChanged := false
+	hostChangedFrom, hostChangedTo := cfg.Host, ""
+	if current, herr := os.Hostname(); herr == nil {
+		current = strings.TrimSpace(current)
+		if cfg.Host != "" && current != "" && !strings.EqualFold(current, cfg.Host) {
+			hostnameChanged = true
+			hostChangedTo = current
+			record("Hostname", "fail", fmt.Sprintf("hostname changed from %q to %q; revoke this endpoint in Fleet and re-enroll it with a fresh token", cfg.Host, current), agent.ExitAuth)
+		}
+	}
+
 	// Service state.
 	exe, _ := os.Executable()
 	mgr := service.New(exe, configPath)
@@ -605,7 +627,7 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 	}
 	switch out.ExitCode {
 	case agent.ExitAuth:
-		out.Action = "Verify agent registration and authentication credentials: re-enroll with a fresh token from the dashboard (Settings → Agents)."
+		out.Action = "Verify agent registration and authentication credentials: revoke the old endpoint in Fleet and re-enroll with a fresh token."
 	case agent.ExitConnectivity:
 		out.Action = "Check network access to the server and DNS resolution; the agent needs to reach " + cfg.Server + " over HTTPS."
 	case agent.ExitStopped:
@@ -625,6 +647,9 @@ func runHealthChecks(configPath string, timeout time.Duration) agent.HealthOutco
 		if duplicates > 1 {
 			out.Action = fmt.Sprintf("Stop the extra agent watcher processes (%d running), then run health again.", duplicates)
 		}
+	}
+	if hostnameChanged {
+		out.Action = fmt.Sprintf("Hostname changed from %q to %q. Revoke the old endpoint in Fleet, create a new enrollment token, then re-enroll this endpoint under its new hostname.", hostChangedFrom, hostChangedTo)
 	}
 	return out
 }

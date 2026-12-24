@@ -108,9 +108,11 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
   defaults (preferred UTC start, window length, concurrency, canary size, reboot policy) that
   pre-fill campaign approvals without removing the per-campaign approval step.
 * Fleet owns endpoint agents: enrollment commands and token minting, live activity,
-  online/offline state, revocation and the hosts that have reported assessments. The Fleet page
-  is intentionally unchanged in this release, except that the install command always adds the
-  background service and no longer offers a one-off `--no-service` toggle.
+  online/offline state, revocation and the hosts that have reported assessments. The install
+  command always adds the background service and no longer offers a one-off `--no-service`
+  toggle. When an enrolled machine's hostname changes, Fleet shows a prominent **Hostname changed
+  — re-enroll the agent** warning naming the old and new hostnames and explaining the revoke and
+  re-enroll steps; the affected row shows a `hostname changed` badge and `now reports <new name>`.
 * Assets answers what software and findings exist on each assessed machine; it stays separate
   from Fleet because assessment inventory and agent lifecycle are different jobs.
 * Endpoint scanning uses server-side target pages and selection: `/api/scan-targets`
@@ -160,7 +162,7 @@ without leaving the page.
 | **Reports** | What did the assessment conclude? | stored reports, JSON/Markdown/SARIF/HTML export, evidence preserved; **software inventory** export (CSV asset list + CycloneDX SBOM) per host, and one environment-wide CSV across every assessed host |
 | **Remediation** | What should I update, how, and how do I prove it worked? | five interactive summary cards (Ready to patch, Needs investigation, Waiting for verification, Verified recently, Accepted risk); tabs Fix Plan, Verification, Exceptions, Team Queue. Fix Plan rows show one action per asset with exact update, impact, restart/disruption, evidence, operational notes and next action; Review opens full preflight/dry-run/guidance/verification/recovery and traceable findings. Record applied opens a verification expectation (never resolution); Rescan queues the read-only assessment directly. Verification shows proof metrics, active actions, pending items, receipts and (when enabled) managed deployments/campaigns. Exceptions returns accepted risks to the plan. |
 | **Team Queue** (optional tab; legacy `/ownership`) | Who owes what, by when? | optional enterprise ownership/assignment/SLA workflow; ownership inventory with bulk assignment; ticket controls only when a GitLab/GitHub provider is ready. The default Fix Plan, Verification and Exceptions workflow never requires ownership or a ticket. |
-| **Fleet** | Which endpoint agents are enrolled, and what is each doing? | install commands + single-use enrollment tokens; live state; online/offline; revoke/remove; admin-only token minting and role-gated actions; hosts with stored assessments |
+| **Fleet** | Which endpoint agents are enrolled, and what is each doing? | install commands + single-use enrollment tokens; live state; online/offline; revoke/remove; admin-only token minting and role-gated actions; hosts with stored assessments; hostname-change warning with re-enrollment steps |
 | **Settings** | Policy, intelligence, integrations, access | tabs; feed freshness + update; administrator-only configuration |
 | **Sign in** (`/login`) | Who are you, and how do I stay signed in? | username + password form when a dashboard password exists; falls back to the token form on token-only servers; states the session length; one error line, no user/password distinction |
 

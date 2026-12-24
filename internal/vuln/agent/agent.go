@@ -48,7 +48,7 @@ const ProtocolVersion = 1
 // Capabilities lists optional protocol behaviours implemented by this build.
 // The server may ignore unknown capabilities; the header is diagnostic and
 // lets operators see what an endpoint supports.
-const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching"
+const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching,hostname-reporting"
 
 // Config is the on-disk enrollment. Token is a per-agent bearer credential.
 type Config struct {
@@ -442,6 +442,8 @@ func (c *Client) postRaw(ctx context.Context, path string, payload []byte, out a
 			LastSequence int64  `json:"last_sequence"`
 			MinProtocol  int    `json:"min_protocol"`
 			MaxProtocol  int    `json:"max_protocol"`
+			EnrolledHost string `json:"enrolled_host"`
+			ReportedHost string `json:"reported_host"`
 		}
 		_ = json.Unmarshal(raw, &apiErr)
 		// A sequence reset is recoverable, and it is the one rejection that is worth
@@ -458,6 +460,9 @@ func (c *Client) postRaw(ctx context.Context, path string, payload []byte, out a
 		}
 		if apiErr.Code == "agent_protocol_unsupported" || resp.StatusCode == http.StatusUpgradeRequired {
 			return &ProtocolError{Min: apiErr.MinProtocol, Max: apiErr.MaxProtocol, Detail: msg}
+		}
+		if apiErr.Code == "hostname_changed" || apiErr.Code == "host_mismatch" {
+			return &HostnameChangedError{EnrolledHost: apiErr.EnrolledHost, ReportedHost: apiErr.ReportedHost, Detail: msg}
 		}
 		if apiErr.Code == "agent_revoked" || resp.StatusCode == http.StatusUnauthorized {
 			return &RevokedError{Detail: msg}
@@ -520,10 +525,12 @@ func (c *Client) ClaimTaskWait(ctx context.Context, wait time.Duration) (*Task, 
 	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
 		var apiErr struct {
-			Error       string `json:"error"`
-			Code        string `json:"code"`
-			MinProtocol int    `json:"min_protocol"`
-			MaxProtocol int    `json:"max_protocol"`
+			Error        string `json:"error"`
+			Code         string `json:"code"`
+			MinProtocol  int    `json:"min_protocol"`
+			MaxProtocol  int    `json:"max_protocol"`
+			EnrolledHost string `json:"enrolled_host"`
+			ReportedHost string `json:"reported_host"`
 		}
 		_ = json.Unmarshal(raw, &apiErr)
 		msg := strings.TrimSpace(apiErr.Error)
@@ -535,6 +542,9 @@ func (c *Client) ClaimTaskWait(ctx context.Context, wait time.Duration) (*Task, 
 		}
 		if apiErr.Code == "agent_protocol_unsupported" || resp.StatusCode == http.StatusUpgradeRequired {
 			return nil, &ProtocolError{Min: apiErr.MinProtocol, Max: apiErr.MaxProtocol, Detail: msg}
+		}
+		if apiErr.Code == "hostname_changed" || apiErr.Code == "host_mismatch" {
+			return nil, &HostnameChangedError{EnrolledHost: apiErr.EnrolledHost, ReportedHost: apiErr.ReportedHost, Detail: msg}
 		}
 		// A rejected credential is not a transient failure. The endpoint was revoked, or a
 		// re-enrollment replaced its token; retrying with the same credential loops forever and
@@ -598,6 +608,14 @@ func (c *Client) authorize(req *http.Request) {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("User-Agent", "clanker-guard-agent")
 	c.setProtocolHeaders(req)
+	// Every authenticated request announces the machine's current hostname so
+	// the server can flag a rename immediately instead of letting a stale
+	// enrolled identity keep pretending to be the old host.
+	if host, err := os.Hostname(); err == nil {
+		if host = strings.TrimSpace(host); host != "" {
+			req.Header.Set("X-Guard-Hostname", host)
+		}
+	}
 	if c.Token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.Token)
 	}
@@ -650,6 +668,26 @@ func (e *RevokedError) Error() string {
 		return "this endpoint's credential is no longer accepted; enroll it again to reconnect"
 	}
 	return e.Detail
+}
+
+// HostnameChangedError means this machine's current hostname no longer matches
+// the hostname its credential was enrolled under. The endpoint must be revoked
+// in Fleet and re-enrolled with a fresh token under the new name; retrying with
+// the old credential cannot succeed.
+type HostnameChangedError struct {
+	EnrolledHost string
+	ReportedHost string
+	Detail       string
+}
+
+func (e *HostnameChangedError) Error() string {
+	if strings.TrimSpace(e.Detail) != "" {
+		return e.Detail
+	}
+	if e.EnrolledHost != "" || e.ReportedHost != "" {
+		return fmt.Sprintf("hostname changed from %q to %q; the agent must be re-enrolled", e.EnrolledHost, e.ReportedHost)
+	}
+	return "this machine's hostname changed; the agent must be re-enrolled"
 }
 
 // ProtocolError means the agent and server wire protocol ranges do not overlap.

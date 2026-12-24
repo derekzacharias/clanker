@@ -92,6 +92,15 @@ If an endpoint has genuinely lost its credential, the operator revokes it in
 Fleet and enrolls again — revocation is immediate and issues a new
 agent id.
 
+**Hostname changes require re-enrollment.** An agent credential is bound to the
+hostname it was enrolled under. Agent 0.5.1+ reports its current hostname on every
+request, so a rename is detected immediately; older agents are detected when a
+report arrives under the new name. Fleet shows a clear **Hostname changed —
+re-enroll the agent** warning on the affected endpoint with the old and new names
+and the required steps: revoke the old endpoint in Fleet, create a new enrollment
+token, then enroll the machine again under its new hostname. The watcher also exits
+with the same instruction instead of retrying forever.
+
 ### Signing in
 
 Binding beyond localhost needs a credential. Create a dashboard password once and
@@ -146,13 +155,13 @@ installers are published at
 # verifies the published SHA-256 and signature, enrolls, scans and reports back
 # (paste the command from Fleet: it carries --server and the
 # enrollment token for your dashboard)
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.sh \
-  | bash -s -- --version 0.5.0 --server http://<dashboard>:8787 --enroll-token <token> --watch
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.1/install-agent.sh \
+  | bash -s -- --version 0.5.1 --server http://<dashboard>:8787 --enroll-token <token> --watch
 
 # Windows (PowerShell)
-iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.ps1 `
+iwr https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.1/install-agent.ps1 `
   -OutFile "$env:TEMP\install-agent.ps1" -UseBasicParsing
-& "$env:TEMP\install-agent.ps1" -Version 0.5.0 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
+& "$env:TEMP\install-agent.ps1" -Version 0.5.1 -Server "http://<dashboard>:8787" -EnrollToken "<token>"
 ```
 
 An installed endpoint enrolls once (exchanging the enrollment token for its own
@@ -176,7 +185,7 @@ agent holds a request open, so a scan starts the moment it is requested and the
 dashboard can tell online (reachable) from offline (unreachable) — while the server
 still never connects to the endpoint. A request for an endpoint with no watcher is
 queued and can be withdrawn from the dashboard.
-Agent 0.5.0 adds explicit managed-patching participation, off by default. After installing 0.5.0, opt an endpoint in and restart its agent service:
+Agent 0.5.0+ adds explicit managed-patching participation, off by default. After installing 0.5.1, opt an endpoint in and restart its agent service:
 
 ```bash
 clanker-guard-agent managed-patching enable
@@ -189,9 +198,9 @@ Point the dashboard at the same host to show these commands in Fleet:
 ```bash
 # the dashboard advertises cmd.Version as the agent version, so stamp it to match
 # the published tag when building (a default build reports "dev")
-go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.16.3" -o bin/clanker .
+go build -ldflags "-X github.com/bgdnvk/clanker/cmd.Version=0.16.4" -o bin/clanker .
 
-CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0 \
+CLANKER_GUARD_RELEASE_BASE=https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.1 \
   clanker vuln serve --listen 127.0.0.1:8787 --web-dir web/dist
 ```
 
