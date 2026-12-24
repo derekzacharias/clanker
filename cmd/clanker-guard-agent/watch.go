@@ -111,6 +111,12 @@ func cmdWatch(args []string) int {
 	announceCtx, announceCancel := context.WithTimeout(ctx, 10*time.Second)
 	if err := client.Checkin(announceCtx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching}); err == nil {
 		versionAnnounced = true
+	} else {
+		var hostChanged *agent.HostnameChangedError
+		if errors.As(err, &hostChanged) {
+			announceCancel()
+			return hostnameChangedExit(cfg, *configPath, hostChanged)
+		}
 	}
 	announceCancel()
 	backoff := time.Second
@@ -131,6 +137,13 @@ func cmdWatch(args []string) int {
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0
+			}
+			// A hostname rename is terminal for this credential: the server binds
+			// the identity to the enrolled hostname, so the endpoint must be
+			// revoked and enrolled again under its new name.
+			var hostChanged *agent.HostnameChangedError
+			if errors.As(err, &hostChanged) {
+				return hostnameChangedExit(cfg, *configPath, hostChanged)
 			}
 			// A revoked or replaced credential is terminal: the server will reject every claim
 			// until this endpoint enrolls again, so looping only fills the log with the same
@@ -174,6 +187,11 @@ func cmdWatch(args []string) int {
 		if !versionAnnounced && task == nil {
 			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching}); err == nil {
 				versionAnnounced = true
+			} else {
+				var hostChanged *agent.HostnameChangedError
+				if errors.As(err, &hostChanged) {
+					return hostnameChangedExit(cfg, *configPath, hostChanged)
+				}
 			}
 		}
 		if consumeRestartAndHandover(*configPath, *once) {
@@ -196,6 +214,21 @@ func cmdWatch(args []string) int {
 			return 0
 		}
 	}
+}
+
+// hostnameChangedExit prints the one actionable message an operator needs and
+// returns the terminal exit code. The server has already recorded the mismatch
+// for the Fleet screen; the old credential cannot be used under the new name.
+func hostnameChangedExit(cfg agent.Config, configPath string, err *agent.HostnameChangedError) int {
+	fmt.Fprintln(os.Stderr, "error: "+err.Error())
+	fmt.Fprintln(os.Stderr, "this machine's hostname changed; the agent must be re-enrolled. Revoke the old endpoint in Fleet, create a new enrollment token, then run:")
+	enroll := fmt.Sprintf("  clanker-guard-agent enroll --server %s --enroll-token <token>", cfg.Server)
+	if configPath != "" {
+		enroll += " --config " + configPath
+	}
+	fmt.Fprintln(os.Stderr, enroll)
+	agent.AppendLog("hostname changed: %v; re-enrollment required to continue", err)
+	return 4
 }
 
 // restartWatcherForHandover is a seam for tests; production starts the real

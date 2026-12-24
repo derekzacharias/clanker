@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -59,7 +60,36 @@ func TestClientSendsProtocolAndCapabilityHeaders(t *testing.T) {
 		if h.Get("X-Guard-Agent-Version") != "0.4.29" {
 			t.Fatalf("request %d version = %q", i, h.Get("X-Guard-Agent-Version"))
 		}
+		host, _ := os.Hostname()
+		if strings.TrimSpace(host) != "" && !strings.EqualFold(h.Get("X-Guard-Hostname"), strings.TrimSpace(host)) {
+			t.Fatalf("request %d hostname = %q, want %q", i, h.Get("X-Guard-Hostname"), host)
+		}
 	}
+}
+
+func TestClientReturnsActionableHostnameChangedError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"hostname changed: revoke old and re-enroll","code":"hostname_changed","enrolled_host":"web01","reported_host":"web01-renamed"}`)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "token")
+	check := func(name string, err error) {
+		t.Helper()
+		var changed *HostnameChangedError
+		if !errors.As(err, &changed) {
+			t.Fatalf("%s error = %T %v, want HostnameChangedError", name, err, err)
+		}
+		if changed.EnrolledHost != "web01" || changed.ReportedHost != "web01-renamed" ||
+			!strings.Contains(err.Error(), "re-enroll") {
+			t.Fatalf("%s error = %+v", name, changed)
+		}
+	}
+	check("checkin", c.Checkin(context.Background(), Status{State: "idle"}))
+	_, err := c.ClaimTaskWait(context.Background(), 0)
+	check("claim", err)
+	_, err = c.ReportAttempt(context.Background(), []byte(`{"report_id":"SCAN-1"}`), 1, "", 0)
+	check("report", err)
 }
 
 func TestClientReturnsActionableProtocolError(t *testing.T) {

@@ -770,6 +770,8 @@ export interface EnrolledAgent {
   /** True while the agent holds a claim request, i.e. it can accept work now. */
   watching: boolean;
   revoked: boolean;
+  /** Current machine hostname reported by an agent whose credential is bound to a different enrolled hostname. */
+  hostname_mismatch?: string;
   task?: AgentTask;
 }
 

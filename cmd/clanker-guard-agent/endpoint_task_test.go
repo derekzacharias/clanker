@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -36,9 +37,17 @@ func dashDo(t *testing.T, base, method, path, body string) (int, []byte) {
 
 // endpointHarness starts the real API, fleet and SQLite store on loopback and
 // enrolls one endpoint through the same path an installer uses.
+func testHostname() string {
+	h, err := os.Hostname()
+	if err != nil || strings.TrimSpace(h) == "" {
+		return "e2e-endpoint"
+	}
+	return strings.TrimSpace(h)
+}
+
 func endpointHarness(t *testing.T) (*httptest.Server, agent.Config, string) {
 	t.Helper()
-	return endpointHarnessForHost(t, "e2e-endpoint")
+	return endpointHarnessForHost(t, testHostname())
 }
 
 func endpointHarnessForHost(t *testing.T, host string) (*httptest.Server, agent.Config, string) {
@@ -147,11 +156,12 @@ func visibleCVEs(t *testing.T, ts *httptest.Server, host string) []string {
 }
 
 func syntheticReport(id string, complete *bool, reasons []string) model.Report {
+	host := testHostname()
 	return model.Report{
 		ReportID: id,
-		Metadata: model.ScanMetadata{Host: "e2e-endpoint", Complete: complete, IncompleteReasons: reasons},
+		Metadata: model.ScanMetadata{Host: host, Complete: complete, IncompleteReasons: reasons},
 		Findings: []model.Finding{{
-			FindingID: "F-E2E-1", Asset: "e2e-endpoint", Ecosystem: "Ubuntu", Product: "openssl",
+			FindingID: "F-E2E-1", Asset: host, Ecosystem: "Ubuntu", Product: "openssl",
 			InstalledVersion: "3.0.1", VulnerabilityID: "CVE-2026-0042", Severity: "high", FixedVersion: "3.0.13",
 		}},
 	}
@@ -178,7 +188,7 @@ func TestWatcherTaskSucceedsOnlyWithAStoredCompleteReport(t *testing.T) {
 	if status != "done" || reportID != "SCAN-E2E-COMPLETE" {
 		t.Fatalf("complete scan: status=%q report=%q note=%q, want done with its report", status, reportID, note)
 	}
-	if cves := visibleCVEs(t, ts, "e2e-endpoint"); !contains(cves, "CVE-2026-0042") {
+	if cves := visibleCVEs(t, ts, cfg.Host); !contains(cves, "CVE-2026-0042") {
 		t.Fatalf("the finding of a complete scan is not visible: %v", cves)
 	}
 
@@ -194,7 +204,7 @@ func TestWatcherTaskSucceedsOnlyWithAStoredCompleteReport(t *testing.T) {
 	if status != "failed" || !strings.Contains(note, "Windows Update Agent did not run") {
 		t.Fatalf("incomplete scan: status=%q note=%q, want failed with its reason", status, note)
 	}
-	if cves := visibleCVEs(t, ts, "e2e-endpoint"); !contains(cves, "CVE-2026-0042") {
+	if cves := visibleCVEs(t, ts, cfg.Host); !contains(cves, "CVE-2026-0042") {
 		t.Fatalf("partial evidence must stay visible: %v", cves)
 	}
 }

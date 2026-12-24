@@ -74,6 +74,7 @@ function agentsFixture() {
           online: false,
           watching: false,
           revoked: false,
+          hostname_mismatch: "",
         },
         {
           id: "AGT-3",
@@ -99,9 +100,10 @@ function agentsFixture() {
   };
 }
 
-function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean } }) {
+function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean }; hostnameMismatch?: boolean }) {
   const payload = agentsFixture();
   if (overrides?.enrolled) payload.fleet.enrolled = overrides.enrolled as typeof payload.fleet.enrolled;
+  if (overrides?.hostnameMismatch) payload.fleet.enrolled[1].hostname_mismatch = "db01-renamed";
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);
     if (url.startsWith("/api/access/me")) {
@@ -255,6 +257,22 @@ describe("enrolled endpoint fleet", () => {
     mockAgents({ enrolled: [] });
     render(<Fleet />);
     expect(await screen.findByText(/No endpoints enrolled yet/i)).toBeInTheDocument();
+  });
+});
+
+describe("hostname changes", () => {
+  it("tells the operator the hostname changed and the agent must be re-enrolled", async () => {
+    mockAgents({ hostnameMismatch: true });
+    render(<Fleet />);
+
+    expect(await screen.findByText("Hostname changed — re-enroll the agent")).toBeInTheDocument();
+    expect(screen.getByText(/Revoke the old endpoint here, create a new enrollment token/)).toBeInTheDocument();
+
+    const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
+    const db01 = within(table).getByRole("row", { name: /db01/ });
+    expect(within(db01).getByText("hostname changed")).toBeInTheDocument();
+    expect(within(db01).getByText(/now reports db01-renamed/)).toBeInTheDocument();
+    expect(within(db01).getByText(/hostname changed — re-enroll this agent/)).toBeInTheDocument();
   });
 });
 

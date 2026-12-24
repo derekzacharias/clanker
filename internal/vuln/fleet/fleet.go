@@ -89,6 +89,10 @@ type Agent struct {
 	// ManagedPatching records explicit endpoint participation in authorized managed
 	// package operations. Default false; only agents that opt in report true.
 	ManagedPatching bool `json:"managed_patching"`
+	// HostnameMismatch records the current machine hostname reported by an agent
+	// whose credential is enrolled under a different hostname. The credential
+	// stays bound to Host; the operator must revoke it and re-enroll the endpoint.
+	HostnameMismatch string `json:"hostname_mismatch,omitempty"`
 
 	// hash is the stored credential hash, used only to verify proof of possession
 	// during re-enrollment. It is never serialised.
@@ -232,6 +236,7 @@ func New(db *sql.DB) (*Store, error) {
 		`ALTER TABLE agent_tasks ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agent_tasks ADD COLUMN lease_expires_at TEXT`,
 		`ALTER TABLE agents ADD COLUMN managed_patching INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE agents ADD COLUMN hostname_mismatch TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate fleet schema: %w", err)
@@ -450,7 +455,8 @@ func (s *Store) Enroll(ctx context.Context, host, osName, version, proofOfPosses
 		if _, err := tx.ExecContext(ctx, `UPDATE agents SET
 			token_hash = ?, os = CASE WHEN ? <> '' THEN ? ELSE os END,
 			version = CASE WHEN ? <> '' THEN ? ELSE version END,
-			state = ?, phase = '', percent = 0, message = ?, last_seen = ?
+			state = ?, phase = '', percent = 0, message = ?, last_seen = ?,
+			hostname_mismatch = ''
 			WHERE id = ?`,
 			hashToken(token), osName, osName, version, version, StateEnrolled,
 			"re-enrolled with proof of possession; token rotated",
@@ -525,10 +531,10 @@ func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*A
 		revoked  int
 	)
 	err := q.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, token_hash FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, token_hash FROM agents
 		WHERE lower(host) = lower(?) AND revoked = 0 ORDER BY enrolled_at DESC, id DESC LIMIT 1`, strings.TrimSpace(host)).
 		Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.hash)
+			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.HostnameMismatch, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -566,7 +572,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		return Agent{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence FROM agents WHERE token_hash = ?`,
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence, hostname_mismatch FROM agents WHERE token_hash = ?`,
 		hashToken(token))
 	var (
 		a        Agent
@@ -575,7 +581,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		revoked  int
 	)
 	if err := row.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence, &a.HostnameMismatch); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -657,6 +663,59 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 	return tx.Commit()
 }
 
+// NoteHostnameMismatch records the current hostname reported by an agent whose
+// credential is bound to a different enrolled hostname. It does not move the
+// identity: the operator must revoke the old endpoint and re-enroll the machine
+// under its new hostname with a fresh enrollment token.
+func (s *Store) NoteHostnameMismatch(ctx context.Context, agentID, reportedHost string) error {
+	reportedHost = truncate(reportedHost, 255)
+	if reportedHost == "" {
+		return nil
+	}
+	now := s.now()
+	nowS := now.Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var host, previous string
+	var revoked int
+	err = tx.QueryRowContext(ctx, `SELECT host, hostname_mismatch, revoked FROM agents WHERE id = ?`, agentID).
+		Scan(&host, &previous, &revoked)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if revoked != 0 || strings.EqualFold(strings.TrimSpace(host), reportedHost) {
+		return nil
+	}
+	message := fmt.Sprintf("Hostname changed from %q to %q; re-enroll this agent to continue", host, reportedHost)
+	if _, err := tx.ExecContext(ctx, `UPDATE agents SET hostname_mismatch = ?, state = ?, phase = '',
+		percent = 0, message = ?, last_seen = ? WHERE id = ? AND revoked = 0`,
+		reportedHost, StateError, truncate(message, 500), nowS, agentID); err != nil {
+		return err
+	}
+	if previous == "" || !strings.EqualFold(previous, reportedHost) {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+			VALUES (?,?,?,?,?,?)`, agentID, nowS, StateError, "", 0, truncate(message, 500)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// ClearHostnameMismatch clears a previously recorded hostname mismatch after
+// the agent re-enrolls, is revoked, or matches its enrolled hostname again.
+func (s *Store) ClearHostnameMismatch(ctx context.Context, agentID string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE agents SET hostname_mismatch = '' WHERE id = ? AND hostname_mismatch <> ''`, agentID)
+	return err
+}
+
 // Touch records contact without changing what the agent is doing.
 //
 // last_seen means "when did we last hear from this endpoint". A held claim request is
@@ -715,7 +774,7 @@ func (s *Store) ReleaseEnrollToken(ctx context.Context, token, usedBy string) er
 // List returns every enrolled agent, newest activity first.
 func (s *Store) List(ctx context.Context) ([]Agent, error) {
 	rows, err := s.reader().QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch FROM agents
 		ORDER BY COALESCE(last_seen, enrolled_at) DESC`)
 	if err != nil {
 		return nil, err
@@ -735,7 +794,7 @@ func (s *Store) List(ctx context.Context) ([]Agent, error) {
 // Get returns one agent by id.
 func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
 	row := s.reader().QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching FROM agents WHERE id = ?`, id)
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch FROM agents WHERE id = ?`, id)
 	return scanAgent(row)
 }
 
@@ -867,7 +926,7 @@ func scanAgent(r rowScanner) (Agent, error) {
 	)
 	var managed int
 	if err := r.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed, &a.HostnameMismatch); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}

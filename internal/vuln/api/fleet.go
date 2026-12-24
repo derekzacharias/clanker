@@ -60,7 +60,34 @@ func (s *Server) agentFromRequest(w http.ResponseWriter, r *http.Request) (fleet
 	if !s.acceptAgentProtocol(w, r, ag.Host) {
 		return fleet.Agent{}, false
 	}
+	// Newer agents announce the machine's current hostname on every request.
+	// A credential is bound to the enrolled hostname, so a renamed machine must
+	// not silently replace another endpoint's identity. Record the observed name
+	// for the Fleet notice and refuse the request with explicit re-enroll steps.
+	if current := strings.TrimSpace(r.Header.Get("X-Guard-Hostname")); current != "" {
+		if !strings.EqualFold(current, ag.Host) {
+			s.log.Warn("agent hostname changed", "agent", ag.ID, "enrolled_host", ag.Host,
+				"reported_host", current, "remote", s.clientIP(r))
+			if nerr := s.fleet.NoteHostnameMismatch(r.Context(), ag.ID, current); nerr != nil {
+				s.log.Warn("record hostname mismatch", "agent", ag.ID, "err", nerr)
+			}
+			writeJSON(w, http.StatusConflict, map[string]any{
+				"error": hostnameChangedMessage(ag.Host, current), "code": "hostname_changed",
+				"enrolled_host": ag.Host, "reported_host": current,
+			})
+			return fleet.Agent{}, false
+		}
+		if ag.HostnameMismatch != "" {
+			_ = s.fleet.ClearHostnameMismatch(r.Context(), ag.ID)
+		}
+	}
 	return ag, true
+}
+
+func hostnameChangedMessage(enrolled, current string) string {
+	return fmt.Sprintf("hostname changed: this agent is enrolled as %q but this machine now reports %q. "+
+		"The agent must be re-enrolled: revoke %q in Fleet, create a new enrollment token, then enroll this endpoint again under %q.",
+		enrolled, current, enrolled, current)
 }
 
 // handleAgentEnroll exchanges the shared enrollment token for a per-agent token.
@@ -302,9 +329,20 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 	// the document claims: otherwise one enrolled agent could overwrite another
 	// endpoint's findings.
 	if !strings.EqualFold(strings.TrimSpace(rep.Metadata.Host), ag.Host) {
-		writeError(w, http.StatusConflict, "host_mismatch",
-			fmt.Sprintf("this agent is enrolled as %q but reported as %q; re-enroll if the hostname changed", ag.Host, rep.Metadata.Host))
+		reported := strings.TrimSpace(rep.Metadata.Host)
+		s.log.Warn("agent report hostname changed", "agent", ag.ID, "enrolled_host", ag.Host,
+			"reported_host", reported, "remote", s.clientIP(r))
+		if nerr := s.fleet.NoteHostnameMismatch(r.Context(), ag.ID, reported); nerr != nil {
+			s.log.Warn("record hostname mismatch", "agent", ag.ID, "err", nerr)
+		}
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": hostnameChangedMessage(ag.Host, reported), "code": "host_mismatch",
+			"enrolled_host": ag.Host, "reported_host": reported,
+		})
 		return
+	}
+	if ag.HostnameMismatch != "" {
+		_ = s.fleet.ClearHostnameMismatch(r.Context(), ag.ID)
 	}
 
 	taskID := strings.TrimSpace(r.Header.Get("X-Guard-Task"))
@@ -548,21 +586,22 @@ func (s *Server) writeFleetError(w http.ResponseWriter, err error) {
 //     unreachable (network or process), never "has not reported recently".
 func agentView(a fleet.Agent, now time.Time, watching bool, scanning bool) map[string]any {
 	view := map[string]any{
-		"id":               a.ID,
-		"host":             a.Host,
-		"os":               a.OS,
-		"version":          a.Version,
-		"state":            a.State,
-		"phase":            a.Phase,
-		"percent":          a.Percent,
-		"message":          a.Message,
-		"findings":         a.Findings,
-		"last_report_id":   a.LastReport,
-		"enrolled_at":      a.EnrolledAt.Format(time.RFC3339),
-		"revoked":          a.Revoked,
-		"managed_patching": a.ManagedPatching,
-		"watching":         watching,
-		"online":           !a.Revoked && (watching || (a.Online(now) && (scanning || a.State == fleet.StateScanning || a.State == fleet.StateReporting))),
+		"id":                a.ID,
+		"host":              a.Host,
+		"os":                a.OS,
+		"version":           a.Version,
+		"state":             a.State,
+		"phase":             a.Phase,
+		"percent":           a.Percent,
+		"message":           a.Message,
+		"findings":          a.Findings,
+		"last_report_id":    a.LastReport,
+		"enrolled_at":       a.EnrolledAt.Format(time.RFC3339),
+		"revoked":           a.Revoked,
+		"managed_patching":  a.ManagedPatching,
+		"hostname_mismatch": a.HostnameMismatch,
+		"watching":          watching,
+		"online":            !a.Revoked && (watching || (a.Online(now) && (scanning || a.State == fleet.StateScanning || a.State == fleet.StateReporting))),
 	}
 	if a.LastSeen != nil {
 		view["last_seen"] = a.LastSeen.Format(time.RFC3339)

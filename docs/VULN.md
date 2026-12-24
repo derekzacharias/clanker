@@ -260,6 +260,14 @@ report, it cannot ask the endpoint to do anything.
 - **Recovery**: if the credential is lost, revoke the agent in the dashboard
   (`POST /api/agents/{id}/revoke`); revocation takes effect on the next request
   and re-enrollment then creates a new agent id.
+- **Hostname changes**: credentials stay bound to the enrolled hostname. Agent
+  0.5.1+ sends `X-Guard-Hostname` on every authenticated request; the server
+  rejects a mismatch with `409 hostname_changed` and records the observed name
+  (`hostname_mismatch`) for Fleet. Legacy agents are detected on report upload
+  (`409 host_mismatch`). Fleet then shows a **Hostname changed — re-enroll the
+  agent** warning naming both hostnames and instructing the operator to revoke
+  the old endpoint, mint a new token, and enroll the machine under its new name.
+  The agent watcher prints the same instructions and exits instead of retrying.
 - **Enrollment tokens**: minted on demand in Fleet, single use, expire
   after 24 h (hard cap; longer requests are clamped), stored only as SHA-256. A
   used or expired token is refused with a specific reason. The mint response and
@@ -557,20 +565,20 @@ clanker vuln sbom export --output sbom.json   # CycloneDX 1.5 export
 ## 11. Release process for the agent
 
 ```bash
-./scripts/build-agent-release.sh 0.5.0       # linux/darwin/windows × amd64/arm64
-# -> dist/v0.5.0/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
+./scripts/build-agent-release.sh 0.5.1       # linux/darwin/windows × amd64/arm64
+# -> dist/v0.5.1/clanker-guard-agent_<os>_<arch>[.exe] + .sha256 + SHA256SUMS
 ```
 
 The agent version is tracked in `AGENT_VERSION`; omit the argument to use it.
-Publish the directory as a release (tag `v0.5.0`) under
-`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0`.
+Publish the directory as a release (tag `v0.5.1`) under
+`https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.1`.
 The installers default to that base URL and verify the published checksum before
 installing. On Linux/macOS, `curl` is a prerequisite (the installer fails its
 preflight before writing anything if `curl` is missing; `openssl` and
 `sha256sum`/`shasum` are also required for signature and checksum verification):
 
 ```bash
-curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.0/install-agent.sh | bash -s -- --version 0.5.0
+curl -fsSL https://github.com/derekzacharias/clanker-guard-agent/releases/download/v0.5.1/install-agent.sh | bash -s -- --version 0.5.1
 ```
 
 Verified locally in this build: install from a release base directory, version
@@ -691,7 +699,7 @@ both the dashboard row identity and remediation work items, and network reports
 skip absence reconciliation so a single scan scope cannot mutate unrelated
 hosts. SBOM/image reports use their single subject host.
 
-## Remediation (formerly Fix & Verify), patch planning and managed execution (0.16.0–0.16.3)
+## Remediation (formerly Fix & Verify), patch planning and managed execution (0.16.0–0.16.4)
 
 The remediation workflow is `Scan → Prioritize → Review Fix → Apply → Verify → Proof` (see
 [UI.md](UI.md) and [API-CONTRACT.md](API-CONTRACT.md)). The **Remediation** workspace (renamed from Fix & Verify in 0.16.3) is the default experience;

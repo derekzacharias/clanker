@@ -297,15 +297,93 @@ func TestAgentReportBecomesAnEndpointInTheDashboard(t *testing.T) {
 func TestAgentReportMustMatchItsEnrolledHostname(t *testing.T) {
 	srv := fleetServer(t)
 	h := srv.Handler()
-	_, token := enrollAgent(t, srv, "web01")
+	agentID, token := enrollAgent(t, srv, "web01")
 
 	rec := request(t, h, "POST", "/api/agents/report",
 		string(minimalReport("someone-elses-host", "SCAN-20261115T100000Z-bbbb2222")), agentHeaders(token))
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("host mismatch = %d, want 409: %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "host_mismatch") {
+	if !strings.Contains(rec.Body.String(), "host_mismatch") || !strings.Contains(rec.Body.String(), "must be re-enrolled") {
 		t.Fatalf("body = %s", rec.Body.String())
+	}
+	// The report refusal leaves a durable notice the Fleet screen can render.
+	var view struct {
+		Fleet struct {
+			Enrolled []struct {
+				ID               string `json:"id"`
+				HostnameMismatch string `json:"hostname_mismatch"`
+				Message          string `json:"message"`
+				State            string `json:"state"`
+			} `json:"enrolled"`
+		} `json:"fleet"`
+	}
+	dashGet(t, h, "/api/agents", &view)
+	if len(view.Fleet.Enrolled) != 1 || view.Fleet.Enrolled[0].ID != agentID {
+		t.Fatalf("enrolled = %+v", view.Fleet.Enrolled)
+	}
+	got := view.Fleet.Enrolled[0]
+	if got.HostnameMismatch != "someone-elses-host" || got.State != "error" ||
+		!strings.Contains(got.Message, `Hostname changed from "web01" to "someone-elses-host"`) {
+		t.Fatalf("fleet notice = %+v", got)
+	}
+}
+
+func TestAgentRequestWithChangedHostnameIsRejectedAndNoticed(t *testing.T) {
+	srv := fleetServer(t)
+	h := srv.Handler()
+	agentID, token := enrollAgent(t, srv, "web01")
+
+	mismatch := agentHeaders(token)
+	mismatch["X-Guard-Hostname"] = "web01-renamed"
+	rec := request(t, h, "POST", "/api/agents/checkin", `{"state":"idle","percent":100}`, mismatch)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("hostname change = %d, want 409: %s", rec.Code, rec.Body.String())
+	}
+	var errBody struct {
+		Code         string `json:"code"`
+		Error        string `json:"error"`
+		EnrolledHost string `json:"enrolled_host"`
+		ReportedHost string `json:"reported_host"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &errBody); err != nil {
+		t.Fatal(err)
+	}
+	if errBody.Code != "hostname_changed" || errBody.EnrolledHost != "web01" || errBody.ReportedHost != "web01-renamed" ||
+		!strings.Contains(errBody.Error, "must be re-enrolled") {
+		t.Fatalf("error body = %+v", errBody)
+	}
+
+	var view struct {
+		Fleet struct {
+			Enrolled []struct {
+				ID               string `json:"id"`
+				HostnameMismatch string `json:"hostname_mismatch"`
+				Message          string `json:"message"`
+				State            string `json:"state"`
+			} `json:"enrolled"`
+		} `json:"fleet"`
+	}
+	dashGet(t, h, "/api/agents", &view)
+	if len(view.Fleet.Enrolled) != 1 || view.Fleet.Enrolled[0].ID != agentID {
+		t.Fatalf("enrolled = %+v", view.Fleet.Enrolled)
+	}
+	got := view.Fleet.Enrolled[0]
+	if got.HostnameMismatch != "web01-renamed" || got.State != "error" ||
+		!strings.Contains(got.Message, `Hostname changed from "web01" to "web01-renamed"`) {
+		t.Fatalf("fleet notice = %+v", got)
+	}
+
+	// A request from the enrolled hostname (e.g. the rename was undone) clears
+	// the notice and works again with the same credential.
+	matching := agentHeaders(token)
+	matching["X-Guard-Hostname"] = "web01"
+	if rec := request(t, h, "POST", "/api/agents/checkin", `{"state":"idle","percent":100}`, matching); rec.Code != http.StatusNoContent {
+		t.Fatalf("matching checkin = %d: %s", rec.Code, rec.Body.String())
+	}
+	dashGet(t, h, "/api/agents", &view)
+	if view.Fleet.Enrolled[0].HostnameMismatch != "" || view.Fleet.Enrolled[0].State != "idle" {
+		t.Fatalf("notice not cleared after matching checkin: %+v", view.Fleet.Enrolled[0])
 	}
 }
 

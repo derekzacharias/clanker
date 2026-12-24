@@ -212,6 +212,25 @@ func TestWatcherAnnouncesVersionAndWaitsForPreviousLock(t *testing.T) {
 	}
 }
 
+func TestWatcherStopsAndExplainsWhenHostnameChanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "agent.json")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = w.Write([]byte(`{"error":"hostname changed: revoke old and re-enroll","code":"hostname_changed","enrolled_host":"old-name","reported_host":"new-name"}`))
+	}))
+	defer srv.Close()
+	cfg := agent.Config{Server: srv.URL, AgentID: "AGT-1", Token: "token", Host: "old-name"}
+	cfg.AllowInsecureHTTP = true
+	if err := agent.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	if code := cmdWatch([]string{"--config", path, "--once", "--hold", "1s"}); code != 4 {
+		t.Fatalf("cmdWatch exit code = %d, want 4 for a hostname change", code)
+	}
+}
+
 func TestWatcherRestartMarkerSpawnsReplacement(t *testing.T) {
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "agent.json")

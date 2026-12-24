@@ -55,7 +55,7 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Remediation): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-24, server `0.16.3`, agent `0.5.0`):
+Latest local results (2026-12-24, server `0.16.4`, agent `0.5.1`):
 
 - **Go:** `go test -count=1 ./internal/vuln/... ./cmd/clanker-guard-agent` passed,
   including: `regex`/`remediate` acceptance scenario (80 findings → 77 verified,
@@ -66,14 +66,16 @@ Latest local results (2026-12-24, server `0.16.3`, agent `0.5.0`):
   execution/verification/campaign-stop/cancel-retry-rollback tests, the new
   automation-first campaign-from-actions/policy tests (explicit failure on
   ineligible endpoint, scope skipping/reporting, policy save/validation, canary
-  concurrency), retention protection for receipt-referenced reports, API
-  contract/permission tests and the existing scanner/agent/fleet/improvement/
-  ticketing suites.
-- **Web unit tests:** **43 files / 194 tests passed** (`npx vitest run --maxWorkers=2`),
+  concurrency), hostname-change reporting/re-enrollment tests (header mismatch
+  409, durable Fleet notice, matching-host clear, legacy report mismatch, agent
+  terminal error/header test, watcher exit), retention protection for
+  receipt-referenced reports, API contract/permission tests and the existing
+  scanner/agent/fleet/improvement/ticketing suites.
+- **Web unit tests:** **43 files / 195 tests passed** (`npx vitest run --maxWorkers=2`),
   including the Remediation plan/detail/apply/rescan/verification/exceptions/
   team-queue/managed-update tests, automation-first campaign creation from
   selected/scope actions, patch-policy settings, and embedded Ownership heading
-  accessibility; TypeScript lint and production build pass.
+  accessibility, and the Fleet hostname-change banner/badge/re-enroll guidance test; TypeScript lint and production build pass.
 - **Playwright Chromium targeted validation:** `fix-verify.spec.ts` 3/3 and
   `settings.spec.ts` 7/7 passed; `a11y.spec.ts` 22/23 passed with the sole Team
   Queue duplicate-h1 failure fixed and verified by a targeted 1/1 pass.
@@ -89,10 +91,12 @@ Latest local results (2026-12-24, server `0.16.3`, agent `0.5.0`):
   and [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md).
   Existing read-model/scan-batch/agent harnesses remain in
   `scripts/loadtest-read-model.sh` and now include the Fix Plan scale test.
-- **Agent release:** agent 0.5.0 built/signed with the release key; all 18
-  assets published at `v0.5.0`; local `sha256sum -c SHA256SUMS` and raw Ed25519
-  signature verification passed; published `SHA256SUMS`, raw signature and both
-  installer URLs returned 200.
+- **Agent release:** agent 0.5.1 built/signed with the release key; all 18
+  assets published at `v0.5.1`; local `sha256sum -c SHA256SUMS` and raw Ed25519
+  signature verification passed; published `SHA256SUMS`, raw signature, both
+  installer URLs, and `gh release view` assets returned 200/18. It adds
+  `X-Guard-Hostname` reporting, `hostname-reporting` capability, terminal
+  hostname-change guidance in the watcher, and status/health hostname warnings.
 - **Managed execution live deployment (2026-12-24):** server `0.16.1` was
   deployed to docker4 with `--enable-managed-patch-execution` and release base
   `v0.5.0`; pre-upgrade backup was verified `0600` + `integrity_check ok`.
