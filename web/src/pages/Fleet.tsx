@@ -9,7 +9,6 @@ import { Button } from "../components/ui/Button";
 import { CopyButton } from "../components/ui/CopyButton";
 import { Banner, ErrorState, LoadingBlock } from "../components/ui/Feedback";
 import { DetailRow } from "../components/ui/DetailRow";
-import { ToggleRow } from "../components/ui/ToggleRow";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
 import { ConfirmDialog } from "../components/ui/ConfirmDialog";
@@ -23,17 +22,14 @@ export default function Fleet() {
   const { push } = useToast();
   // The enrollment token can be copied from here instead of re-running enroll.
   const enrollRef = useRef<HTMLElement | null>(null);
-  // Default: install so the endpoint stays reachable. An installer that scans once
-  // and exits leaves the endpoint offline the moment it returns.
-  const [keepAvailable, setKeepAvailable] = useState(true);
   // A freshly minted single-use token: shown once with its commands and expiry.
-  const [minted, setMinted] = useState<{ token: string; expires: string; warning?: string; commands: Record<string, string>; oneoff: Record<string, string> } | null>(null);
+  const [minted, setMinted] = useState<{ token: string; expires: string; warning?: string; commands: Record<string, string> } | null>(null);
   const [minting, setMinting] = useState(false);
   const [confirmAgent, setConfirmAgent] = useState<{ action: "revoke" | "remove"; agent: EnrolledAgent } | null>(null);
-  const wantWatch = keepAvailable && Boolean(data?.install.keeps_available);
   // The template (with an <enroll-token> placeholder) is always available; minting a
-  // token replaces the placeholder with a real one.
-  const commands = minted ? (wantWatch ? minted.commands : minted.oneoff) : wantWatch ? data?.install.commands : data?.install.oneoff_commands ?? data?.install.commands;
+  // token replaces the placeholder with a real one. The install command always
+  // installs the background service so the endpoint stays reachable.
+  const commands = minted ? minted.commands : data?.install.commands;
 
   const header = (
     <PageHeader
@@ -83,7 +79,6 @@ export default function Fleet() {
                       expires: res.expires_at,
                       warning: res.history_warning,
                       commands: res.commands,
-                      oneoff: res.oneoff_commands,
                     });
                     push("Enrollment token created — it works once and expires");
                   } catch (err) {
@@ -109,19 +104,6 @@ export default function Fleet() {
               </p>
               {!canAdmin ? (
                 <p className="text-xs text-muted">Creating enrollment tokens requires the administrator role.</p>
-              ) : null}
-              {data.install.keeps_available ? (
-                <ToggleRow
-                  id="keep-available"
-                  checked={keepAvailable}
-                  onChange={setKeepAvailable}
-                  label="Keep this endpoint available"
-                  hint={
-                    keepAvailable
-                      ? "The installer adds a background service, so the dashboard can scan this endpoint at any time."
-                      : "Adds --no-service: enrolls and scans once, then exits. The endpoint shows offline until you start the service yourself."
-                  }
-                />
               ) : null}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <InstallCommand title="Linux" command={commands?.linux ?? ""} />

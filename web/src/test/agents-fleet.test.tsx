@@ -200,6 +200,12 @@ describe("enrolled endpoint fleet", () => {
     render(<Fleet />);
     await screen.findByRole("table", { name: /Enrolled endpoints/i });
 
+    // The install command always keeps the endpoint available: there is no
+    // keep-available toggle and no one-off --no-service variant in the UI.
+    expect(screen.queryByText(/Keep this endpoint available/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("switch", { name: /Keep this endpoint available/i })).not.toBeInTheDocument();
+    expect(screen.queryByText(/--no-service|NoService/i)).not.toBeInTheDocument();
+
     // The command is visible before minting, with a placeholder token.
     expect(screen.getAllByText(/install-agent\.sh \| bash -s/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/<enroll-token>/).length).toBeGreaterThan(0);
@@ -210,6 +216,7 @@ describe("enrolled endpoint fleet", () => {
     expect(commands.length).toBeGreaterThanOrEqual(1);
     expect(commands[0]).toHaveTextContent(`--server ${BASE}`);
     expect(commands[0]).toHaveTextContent("--enroll-token MINTED-SECRET");
+    expect(commands[0]).not.toHaveTextContent("--no-service");
     // The operator can see the token the command embeds, and that it expires.
     expect(screen.getAllByText(/MINTED-SECRET/).length).toBeGreaterThan(0);
     expect(screen.getByText(/expires/i)).toBeInTheDocument();

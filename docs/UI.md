@@ -109,7 +109,8 @@ The sidebar has one list of six workflow destinations in order, plus Administrat
   pre-fill campaign approvals without removing the per-campaign approval step.
 * Fleet owns endpoint agents: enrollment commands and token minting, live activity,
   online/offline state, revocation and the hosts that have reported assessments. The Fleet page
-  is intentionally unchanged in this release.
+  is intentionally unchanged in this release, except that the install command always adds the
+  background service and no longer offers a one-off `--no-service` toggle.
 * Assets answers what software and findings exist on each assessed machine; it stays separate
   from Fleet because assessment inventory and agent lifecycle are different jobs.
 * Endpoint scanning uses server-side target pages and selection: `/api/scan-targets`
