@@ -55,7 +55,7 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Fix & Verify): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
-Latest local results (2026-12-24, server `0.16.1`, agent `0.5.0`):
+Latest local results (2026-12-24, server `0.16.2`, agent `0.5.0`):
 
 - **Go:** `go test -count=1 ./internal/vuln/... ./cmd/clanker-guard-agent` passed,
   including: `regex`/`remediate` acceptance scenario (80 findings → 77 verified,
@@ -101,6 +101,9 @@ Latest local results (2026-12-24, server `0.16.1`, agent `0.5.0`):
   `/api/agents` and `/api/patch/status` returned 401. Container environment
   confirmed `CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1` and release base
   `v0.5.0`.
+- **Fleet install UI:** the keep-available toggle and one-off `--no-service`
+  install variant were removed from Fleet; install commands always add the
+  background service so endpoints stay available.
 - **Fleet opt-in:** all six enrolled endpoints — `debian13clanker`,
   `ubuntu2204clankertest`, `rocky9clanker`, `WIN-PH8JD1L5MM9` (Windows Server
   2019), `windows11clankertest` and `Windows11ClankerTestVuln` — report agent
