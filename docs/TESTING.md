@@ -93,10 +93,25 @@ Latest local results (2026-12-24, server `0.16.1`, agent `0.5.0`):
   assets published at `v0.5.0`; local `sha256sum -c SHA256SUMS` and raw Ed25519
   signature verification passed; published `SHA256SUMS`, raw signature and both
   installer URLs returned 200.
-- **Managed execution validation:** the server flag is disabled by default.
-  Server/agent orchestration is covered by unit/integration tests with fake
-  agents, and adapter commands have a fake-runner seam. Live deployment and
-  fleet opt-in verification are recorded in the deployment notes when executed.
+- **Managed execution live deployment (2026-12-24):** server `0.16.1` was
+  deployed to docker4 with `--enable-managed-patch-execution` and release base
+  `v0.5.0`; pre-upgrade backup was verified `0600` + `integrity_check ok`.
+  `https://clanker.securenetworks.cloud/api/health` returned 200 with version
+  `0.16.1`, `/api/ready` reported ready, `/login` returned 200, and unauthenticated
+  `/api/agents` and `/api/patch/status` returned 401. Container environment
+  confirmed `CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION=1` and release base
+  `v0.5.0`.
+- **Fleet opt-in:** all six enrolled endpoints — `debian13clanker`,
+  `ubuntu2204clankertest`, `rocky9clanker`, `WIN-PH8JD1L5MM9` (Windows Server
+  2019), `windows11clankertest` and `Windows11ClankerTestVuln` — report agent
+  `0.5.0`, `managed_patching=true`, the same agent IDs, and fresh heartbeats. A
+  pre-existing duplicate-h1 issue on Team Queue (FixVerify header + Ownership)
+  was fixed by rendering the embedded Ownership heading as `h2`.
+- **Not executed live:** no administrator-approved package/KB patch operation
+  was executed against the production fleet during this rollout; adapter
+  execution and full campaign/verification flows are covered by Go tests with a
+  fake command runner and HTTP agents. The live server and endpoints are
+  enabled and opted in, ready for an administrator-approved campaign.
 - CI runs `go vet`, race detector, gosec, full Go tests, Windows PowerShell
   installer checks, frontend build/lint/tests, docs consistency, shell gates and
   the complete Chromium/Firefox/WebKit browser matrix.

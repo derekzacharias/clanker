@@ -768,7 +768,8 @@ assignment, ownership or ticket is required.
 
 **Validation note:** agent 0.5.0 is the signed release that carries managed-patching capability
 and adapters. Server/agent orchestration is covered by unit and HTTP integration tests with fake
-agents; platform adapters are covered with a command-runner seam. Live endpoint validation
-requires a server deployed with `--enable-managed-patch-execution`, endpoints running agent 0.5.0
-with managed patching enabled, and disposable/fleet test hosts for the target platform adapters.
-The server flag remains off by default even though the agent supports the capability.
+agents; platform adapters are covered with a command-runner seam. On 2026-12-24 server 0.16.1
+was deployed with `--enable-managed-patch-execution` and all six fleet endpoints were upgraded to
+agent 0.5.0, explicitly opted in and reported `managed_patching=true`. Actual package/KB patch
+operations were not executed against the fleet during that rollout; the server flag remains off by
+default on fresh installs even though the agent supports the capability.
