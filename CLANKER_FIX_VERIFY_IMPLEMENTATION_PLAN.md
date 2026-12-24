@@ -2,6 +2,11 @@
 
 ## 1. Milestones and status
 
+**2026-12-24 review.** P0 through P4 in this table identify delivery milestones.
+The [patch management priorities](CLANKER_IMPROVEMENT_BACKLOG.md#patch-management-priorities)
+track open defects and release criteria separately. Validate the complete workflow on
+disposable systems before expanding rollout.
+
 | Milestone | Scope | Status |
 |---|---|---|
 | **P0 — Remediation foundation** | Fix Plan action grouping, exact manual guidance/preflight/dry-run/recovery, direct rescan, manual external apply tracking, automatic verification outcomes (Verified/Still present/Inconclusive), receipts, exceptions, optional Team Queue, reframed Overview/API/UI | **Implemented and tested** |
@@ -110,9 +115,10 @@ Not executed / limitations:
 
 ## 6. Outstanding dependencies and next steps
 
-- Publish a signed agent release containing `managed-patching` capability before
-  relying on managed execution on live endpoints; roll out and verify version
-  reporting when authorized (not performed here by instruction).
+- Confirm the signed agent version, capability and explicit opt-in before each
+  test campaign. The [rollout record](docs/TESTING.md) documents enrollment.
+  Track actual installation, restart and verification evidence against the
+  [release criteria](CLANKER_IMPROVEMENT_BACKLOG.md#release-criteria).
 - Validate adapters on disposable Debian 12/13, Ubuntu 22.04/24.04, Rocky/RHEL
   9, Windows 11 and Windows Server 2019/2022 images, including reboot-required
   updates, rollback and lost-acknowledgement retries.
