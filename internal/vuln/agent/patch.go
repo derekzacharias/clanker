@@ -26,7 +26,7 @@ type Command struct {
 type CommandRunner func(ctx context.Context, cmd Command) (stdout, stderr string, err error)
 
 func execRunner(ctx context.Context, cmd Command) (string, string, error) {
-	c := exec.CommandContext(ctx, cmd.Name, cmd.Args...)
+	c := exec.CommandContext(ctx, cmd.Name, cmd.Args...) // #nosec G204 -- fixed platform adapters pass allow-listed executables (apt-get, dnf, rpm, dpkg-query, id, powershell.exe, wusa.exe) and regex-validated package/version/KB identities; no shell interpolation
 	if len(cmd.Env) > 0 {
 		c.Env = append(os.Environ(), cmd.Env...)
 	}
