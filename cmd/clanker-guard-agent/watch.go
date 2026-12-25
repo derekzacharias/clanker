@@ -129,6 +129,9 @@ func cmdWatch(args []string) int {
 		var task *agent.Task
 		err := flushPending(*configPath)
 		if err == nil {
+			err = flushPatchOutcomes(cfg, *configPath, client)
+		}
+		if err == nil {
 			tryRequeueInterrupted(ctx, client, &recoverInterrupted)
 		}
 		if err == nil {
@@ -205,6 +208,10 @@ func cmdWatch(args []string) int {
 			cancel()
 			if *once {
 				if err := flushPending(*configPath); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 4
+				}
+				if err := flushPatchOutcomes(cfg, *configPath, client); err != nil {
 					fmt.Fprintln(os.Stderr, err)
 					return 4
 				}
@@ -359,12 +366,52 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath
 func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
 	client := agent.New(cfg.Server, cfg.Token)
 	result := patchwire.Result{OperationID: "", TaskID: task.ID, Attempt: task.Attempts, Status: "failed", CompletedAt: time.Now().UTC()}
+	outcomes, qerr := agent.OpenPatchOutcomeQueue(agent.PatchOutcomeQueuePath(configPath))
+	if qerr != nil {
+		agent.AppendLog("task %s: patch outcome queue unavailable: %v", task.ID, qerr)
+	}
+	// Persist every final result before sending, then delete only after the
+	// server acknowledges it. A crash or lost acknowledgement is replayed by
+	// flushPatchOutcomes without rerunning the installer.
+	sendResult := func(res patchwire.Result) error {
+		path := ""
+		if outcomes != nil {
+			p, err := outcomes.Enqueue(agent.Delivery{AgentID: cfg.AgentID, Server: cfg.Server},
+				res.OperationID, res.AttemptID, task.ID, task.Attempts, res, time.Now().UTC())
+			if err != nil {
+				agent.AppendLog("task %s: persist patch outcome: %v", task.ID, err)
+			} else {
+				path = p
+			}
+		}
+		var sendErr error
+		for attempt := 0; attempt < 3; attempt++ {
+			reportCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			sendErr = client.CompletePatchResult(reportCtx, task.ID, task.Attempts, res)
+			cancel()
+			if sendErr == nil {
+				break
+			}
+			select {
+			case <-ctx.Done():
+				attempt = 3
+			case <-time.After(time.Duration(attempt+1) * time.Second):
+			}
+		}
+		if sendErr != nil {
+			return sendErr
+		}
+		if path != "" && outcomes != nil {
+			if err := outcomes.Remove(path); err != nil {
+				agent.AppendLog("task %s: remove acknowledged patch outcome: %v", task.ID, err)
+			}
+		}
+		return nil
+	}
 	fail := func(note string) {
 		result.Note = note
 		result.Healthy = false
-		reportCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		defer cancel()
-		if err := client.CompletePatchResult(reportCtx, task.ID, task.Attempts, result); err != nil {
+		if err := sendResult(result); err != nil {
 			agent.AppendLog("task %s: patch failure delivery: %v", task.ID, err)
 		}
 	}
@@ -404,20 +451,7 @@ func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, confi
 	if res.CompletedAt.IsZero() {
 		res.CompletedAt = time.Now().UTC()
 	}
-	reportCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	var sendErr error
-	for attempt := 0; attempt < 3; attempt++ {
-		if sendErr = client.CompletePatchResult(reportCtx, task.ID, task.Attempts, res); sendErr == nil {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			attempt = 3
-		case <-time.After(time.Duration(attempt+1) * time.Second):
-		}
-	}
-	if sendErr != nil {
+	if sendErr := sendResult(res); sendErr != nil {
 		agent.AppendLog("task %s: patch result delivery: %v", task.ID, sendErr)
 		return
 	}
@@ -479,6 +513,34 @@ func intelDatasetPresentAt(cachePath string) (bool, error) {
 	}
 	_, usable, err := nvd.NewStore(st.DB()).UsableCVEs(context.Background())
 	return usable, err
+}
+
+// flushPatchOutcomes drains durable final patch results after a reconnect or
+// restart. Items are deleted only after authoritative server acknowledgement.
+func flushPatchOutcomes(cfg agent.Config, path string, client *agent.Client) error {
+	q, err := agent.OpenPatchOutcomeQueue(agent.PatchOutcomeQueuePath(path))
+	if err != nil {
+		return err
+	}
+	items, err := q.List()
+	if err != nil {
+		return err
+	}
+	for _, item := range items {
+		if item.AgentID != "" && cfg.AgentID != "" && !strings.EqualFold(item.AgentID, cfg.AgentID) {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err := client.CompletePatchResult(ctx, item.TaskID, item.TaskAttempt, item.Result)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if err := q.Remove(item.Path); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func flushPending(path string) error {

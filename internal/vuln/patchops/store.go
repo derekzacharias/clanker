@@ -1195,6 +1195,82 @@ func failUnstartedOperationTx(ctx context.Context, q queryer, op Operation, atte
 	return nil
 }
 
+// ReconcileExpiredTaskLeases marks patch operations whose task lease expired
+// without an authoritative result as needs_reconciliation. It releases their
+// global concurrency slot (no longer queued/running) while holding the endpoint
+// and dependent campaign batches from further patch attempts.
+func (s *Store) ReconcileExpiredTaskLeases(ctx context.Context, now time.Time) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	n, err := s.reconcileExpiredTaskLeasesTx(ctx, tx, now)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return n, nil
+}
+
+func (s *Store) reconcileExpiredTaskLeasesTx(ctx context.Context, q queryer, now time.Time) (int, error) {
+	nowS := now.UTC().Format(time.RFC3339)
+	rows, err := q.QueryContext(ctx, `SELECT `+prefixedOpColumns("o")+` FROM patch_operations o
+		JOIN agent_tasks t ON t.id = o.task_id
+		WHERE o.state IN (?,?) AND t.kind = ? AND (
+			(t.status = ? AND (lower(t.note) LIKE 'lease expired%' OR lower(t.note) LIKE '%reconciliation%'))
+			OR (t.status = ? AND t.lease_expires_at IS NOT NULL AND t.lease_expires_at < ?)
+		)`,
+		StateQueued, StateRunning, fleet.TaskPatch,
+		fleet.TaskFailed, fleet.TaskRunning, nowS)
+	if err != nil {
+		return 0, err
+	}
+	var ops []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			rows.Close()
+			return 0, serr
+		}
+		ops = append(ops, op)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return 0, err
+	}
+	rows.Close()
+	note := "task lease expired before authoritative result; installed state unknown; reconciliation required"
+	changed := 0
+	for _, op := range ops {
+		res, err := q.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
+			WHERE id = ? AND state IN (?,?)`, StateNeedsReconciliation, note, nowS, op.ID, StateQueued, StateRunning)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			continue
+		}
+		if op.AttemptID != "" {
+			if _, err := q.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+				WHERE id = ? AND operation_id = ?`, StateNeedsReconciliation, note, nowS, op.AttemptID, op.ID); err != nil {
+				return 0, err
+			}
+		}
+		if _, err := q.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+			VALUES (?,?,?,?,?,?)`, op.AgentID, nowS, fleet.StateIdle, "patch", 0,
+			"managed patch result unknown: reconciliation required (operation "+op.ID+")"); err != nil {
+			return 0, err
+		}
+		changed++
+	}
+	return changed, nil
+}
+
 func (s *Store) activeOperationsTx(ctx context.Context, q queryer, campaignID string) (int, error) {
 	var n int
 	if campaignID == "" {
@@ -1245,6 +1321,18 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 	} else if att.State != StateApproved {
 		return nil, failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateMissedWindow,
 			fmt.Sprintf("attempt authorization is not approved for dispatch (state %s)", att.State), now)
+	}
+	// Hold an endpoint that has an unresolved attempt until reconciliation;
+	// leave unrelated approved work pending instead of failing it.
+	if op.AgentID != "" {
+		var held int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_operations WHERE agent_id = ? AND state = ?`,
+			op.AgentID, StateNeedsReconciliation).Scan(&held); err != nil {
+			return nil, err
+		}
+		if held > 0 {
+			return nil, nil
+		}
 	}
 	// Re-check the action still has open findings. A queued patch whose
 	// findings were resolved/accepted manually must not run stale work.
@@ -1318,6 +1406,9 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 		return nil, err
 	}
 	defer tx.Rollback()
+	if _, err := s.reconcileExpiredTaskLeasesTx(ctx, tx, now); err != nil {
+		return nil, err
+	}
 	currentGlobal, err := s.activeOperationsTx(ctx, tx, "")
 	if err != nil {
 		return nil, err
@@ -1681,6 +1772,14 @@ func (s *Store) AuthorizeClaim(ctx context.Context, taskID string, now time.Time
 	if op.State != StateQueued {
 		return deny(StateCanceled, fmt.Sprintf("operation is %s; authorization revoked", op.State))
 	}
+	var held int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_operations WHERE agent_id = ? AND state = ? AND id <> ?`,
+		op.AgentID, StateNeedsReconciliation, op.ID).Scan(&held); err != nil {
+		return Operation{}, err
+	}
+	if held > 0 {
+		return deny(StateNeedsReconciliation, "endpoint has an unresolved patch attempt requiring reconciliation")
+	}
 	var att Attempt
 	if op.AttemptID != "" {
 		att, err = s.getAttemptQ(ctx, tx, op.AttemptID)
@@ -1775,16 +1874,19 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if result.AttemptID != "" && result.AttemptID != op.AttemptID {
 		return Operation{}, false, ErrTaskStale
 	}
+	lateUnknown := taskStatus == fleet.TaskFailed && taskAttempts == attempt &&
+		(op.State == StateRunning || op.State == StateNeedsReconciliation) && op.Result == nil &&
+		(strings.Contains(strings.ToLower(note), "lease expired") || strings.Contains(strings.ToLower(note), "reconciliation"))
 	if taskStatus == fleet.TaskDone || taskStatus == fleet.TaskFailed {
 		if taskAttempts != attempt {
 			return Operation{}, false, ErrTaskStale
 		}
-		return op, true, nil
-	}
-	if taskStatus != fleet.TaskRunning || taskAttempts != attempt || attempt <= 0 {
+		if !lateUnknown {
+			return op, true, nil
+		}
+	} else if taskStatus != fleet.TaskRunning || taskAttempts != attempt || attempt <= 0 {
 		return Operation{}, false, ErrTaskStale
-	}
-	if !leaseRaw.Valid || leaseRaw.String == "" || leaseRaw.String < nowS {
+	} else if !leaseRaw.Valid || leaseRaw.String == "" || leaseRaw.String < nowS {
 		return Operation{}, false, ErrTaskStale
 	}
 	taskOutcome := fleet.TaskDone
@@ -1801,9 +1903,18 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if len([]rune(taskNote)) > 500 {
 		taskNote = string([]rune(taskNote)[:500])
 	}
-	res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, lease_expires_at = NULL
-		WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
-		taskOutcome, nowS, taskNote, taskID, agentID, fleet.TaskRunning, attempt, nowS)
+	var res sql.Result
+	if lateUnknown {
+		// A genuine late result for an attempt whose lease already expired is
+		// authoritative once its sender/task/attempt/operation bindings match.
+		res, err = tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, lease_expires_at = NULL
+			WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ?`,
+			taskOutcome, nowS, taskNote, taskID, agentID, fleet.TaskFailed, attempt)
+	} else {
+		res, err = tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, lease_expires_at = NULL
+			WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
+			taskOutcome, nowS, taskNote, taskID, agentID, fleet.TaskRunning, attempt, nowS)
+	}
 	if err != nil {
 		return Operation{}, false, err
 	}

@@ -1815,7 +1815,15 @@ func (s *Store) RequeueInterrupted(ctx context.Context, agentID string) (int, er
 // is needed and correctness does not depend on a scheduler.
 func (s *Store) reapExpiredLeases(ctx context.Context) {
 	now := s.now().Format(time.RFC3339)
-	// Retry while attempts remain...
+	// Managed patch tasks are never automatically replayed after an uncertain
+	// lease expiry: the installer may already have changed the endpoint. Mark
+	// the task failed with an explicit reconciliation reason and let the patch
+	// store hold the endpoint/capacity until the outcome is reconciled.
+	_, _ = s.db.ExecContext(ctx, `UPDATE agent_tasks
+		SET status = ?, lease_expires_at = NULL, finished_at = ?, note = ?
+		WHERE kind = ? AND status = ? AND lease_expires_at IS NOT NULL AND lease_expires_at < ?`,
+		TaskFailed, now, "lease expired: patch result unknown; reconciliation required", TaskPatch, TaskRunning, now)
+	// Retry scan tasks while attempts remain.
 	// Attempts count CLAIMS only (ClaimTask increments them). The reaper must not
 	// count again, or every expiry would consume two attempts of the budget.
 	_, _ = s.db.ExecContext(ctx, `UPDATE agent_tasks

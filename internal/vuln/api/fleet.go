@@ -707,6 +707,9 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	defer deadline.Stop()
 
 	for {
+		if s.patchops != nil {
+			_, _ = s.patchops.ReconcileExpiredTaskLeases(ctx, s.opts.Now())
+		}
 		task, err := s.fleet.ClaimTask(ctx, ag.ID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
