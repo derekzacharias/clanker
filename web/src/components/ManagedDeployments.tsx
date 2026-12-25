@@ -443,7 +443,7 @@ export function PatchAutomationPanel({
           <div className="flex flex-wrap items-center gap-2">
             {managed?.enabled ? (
               <Badge className="border-border bg-surface-2 text-muted">
-                {managed.participating_endpoints} endpoint{managed.participating_endpoints === 1 ? "" : "s"} opted in
+                {managed.participating_endpoints} endpoint{managed.participating_endpoints === 1 ? "" : "s"} eligible for managed patching
               </Badge>
             ) : null}
             <Button size="sm" variant="secondary" onClick={onOpenVerification}>
@@ -454,7 +454,13 @@ export function PatchAutomationPanel({
       />
       <CardBody className="space-y-3">
         {policyText ? <p className="text-xs text-subtle">{policyText}</p> : null}
-        {managed?.enabled && managed.participating_endpoints === 0 ? (
+        {managed?.blocked_endpoints && Object.keys(managed.blocked_endpoints).length > 0 ? (
+          <p className="text-xs text-subtle">
+            Blocked endpoints:{" "}
+            {Object.entries(managed.blocked_endpoints).map(([reason, count]) => `${reason.replaceAll("_", " ")} (${count})`).join(" · ")}
+          </p>
+        ) : null}
+        {managed?.enabled && managed.participating_endpoints === 0 && (managed.opted_in_endpoints ?? 0) === 0 ? (
           <Banner tone="info" title="No endpoint has opted in yet">
             Run <span className="mono">clanker-guard-agent managed-patching enable</span> on an endpoint and restart its agent service.
           </Banner>

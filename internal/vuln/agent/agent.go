@@ -226,19 +226,20 @@ func RemoveConfig(path string) error {
 
 // Status is what the agent reports about itself.
 type Status struct {
-	TaskID          string `json:"task_id,omitempty"`
-	Attempt         int    `json:"attempt,omitempty"`
-	Heartbeat       bool   `json:"heartbeat,omitempty"`
-	Probe           bool   `json:"probe,omitempty"`
-	State           string `json:"state"`
-	Phase           string `json:"phase,omitempty"`
-	Percent         int    `json:"percent"`
-	Message         string `json:"message,omitempty"`
-	Findings        int    `json:"findings"`
-	Version         string `json:"version,omitempty"`
-	OS              string `json:"os,omitempty"`
-	ManagedPatching bool   `json:"managed_patching,omitempty"`
-	BootID          string `json:"boot_id,omitempty"`
+	TaskID          string                     `json:"task_id,omitempty"`
+	Attempt         int                        `json:"attempt,omitempty"`
+	Heartbeat       bool                       `json:"heartbeat,omitempty"`
+	Probe           bool                       `json:"probe,omitempty"`
+	State           string                     `json:"state"`
+	Phase           string                     `json:"phase,omitempty"`
+	Percent         int                        `json:"percent"`
+	Message         string                     `json:"message,omitempty"`
+	Findings        int                        `json:"findings"`
+	Version         string                     `json:"version,omitempty"`
+	OS              string                     `json:"os,omitempty"`
+	ManagedPatching bool                       `json:"managed_patching,omitempty"`
+	PatchCapability *patchwire.PatchCapability `json:"patch_capability,omitempty"`
+	BootID          string                     `json:"boot_id,omitempty"`
 }
 
 // Ack is the server's answer to an ingested report.

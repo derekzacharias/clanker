@@ -54,6 +54,13 @@ type PatchOptions struct {
 	Now func() time.Time
 	// ExpectedAgentID binds the agent to the authorization endpoint when known.
 	ExpectedAgentID string
+	// Capability is the freshly observed endpoint capability. When provided,
+	// RunPatchOperation requires it to be ready and compatible immediately
+	// before any installer runs.
+	Capability *patchwire.PatchCapability
+	// CapabilityProbe is evaluated immediately before install and takes
+	// precedence over Capability when set.
+	CapabilityProbe func(ctx context.Context, op patchwire.Operation) patchwire.PatchCapability
 }
 
 // HostBootID returns the current boot session marker when the OS exposes one.
@@ -150,6 +157,16 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 	}
 	if err := ValidatePatchAuthorization(op, opts.ExpectedAgentID, started); err != nil {
 		return fail("patch authorization rejected: " + err.Error())
+	}
+	capability := opts.Capability
+	if opts.CapabilityProbe != nil {
+		fresh := opts.CapabilityProbe(ctx, op)
+		capability = &fresh
+	}
+	if capability != nil {
+		if err := PreflightPatchOperation(op, capability); err != nil {
+			return fail("patch capability rejected: " + err.Error())
+		}
 	}
 	switch op.Manager {
 	case "apt":

@@ -43,7 +43,7 @@ paths:
       responses: { "200": { description: ScanList } }
   /api/agents:
     get:
-      summary: Fleet enrollment, install commands and endpoint inventory
+      summary: Fleet enrollment, install commands and endpoint inventory (patch_capability, managed_patch_ready, managed_patch_blocked_reason)
       responses: { "200": { description: AgentsResponse } }
   /api/scan-targets:
     get:
@@ -151,7 +151,7 @@ paths:
       responses: { "200": { description: FixVerifySummary } }
   /api/fix-verify/plan:
     get:
-      summary: Paginated deterministic Fix Plan actions (readiness, asset, severity, q, page, page_size)
+      summary: Paginated deterministic Fix Plan actions (readiness, asset, severity, q, page, page_size; agent_patch_ready/agent_patch_blocked_reason/agent_patch_capability)
       responses: { "200": { description: FixPlanResponse } }
   /api/fix-verify/actions/{id}:
     get:
@@ -199,7 +199,7 @@ paths:
         "409": { description: Managed execution disabled/unsupported or endpoint not opted in }
   /api/patch/status:
     get:
-      summary: Managed execution feature state, limits, policy defaults and endpoint participation
+      summary: Managed execution feature state, limits, policy defaults, capability-ready participating_endpoints, opted_in_endpoints and blocked_endpoints counts
       responses: { "200": { description: PatchStatus } }
   /api/patch/policy:
     get:

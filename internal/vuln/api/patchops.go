@@ -335,9 +335,13 @@ func (s *Server) buildManagedOperationRequestWith(ctx context.Context, actionID,
 	if !found {
 		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "agent_required", "no active endpoint agent is enrolled for " + plan.Asset}
 	}
-	if !ag.ManagedPatching {
-		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "endpoint_not_opted_in",
-			"endpoint " + plan.Asset + " has not explicitly enabled managed patching; run `clanker-guard-agent managed-patching enable` on that endpoint and restart its watcher/service"}
+	if ok, reason := managedAgentEligibility(ag, platform, manager); !ok {
+		status := http.StatusConflict
+		message := patchwire.CapabilityBlockedMessage(reason, plan.Asset)
+		if reason == "endpoint_not_opted_in" {
+			message = "endpoint " + plan.Asset + " has not explicitly enabled managed patching; run `clanker-guard-agent managed-patching enable` on that endpoint and restart its watcher/service"
+		}
+		return patchops.OperationRequest{}, &managedActionError{status, reason, message}
 	}
 	return patchops.OperationRequest{
 		ActionID: actionID, ActionKey: actionKey, ActionLabel: plan.Title, Asset: plan.Asset,
@@ -352,11 +356,23 @@ func (s *Server) buildManagedOperationRequestWith(ctx context.Context, actionID,
 func (s *Server) handlePatchStatus(w http.ResponseWriter, r *http.Request) {
 	enabled, reason := s.managedPatchEnabled()
 	participating := 0
+	optedIn := 0
+	blocked := map[string]int{}
 	if s.fleet != nil {
 		if agents, err := s.fleet.List(r.Context()); err == nil {
 			for _, a := range agents {
-				if !a.Revoked && a.ManagedPatching {
+				if a.Revoked {
+					continue
+				}
+				if a.ManagedPatching {
+					optedIn++
+				}
+				if ready, blockReason := agentPatchReadiness(a); ready {
 					participating++
+				} else if blockReason == "" {
+					blocked[patchwire.BlockedReasonUnknownStatus]++
+				} else {
+					blocked[blockReason]++
 				}
 			}
 		}
@@ -365,6 +381,8 @@ func (s *Server) handlePatchStatus(w http.ResponseWriter, r *http.Request) {
 		"enabled": enabled, "reason": reason,
 		"max_concurrency":         s.opts.PatchMaxConcurrency,
 		"participating_endpoints": participating,
+		"opted_in_endpoints":      optedIn,
+		"blocked_endpoints":       blocked,
 		"policy":                  s.loadPatchPolicy(r.Context()),
 		"supported_kinds": []string{
 			patchwire.KindPackageUpgrade + " (Debian/Ubuntu apt, Rocky/RHEL dnf)",

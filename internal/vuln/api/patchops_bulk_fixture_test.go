@@ -2,6 +2,7 @@ package api
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"testing"
@@ -25,13 +26,14 @@ func seedBulkFleetAgents(tb testing.TB, srv *Server, endpoints int) bulkCampaign
 	defer tx.Rollback()
 	agentStmt, err := tx.Prepare(`INSERT INTO agents
 		(id, host, os, version, token_hash, state, phase, percent, message, findings,
-		 last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		tb.Fatal(err)
 	}
 	defer agentStmt.Close()
 	nowS := srv.opts.Now().UTC().Format(time.RFC3339)
+	capabilityJSON, _ := json.Marshal(managedTestCapability("debian", "apt"))
 	fx := bulkCampaignFixture{
 		Hosts: make([]string, 0, endpoints), AgentIDs: make([]string, 0, endpoints),
 	}
@@ -39,7 +41,7 @@ func seedBulkFleetAgents(tb testing.TB, srv *Server, endpoints int) bulkCampaign
 		host := fmt.Sprintf("bulk-%05d", i)
 		agentID := fmt.Sprintf("AGT-BULK-%05d", i)
 		if _, err := agentStmt.Exec(agentID, host, "Ubuntu 24.04", "0.5.1", "bulk-token-"+host,
-			"idle", "watching", 100, "", 0, "", nowS, nowS, 0, 1, ""); err != nil {
+			"idle", "watching", 100, "", 0, "", nowS, nowS, 0, 1, "", string(capabilityJSON)); err != nil {
 			tb.Fatalf("seed agent %s: %v", host, err)
 		}
 		fx.Hosts = append(fx.Hosts, host)
@@ -65,10 +67,11 @@ func seedBulkCampaignFixture(tb testing.TB, srv *Server, endpoints, actionsPer i
 	}
 	defer tx.Rollback()
 	nowS := srv.opts.Now().UTC().Format(time.RFC3339)
+	capabilityJSON, _ := json.Marshal(managedTestCapability("debian", "apt"))
 	agentStmt, err := tx.Prepare(`INSERT INTO agents
 		(id, host, os, version, token_hash, state, phase, percent, message, findings,
-		 last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+		 last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -94,7 +97,7 @@ func seedBulkCampaignFixture(tb testing.TB, srv *Server, endpoints, actionsPer i
 		host := fmt.Sprintf("bulk-%05d", i)
 		agentID := fmt.Sprintf("AGT-BULK-%05d", i)
 		if _, err := agentStmt.Exec(agentID, host, "Ubuntu 24.04", "0.5.1", "bulk-token-"+host,
-			"idle", "watching", 100, "", 0, "", nowS, nowS, 0, 1, ""); err != nil {
+			"idle", "watching", 100, "", 0, "", nowS, nowS, 0, 1, "", string(capabilityJSON)); err != nil {
 			tb.Fatalf("seed agent %s: %v", host, err)
 		}
 		fx.Hosts = append(fx.Hosts, host)

@@ -51,6 +51,7 @@ func TestReviewBulkFleetLookup300OneListAndMixedEligibility(t *testing.T) {
 	srv := newBulkCampaignServer(t)
 	now := srv.opts.Now().UTC()
 	nowS := now.Format(time.RFC3339)
+	capabilityJSON, _ := json.Marshal(managedTestCapability("debian", "apt"))
 	for i := 0; i < 300; i++ {
 		host := fmt.Sprintf("mix-%05d", i)
 		agentID := fmt.Sprintf("AGT-MIX-%05d", i)
@@ -66,10 +67,10 @@ func TestReviewBulkFleetLookup300OneListAndMixedEligibility(t *testing.T) {
 		if i < 30 || i >= 40 {
 			if _, err := srv.store.DB().Exec(`INSERT INTO agents
 				(id, host, os, version, token_hash, state, phase, percent, message, findings,
-				 last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch)
-				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+				 last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json)
+				VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 				agentID, host, "Ubuntu 24.04", "0.5.1", "mix-token-"+host, "idle", "watching", 100, "",
-				0, "", nowS, lastSeen.Format(time.RFC3339), revoked, managed, ""); err != nil {
+				0, "", nowS, lastSeen.Format(time.RFC3339), revoked, managed, "", string(capabilityJSON)); err != nil {
 				t.Fatal(err)
 			}
 		}

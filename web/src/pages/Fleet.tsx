@@ -171,6 +171,11 @@ export default function Fleet() {
             </>
           )}
           <p className="text-xs text-muted">{data.managed_note}</p>
+          <p className="text-xs text-subtle">
+            Managed patching is opt-in per endpoint and requires the explicit privileged service: run{" "}
+            <span className="mono">clanker-guard-agent managed-patching enable</span>, then install as root/administrator with{" "}
+            <span className="mono">clanker-guard-agent service install --managed</span>. Scan-only agents remain assessment-only.
+          </p>
         </CardBody>
       </Card>
 
@@ -226,6 +231,7 @@ export default function Fleet() {
                   <Th>Host</Th>
                   <Th>Agent</Th>
                   <Th>Status</Th>
+                  <Th>Managed patching</Th>
                   <Th>Activity</Th>
                   <Th>Last seen</Th>
                   <Th className="text-right">Findings</Th>
@@ -248,6 +254,26 @@ export default function Fleet() {
                     </Td>
                     <Td className="mono text-xs">{agent.id}</Td>
                     <Td>{agentStatus(agent)}</Td>
+                    <Td>
+                      {agent.revoked ? (
+                        <span className="text-xs text-subtle">—</span>
+                      ) : agent.managed_patch_ready ? (
+                        <span title={`Observed ${agent.patch_capability?.observed_at ?? "unknown"}`}>
+                          <Badge className="border-border bg-surface-2 text-muted">Ready</Badge>
+                          <span className="block text-xs text-subtle">
+                            {agent.patch_capability?.service_identity || "privileged service"}
+                            {agent.patch_capability?.adapter ? ` · ${agent.patch_capability.adapter}` : ""}
+                          </span>
+                        </span>
+                      ) : (
+                        <span title={agent.patch_capability?.blocked_reason || agent.managed_patch_blocked_reason || "unknown_status"}>
+                          <Badge className="border-border bg-surface-2 text-muted">Blocked</Badge>
+                          <span className="block text-xs text-subtle">
+                            {(agent.managed_patch_blocked_reason || agent.patch_capability?.blocked_reason || "unknown_status").replaceAll("_", " ")}
+                          </span>
+                        </span>
+                      )}
+                    </Td>
                     <Td>
                       <span className="text-xs text-muted">
                         {agent.revoked

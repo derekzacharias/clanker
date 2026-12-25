@@ -18,6 +18,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 )
 
@@ -234,19 +235,20 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		State           string `json:"state"`
-		Phase           string `json:"phase"`
-		Percent         int    `json:"percent"`
-		Message         string `json:"message"`
-		Findings        int    `json:"findings"`
-		TaskID          string `json:"task_id"`
-		Attempt         int    `json:"attempt"`
-		Heartbeat       bool   `json:"heartbeat"`
-		Probe           bool   `json:"probe"`
-		Version         string `json:"version"`
-		OS              string `json:"os"`
-		ManagedPatching bool   `json:"managed_patching"`
-		BootID          string `json:"boot_id"`
+		State           string                     `json:"state"`
+		Phase           string                     `json:"phase"`
+		Percent         int                        `json:"percent"`
+		Message         string                     `json:"message"`
+		Findings        int                        `json:"findings"`
+		TaskID          string                     `json:"task_id"`
+		Attempt         int                        `json:"attempt"`
+		Heartbeat       bool                       `json:"heartbeat"`
+		Probe           bool                       `json:"probe"`
+		Version         string                     `json:"version"`
+		OS              string                     `json:"os"`
+		ManagedPatching bool                       `json:"managed_patching"`
+		PatchCapability *patchwire.PatchCapability `json:"patch_capability"`
+		BootID          string                     `json:"boot_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -265,7 +267,7 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		TaskID: body.TaskID, Attempt: body.Attempt, Heartbeat: body.Heartbeat,
 		State: body.State, Phase: body.Phase, Percent: body.Percent,
 		Message: body.Message, Findings: body.Findings, Version: body.Version, OS: body.OS,
-		ManagedPatching: body.ManagedPatching,
+		ManagedPatching: body.ManagedPatching, PatchCapability: body.PatchCapability,
 	}); err != nil {
 		s.writeFleetError(w, err)
 		return
@@ -591,19 +593,28 @@ func (s *Server) writeFleetError(w http.ResponseWriter, err error) {
 //     unreachable (network or process), never "has not reported recently".
 func agentView(a fleet.Agent, now time.Time, watching bool, scanning bool) map[string]any {
 	view := map[string]any{
-		"id":                a.ID,
-		"host":              a.Host,
-		"os":                a.OS,
-		"version":           a.Version,
-		"state":             a.State,
-		"phase":             a.Phase,
-		"percent":           a.Percent,
-		"message":           a.Message,
-		"findings":          a.Findings,
-		"last_report_id":    a.LastReport,
-		"enrolled_at":       a.EnrolledAt.Format(time.RFC3339),
-		"revoked":           a.Revoked,
-		"managed_patching":  a.ManagedPatching,
+		"id":               a.ID,
+		"host":             a.Host,
+		"os":               a.OS,
+		"version":          a.Version,
+		"state":            a.State,
+		"phase":            a.Phase,
+		"percent":          a.Percent,
+		"message":          a.Message,
+		"findings":         a.Findings,
+		"last_report_id":   a.LastReport,
+		"enrolled_at":      a.EnrolledAt.Format(time.RFC3339),
+		"revoked":          a.Revoked,
+		"managed_patching": a.ManagedPatching,
+		"managed_patch_ready": func() bool {
+			ready, _ := agentPatchReadiness(a)
+			return ready
+		}(),
+		"managed_patch_blocked_reason": func() string {
+			_, reason := agentPatchReadiness(a)
+			return reason
+		}(),
+		"patch_capability":  a.PatchCapability,
 		"hostname_mismatch": a.HostnameMismatch,
 		"watching":          watching,
 		"online":            !a.Revoked && (watching || (a.Online(now) && (scanning || a.State == fleet.StateScanning || a.State == fleet.StateReporting))),

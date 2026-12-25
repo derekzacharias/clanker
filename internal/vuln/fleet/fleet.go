@@ -19,6 +19,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -94,6 +95,9 @@ type Agent struct {
 	// whose credential is enrolled under a different hostname. The credential
 	// stays bound to Host; the operator must revoke it and re-enroll the endpoint.
 	HostnameMismatch string `json:"hostname_mismatch,omitempty"`
+	// PatchCapability is the endpoint's advertised live patch readiness. Old
+	// agents omit it; nil is treated as assessment-only (old protocol).
+	PatchCapability *patchwire.PatchCapability `json:"patch_capability,omitempty"`
 
 	// hash is the stored credential hash, used only to verify proof of possession
 	// during re-enrollment. It is never serialised.
@@ -133,6 +137,9 @@ type Checkin struct {
 	// ManagedPatching is reported by the agent on ordinary check-ins. Old agents
 	// omit it, which keeps them read-only (false).
 	ManagedPatching bool
+	// PatchCapability is the endpoint's live capability document. Omitted or
+	// malformed capability is stored as empty and fails closed as old protocol.
+	PatchCapability *patchwire.PatchCapability
 }
 
 const schema = `
@@ -150,7 +157,8 @@ CREATE TABLE IF NOT EXISTS agents (
   last_report_id TEXT NOT NULL DEFAULT '',
   enrolled_at    TEXT NOT NULL,
   last_seen      TEXT,
-  revoked        INTEGER NOT NULL DEFAULT 0
+  revoked        INTEGER NOT NULL DEFAULT 0,
+  patch_capability_json TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token ON agents(token_hash);
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -244,6 +252,7 @@ func New(db *sql.DB) (*Store, error) {
 		`ALTER TABLE agent_tasks ADD COLUMN lease_expires_at TEXT`,
 		`ALTER TABLE agents ADD COLUMN managed_patching INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agents ADD COLUMN hostname_mismatch TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agents ADD COLUMN patch_capability_json TEXT NOT NULL DEFAULT ''`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate fleet schema: %w", err)
@@ -537,11 +546,12 @@ func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*A
 		lastSeen sql.NullString
 		revoked  int
 	)
+	var capabilityRaw string
 	err := q.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, token_hash FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json, token_hash FROM agents
 		WHERE lower(host) = lower(?) AND revoked = 0 ORDER BY enrolled_at DESC, id DESC LIMIT 1`, strings.TrimSpace(host)).
 		Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.HostnameMismatch, &a.hash)
+			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.HostnameMismatch, &capabilityRaw, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -555,6 +565,7 @@ func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*A
 		}
 	}
 	a.Revoked = revoked != 0
+	a.PatchCapability = decodePatchCapability(capabilityRaw)
 	return &a, nil
 }
 
@@ -579,16 +590,17 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		return Agent{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence, hostname_mismatch FROM agents WHERE token_hash = ?`,
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence, hostname_mismatch, patch_capability_json FROM agents WHERE token_hash = ?`,
 		hashToken(token))
 	var (
-		a        Agent
-		enrolled string
-		lastSeen sql.NullString
-		revoked  int
+		a             Agent
+		enrolled      string
+		lastSeen      sql.NullString
+		revoked       int
+		capabilityRaw string
 	)
 	if err := row.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence, &a.HostnameMismatch); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence, &a.HostnameMismatch, &capabilityRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -601,6 +613,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		}
 	}
 	a.Revoked = revoked != 0
+	a.PatchCapability = decodePatchCapability(capabilityRaw)
 	if a.Revoked {
 		return Agent{}, ErrRevoked
 	}
@@ -644,10 +657,12 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 		version = CASE WHEN ? <> '' THEN ? ELSE version END,
 		os = CASE WHEN ? <> '' THEN ? ELSE os END,
 		managed_patching = ?,
+		patch_capability_json = ?,
 		last_seen = ? WHERE id = ? AND revoked = 0`,
 		ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent), truncate(ci.Message, 500),
 		truncate(ci.Version, 64), truncate(ci.Version, 64),
 		truncate(ci.OS, 120), truncate(ci.OS, 120), boolInt(ci.ManagedPatching),
+		encodePatchCapability(ci.PatchCapability),
 		now.Format(time.RFC3339), agentID)
 	if err != nil {
 		return err
@@ -782,7 +797,7 @@ func (s *Store) ReleaseEnrollToken(ctx context.Context, token, usedBy string) er
 func (s *Store) List(ctx context.Context) ([]Agent, error) {
 	s.listCalls.Add(1)
 	rows, err := s.reader().QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json FROM agents
 		ORDER BY COALESCE(last_seen, enrolled_at) DESC`)
 	if err != nil {
 		return nil, err
@@ -802,7 +817,7 @@ func (s *Store) List(ctx context.Context) ([]Agent, error) {
 // Get returns one agent by id.
 func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
 	row := s.reader().QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch FROM agents WHERE id = ?`, id)
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json FROM agents WHERE id = ?`, id)
 	return scanAgent(row)
 }
 
@@ -933,8 +948,9 @@ func scanAgent(r rowScanner) (Agent, error) {
 		revoked  int
 	)
 	var managed int
+	var capabilityRaw string
 	if err := r.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed, &a.HostnameMismatch); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed, &a.HostnameMismatch, &capabilityRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -948,7 +964,32 @@ func scanAgent(r rowScanner) (Agent, error) {
 	}
 	a.Revoked = revoked != 0
 	a.ManagedPatching = managed != 0
+	a.PatchCapability = decodePatchCapability(capabilityRaw)
 	return a, nil
+}
+
+func decodePatchCapability(raw string) *patchwire.PatchCapability {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var cap patchwire.PatchCapability
+	if err := json.Unmarshal([]byte(raw), &cap); err != nil {
+		// Corrupt or untrusted capability fails closed as an absent capability.
+		return nil
+	}
+	return &cap
+}
+
+func encodePatchCapability(cap *patchwire.PatchCapability) string {
+	if cap == nil {
+		return ""
+	}
+	blob, err := json.Marshal(cap)
+	if err != nil {
+		return ""
+	}
+	return string(blob)
 }
 
 func randomToken() (string, error) {

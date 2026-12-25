@@ -312,10 +312,10 @@ func TestPatchCampaignsPaginationAndFiltering(t *testing.T) {
 		op := attemptRequestOperation(t, srv, actions[asset+"/openssl"])
 		cur = cur.Add(time.Second)
 		rec := request(t, srv.Handler(), "POST", "/api/patch/campaigns", fmt.Sprintf(`{
-			"name":"camp-%d","operation_ids":[%q],
+			"name":%q,"operation_ids":[%q],
 			"window_start":%q,"window_end":%q,
 			"max_concurrency":1,"canary_count":1,"reboot_policy":"manual","stop_on_failure":true
-		}`, i, op.ID, cur.Add(-time.Minute).Format(time.RFC3339), cur.Add(time.Hour).Format(time.RFC3339)), dash())
+		}`, []string{"zulu-one-alpha", "zulu-two-beta", "zulu-three-gamma"}[i], op.ID, cur.Add(-time.Minute).Format(time.RFC3339), cur.Add(time.Hour).Format(time.RFC3339)), dash())
 		if rec.Code != http.StatusCreated {
 			t.Fatalf("create campaign %d = %d: %s", i, rec.Code, rec.Body.String())
 		}
@@ -364,8 +364,8 @@ func TestPatchCampaignsPaginationAndFiltering(t *testing.T) {
 		t.Fatalf("newest campaign = %s, want %s", first.Items[0].Name, names[2])
 	}
 
-	filtered := getCampaigns(url.Values{"q": {"camp-1"}})
-	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Name != "camp-1" {
+	filtered := getCampaigns(url.Values{"q": {"zulu-two-beta"}})
+	if filtered.Total != 1 || len(filtered.Items) != 1 || filtered.Items[0].Name != "zulu-two-beta" {
 		t.Fatalf("campaign query = %+v", filtered)
 	}
 	empty := getCampaigns(url.Values{"state": {"completed"}})

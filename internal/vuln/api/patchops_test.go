@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 )
 
@@ -31,10 +32,40 @@ func managedPatchServer(t *testing.T, enabled bool) *Server {
 	return srv
 }
 
+// managedTestCapability builds a fully ready capability document for the
+// standard Debian/apt test endpoints. Individual capability tests construct
+// blocked or incompatible variants explicitly.
+func managedTestCapability(platform, manager string) patchwire.PatchCapability {
+	now := time.Now().UTC()
+	identity := patchwire.ServiceSystemdSystem
+	if platform == "windows" {
+		identity = patchwire.ServiceWindowsSystemTask
+	}
+	return patchwire.PatchCapability{
+		ProtocolVersion:     patchwire.CapabilityProtocolVersion,
+		ServiceIdentity:     identity,
+		Elevated:            true,
+		Platform:            platform,
+		Adapter:             manager,
+		AdapterVersion:      "1",
+		Service:             patchwire.OKCheck(now),
+		Privilege:           patchwire.OKCheck(now),
+		AdapterCheck:        patchwire.OKCheck(now),
+		SourceReachability:  patchwire.OKCheck(now),
+		UpdateDataFreshness: patchwire.OKCheck(now),
+		Ready:               true,
+		ObservedAt:          now,
+	}
+}
+
 func markManaged(t *testing.T, srv *Server, token string) {
 	t.Helper()
-	body := `{"state":"idle","percent":100,"message":"watching","managed_patching":true}`
-	rec := request(t, srv.Handler(), "POST", "/api/agents/checkin", body, agentHeaders(token))
+	cap := managedTestCapability("debian", "apt")
+	raw, _ := json.Marshal(map[string]any{
+		"state": "idle", "percent": 100, "message": "watching",
+		"managed_patching": true, "patch_capability": cap,
+	})
+	rec := request(t, srv.Handler(), "POST", "/api/agents/checkin", string(raw), agentHeaders(token))
 	if rec.Code != 204 {
 		t.Fatalf("managed checkin = %d: %s", rec.Code, rec.Body.String())
 	}

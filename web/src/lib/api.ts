@@ -772,7 +772,35 @@ export interface EnrolledAgent {
   revoked: boolean;
   /** Current machine hostname reported by an agent whose credential is bound to a different enrolled hostname. */
   hostname_mismatch?: string;
+  managed_patching?: boolean;
+  managed_patch_ready?: boolean;
+  managed_patch_blocked_reason?: string;
+  patch_capability?: PatchCapability;
   task?: AgentTask;
+}
+
+export interface PatchCapabilityCheck {
+  ok: boolean;
+  status: "ok" | "blocked" | "unknown";
+  reason?: string;
+  observed_at: string;
+}
+
+export interface PatchCapability {
+  protocol_version: number;
+  service_identity: string;
+  elevated: boolean;
+  platform: string;
+  adapter: string;
+  adapter_version: string;
+  service: PatchCapabilityCheck;
+  privilege: PatchCapabilityCheck;
+  adapter_check: PatchCapabilityCheck;
+  source_reachability: PatchCapabilityCheck;
+  update_data_freshness: PatchCapabilityCheck;
+  ready: boolean;
+  blocked_reason?: string;
+  observed_at: string;
 }
 
 export interface ScanTargetTask {
@@ -2180,6 +2208,9 @@ export interface FixPlanRow extends FixPlan {
   can_rescan: boolean;
   managed_supported?: boolean;
   agent_managed_patching?: boolean;
+  agent_patch_ready?: boolean;
+  agent_patch_blocked_reason?: string;
+  agent_patch_capability?: PatchCapability;
 }
 
 export interface FixPlanResponse {
@@ -2333,6 +2364,8 @@ export interface PatchStatus {
   reason: string;
   max_concurrency: number;
   participating_endpoints: number;
+  opted_in_endpoints?: number;
+  blocked_endpoints?: Record<string, number>;
   supported_kinds: string[];
   policy?: PatchPolicy;
 }

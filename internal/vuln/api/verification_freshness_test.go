@@ -213,6 +213,7 @@ func TestManagedRebootVerificationFlow(t *testing.T) {
 				checkinBody, _ := json.Marshal(map[string]any{
 					"state": "idle", "percent": 100, "message": "back after reboot",
 					"managed_patching": true, "boot_id": newBoot,
+					"patch_capability": managedTestCapability("debian", "apt"),
 				})
 				if rec := request(t, srv.Handler(), "POST", "/api/agents/checkin", string(checkinBody), agentHeaders(token)); rec.Code != http.StatusNoContent {
 					t.Fatalf("post-boot checkin = %d: %s", rec.Code, rec.Body.String())

@@ -930,13 +930,12 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 		if op.State != StateAwaitingApproval {
 			return Campaign{}, fmt.Errorf("%w: operation %s is %s", ErrOperationNotApproved, id, op.State)
 		}
-		var revoked, managed int
-		aerr := tx.QueryRowContext(ctx, `SELECT revoked, managed_patching FROM agents WHERE id = ?`, op.AgentID).Scan(&revoked, &managed)
-		if errors.Is(aerr, sql.ErrNoRows) || revoked != 0 || managed == 0 {
-			return Campaign{}, fmt.Errorf("%w: endpoint %s is not an eligible managed-patching endpoint", ErrInvalidApproval, op.Asset)
-		}
+		capReason, aerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager)
 		if aerr != nil {
 			return Campaign{}, aerr
+		}
+		if capReason != "" {
+			return Campaign{}, fmt.Errorf("%w: endpoint %s is not an eligible managed-patching endpoint (%s)", ErrInvalidApproval, op.Asset, capReason)
 		}
 		opsByID[id] = op
 	}
@@ -1143,9 +1142,10 @@ func (s *Store) ListCampaigns(ctx context.Context, limit int) ([]Campaign, error
 // agentPatchCapabilityProblemTx re-reads the current endpoint agent row and
 // returns the operator-visible reason when the endpoint may no longer receive
 // managed patch work. It never uses a cached fleet snapshot.
-func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID string) (string, error) {
+func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID, platform, manager string) (string, error) {
 	var revoked, managed int
-	err := q.QueryRowContext(ctx, `SELECT revoked, managed_patching FROM agents WHERE id = ?`, agentID).Scan(&revoked, &managed)
+	var capRaw string
+	err := q.QueryRowContext(ctx, `SELECT revoked, managed_patching, patch_capability_json FROM agents WHERE id = ?`, agentID).Scan(&revoked, &managed, &capRaw)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "endpoint agent is not enrolled", nil
 	}
@@ -1158,11 +1158,24 @@ func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID strin
 	if managed == 0 {
 		return "endpoint has not explicitly enabled managed patching", nil
 	}
+	var cap *patchwire.PatchCapability
+	if raw := strings.TrimSpace(capRaw); raw != "" {
+		var parsed patchwire.PatchCapability
+		if json.Unmarshal([]byte(raw), &parsed) == nil {
+			cap = &parsed
+		}
+	}
+	if ok, reason := patchwire.CapabilityEligibility(cap, platform, manager); !ok {
+		if reason == "" {
+			reason = patchwire.BlockedReasonUnknownStatus
+		}
+		return "endpoint managed patch capability unavailable: " + reason, nil
+	}
 	return "", nil
 }
 
-func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID string, now time.Time) (bool, string, error) {
-	if reason, err := agentPatchCapabilityProblemTx(ctx, q, agentID); err != nil || reason != "" {
+func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID, platform, manager string, now time.Time) (bool, string, error) {
+	if reason, err := agentPatchCapabilityProblemTx(ctx, q, agentID, platform, manager); err != nil || reason != "" {
 		return false, reason, err
 	}
 	var pending int
@@ -1465,7 +1478,7 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 			return nil, markOperationFailedTx(ctx, tx, op.ID, "no open findings remain for this action", now)
 		}
 	}
-	ok, reason, err := s.agentCanReceivePatchTx(ctx, tx, op.AgentID, now)
+	ok, reason, err := s.agentCanReceivePatchTx(ctx, tx, op.AgentID, op.Platform, op.Manager, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1570,7 +1583,7 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 			}
 			continue
 		}
-		if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID); cerr != nil {
+		if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager); cerr != nil {
 			return nil, cerr
 		} else if capReason != "" {
 			if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateFailed, capReason, now); err != nil {
@@ -1926,7 +1939,7 @@ func (s *Store) AuthorizeClaim(ctx context.Context, taskID string, now time.Time
 	if !ok {
 		return deny(state, reason)
 	}
-	if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID); cerr != nil {
+	if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager); cerr != nil {
 		return Operation{}, cerr
 	} else if capReason != "" {
 		return deny(StateFailed, capReason)
@@ -2466,19 +2479,12 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 		}
 	}
 	// Recheck endpoint eligibility/role before authorizing another attempt.
-	var revoked, managed int
-	err = tx.QueryRowContext(ctx, `SELECT revoked, managed_patching FROM agents WHERE id = ?`, op.AgentID).Scan(&revoked, &managed)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Operation{}, fmt.Errorf("%w: endpoint agent is no longer enrolled", ErrNotRetryable)
+	capReason, capErr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager)
+	if capErr != nil {
+		return Operation{}, capErr
 	}
-	if err != nil {
-		return Operation{}, err
-	}
-	if revoked != 0 {
-		return Operation{}, fmt.Errorf("%w: endpoint agent is revoked", ErrNotRetryable)
-	}
-	if managed == 0 {
-		return Operation{}, fmt.Errorf("%w: endpoint has not enabled managed patching", ErrNotRetryable)
+	if capReason != "" {
+		return Operation{}, fmt.Errorf("%w: %s", ErrNotRetryable, capReason)
 	}
 	// Only retry when there is still open remediation work for this action.
 	if op.ActionID != "" {

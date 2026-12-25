@@ -97,6 +97,24 @@ func cmdDoctor(args []string) int {
 		checks = append(checks, check{"service", "fail", fmt.Sprintf("installed but not running (%s); run: clanker-guard-agent service start", st.Platform)})
 	}
 
+	// Patch capability checks are read-only diagnostics: scan-only endpoints keep
+	// working, while managed opt-in endpoints see exactly which prerequisite is
+	// missing (service identity, privilege, adapter, source or freshness).
+	cap := watchPatchCapability(ctx, cfg, "")
+	if !cfg.ManagedPatching {
+		checks = append(checks, check{"managed patching", "warn", "disabled on this endpoint (scan-only; agent_opt_out)"})
+	} else if cap.Ready {
+		checks = append(checks, check{"managed patching", "ok", fmt.Sprintf("ready via %s (%s/%s, observed %s)", cap.ServiceIdentity, cap.Adapter, cap.AdapterVersion, cap.ObservedAt.UTC().Format(time.RFC3339))})
+	} else {
+		checks = append(checks, check{"managed patching", "warn", fmt.Sprintf("blocked: %s (service=%s privileged=%v source=%s freshness=%s observed=%s)",
+			cap.BlockedReason, cap.ServiceIdentity, cap.Elevated, cap.SourceReachability.Status, cap.UpdateDataFreshness.Status, cap.ObservedAt.UTC().Format(time.RFC3339))})
+	}
+	if cfg.ManagedPatching && cap.Ready {
+		checks = append(checks, check{"patch service", "ok", fmt.Sprintf("%s privileged=%v", cap.ServiceIdentity, cap.Elevated)})
+	} else if cfg.ManagedPatching {
+		checks = append(checks, check{"patch service", "warn", fmt.Sprintf("%s privileged=%v; install with: clanker-guard-agent service install --managed", cap.ServiceIdentity, cap.Elevated)})
+	}
+
 	// The cache directory must be writable: the scan stores intelligence there.
 	cacheDir := filepath.Dir(scan.DefaultCachePath())
 	if err := os.MkdirAll(cacheDir, 0o700); err != nil {

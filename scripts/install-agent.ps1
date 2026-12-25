@@ -19,6 +19,9 @@
 #     older than a week.
 #   * The bin directory is added to the user PATH so `clanker-guard-agent ...`
 #     works in new shells (-NoPath opts out).
+#   * -Managed explicitly installs the privileged SYSTEM machine task (requires an
+#     elevated PowerShell session and prior managed-patching opt-in); it never
+#     auto-elevates an existing scan-only installation.
 #   * Uninstall with: clanker-guard-agent uninstall --yes
 
 [CmdletBinding()]
@@ -34,6 +37,7 @@ param(
     [switch]$NoScan,
     [switch]$Watch,
     [switch]$NoService,
+    [switch]$Managed,
     [switch]$NoPath
 )
 
@@ -41,6 +45,13 @@ $ErrorActionPreference = "Stop"
 
 if (-not $Version) {
     throw "A release version is required: -Version 0.1.0 (or set CLANKER_GUARD_VERSION)"
+}
+if ($Managed) {
+    if ($NoService -or $Watch) { throw "-Managed requires the installed background service (remove -NoService/-Watch)" }
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+        throw "-Managed installs the privileged SYSTEM machine task and requires an elevated PowerShell session"
+    }
 }
 
 $arch = switch ($env:PROCESSOR_ARCHITECTURE) {
@@ -100,6 +111,9 @@ function Complete-AgentInstall {
         $report = $true
     }
 
+    $serviceArgs = @("service", "install")
+    if ($Managed) { $serviceArgs += "--managed" }
+
     if ($Watch -and -not $report) {
         throw "-Watch needs -Server and -EnrollToken (the agent must be enrolled to receive scans)"
     }
@@ -107,7 +121,7 @@ function Complete-AgentInstall {
     if ($installService) {
         Write-Host ""
         Write-Stage "installing the background service"
-        & $dest service install
+        & $dest @serviceArgs
         if ($LASTEXITCODE -ne 0) {
             throw "the agent is enrolled but the background service could not be installed"
         }
@@ -140,7 +154,7 @@ function Complete-AgentInstall {
             } else {
                 Write-Host "installing the background service for the updated agent"
             }
-            & $dest service install
+            & $dest @serviceArgs
             if ($LASTEXITCODE -ne 0) {
                 Write-Warning "the agent was updated but the background service could not be restarted"
             } else {

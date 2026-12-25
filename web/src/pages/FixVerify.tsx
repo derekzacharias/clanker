@@ -18,6 +18,33 @@ import { useUrlState } from "../lib/useUrlState";
 import { PageHeader } from "../components/PageHeader";
 import { PlanPreview } from "../components/PlanPreview";
 import { ManagedDeployments, ManagedRequestModal, PatchAutomationPanel, PatchCampaignModal } from "../components/ManagedDeployments";
+
+function patchBlockedLabel(reason?: string): string {
+  switch (reason) {
+    case "agent_opt_out":
+    case "endpoint_not_opted_in":
+      return "Agent opt-in required";
+    case "old_agent_protocol":
+      return "Agent upgrade required";
+    case "missing_privilege":
+    case "service_not_privileged":
+      return "Privileged service required";
+    case "unsupported_os":
+    case "unsupported_manager":
+      return "Unsupported platform";
+    case "stale_source":
+    case "source_unreachable":
+    case "stale_update_data":
+    case "unavailable_update":
+      return "Update source unavailable";
+    case "pending_conflict":
+      return "Patch conflict pending";
+    case "patch_disabled_server":
+      return "Server managed patching disabled";
+    default:
+      return "Patch capability blocked";
+  }
+}
 import Ownership from "./Ownership";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -543,8 +570,11 @@ function FixPlanTab({
                     </Button>
                   ) : null}
                   {row.readiness === "ready" && managed?.enabled && row.managed_supported && row.can_rescan && !row.agent_managed_patching ? (
-                    <Badge className="border-border bg-surface-2 text-muted" title="Run clanker-guard-agent managed-patching enable on this endpoint and restart its service.">
-                      Agent opt-in required
+                    <Badge
+                      className="border-border bg-surface-2 text-muted"
+                      title={row.agent_patch_blocked_reason || "Run clanker-guard-agent managed-patching enable and install the privileged managed service on this endpoint."}
+                    >
+                      {patchBlockedLabel(row.agent_patch_blocked_reason)}
                     </Badge>
                   ) : null}
                   <Button variant="secondary" size="sm" onClick={() => setDetailId(row.action_id)}>
@@ -660,7 +690,15 @@ function FixPlanTab({
                     </>
                   ) : managed?.enabled && row.managed_supported && row.can_rescan && !row.agent_managed_patching ? (
                     <>
-                      <span className="text-fg">Run clanker-guard-agent managed-patching enable on this endpoint, or apply manually under Review &amp; commands.</span>
+                      <span className="text-fg">
+                        {row.agent_patch_blocked_reason === "old_agent_protocol"
+                          ? "Upgrade the agent to advertise a compatible patch capability, or apply manually under Review & commands."
+                          : row.agent_patch_blocked_reason === "missing_privilege" || row.agent_patch_blocked_reason === "service_not_privileged"
+                            ? "Install the privileged managed service (service install --managed) on this endpoint, or apply manually under Review & commands."
+                            : row.agent_patch_blocked_reason && row.agent_patch_blocked_reason !== "agent_opt_out" && row.agent_patch_blocked_reason !== "endpoint_not_opted_in"
+                              ? `Resolve ${row.agent_patch_blocked_reason.replaceAll("_", " ")} on this endpoint, or apply manually under Review & commands.`
+                              : "Run clanker-guard-agent managed-patching enable on this endpoint, or apply manually under Review & commands."}
+                      </span>
                     </>
                   ) : (
                     <>

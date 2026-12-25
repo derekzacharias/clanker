@@ -32,6 +32,7 @@ func cmdWatch(args []string) int {
 	configPath := fs.String("config", "", "agent enrollment config path")
 	lockWait := fs.Duration("lock-wait", 0, "wait up to this long for a previous watcher to exit before giving up")
 	managedPatching := fs.Bool("managed-patching", false, "explicitly enable administrator-approved managed patch operations on this endpoint")
+	serviceIdentity := fs.String("service-identity", "", "service identity passed by the installed system unit/task (systemd-system or windows-system-task)")
 	if err := fs.Parse(args); err != nil {
 		return 3
 	}
@@ -103,13 +104,14 @@ func cmdWatch(args []string) int {
 	// cannot prevent the watcher from establishing contact.
 
 	ctx := context.Background()
+	capability := watchPatchCapability(ctx, cfg, *serviceIdentity)
 	// Announce the running version as soon as the watcher starts, before
 	// claiming work. An upgrade then shows the new version on the dashboard
 	// immediately even when a scan is already queued; if the server is
 	// unreachable the claim loop retries the announcement later.
 	versionAnnounced := false
 	announceCtx, announceCancel := context.WithTimeout(ctx, 10*time.Second)
-	if err := client.Checkin(announceCtx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching}); err == nil {
+	if err := client.Checkin(announceCtx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching, PatchCapability: &capability}); err == nil {
 		versionAnnounced = true
 	} else {
 		var hostChanged *agent.HostnameChangedError
@@ -188,7 +190,7 @@ func cmdWatch(args []string) int {
 		// Fallback announcement when the startup check-in failed because the
 		// server was unreachable: retry once the claim loop reconnects.
 		if !versionAnnounced && task == nil {
-			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching}); err == nil {
+			if err := client.Checkin(ctx, agent.Status{State: "idle", Phase: "idle", Percent: 100, Message: "watching for work", Version: version, ManagedPatching: cfg.ManagedPatching, PatchCapability: &capability}); err == nil {
 				versionAnnounced = true
 			} else {
 				var hostChanged *agent.HostnameChangedError
@@ -204,7 +206,7 @@ func cmdWatch(args []string) int {
 			// A task runs under a deadline so no single scan or download can
 			// wedge the loop: the endpoint always comes back for work.
 			taskCtx, cancel := context.WithTimeout(ctx, maxTaskDuration)
-			runTask(taskCtx, cfg, task, *configPath)
+			runTaskWithIdentity(taskCtx, cfg, task, *configPath, *serviceIdentity)
 			cancel()
 			if *once {
 				if err := flushPending(*configPath); err != nil {
@@ -303,8 +305,12 @@ var (
 // uploaded even when the scan was incomplete, so partial evidence is kept, but
 // the task only succeeds when the stored report declares complete coverage.
 func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
+	runTaskWithIdentity(ctx, cfg, task, configPath, "")
+}
+
+func runTaskWithIdentity(ctx context.Context, cfg agent.Config, task *agent.Task, configPath, serviceIdentity string) {
 	if task.Kind == "patch" {
-		runPatchTask(ctx, cfg, task, configPath)
+		runPatchTaskWithIdentity(ctx, cfg, task, configPath, serviceIdentity)
 		return
 	}
 	agent.AppendLog("task %s: starting scan", task.ID)
@@ -364,6 +370,10 @@ func runTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath
 // The endpoint must report managed-patching participation; otherwise the task
 // is refused and reported failed without running any command.
 func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
+	runPatchTaskWithIdentity(ctx, cfg, task, configPath, "")
+}
+
+func runPatchTaskWithIdentity(ctx context.Context, cfg agent.Config, task *agent.Task, configPath, serviceIdentity string) {
 	client := agent.New(cfg.Server, cfg.Token)
 	result := patchwire.Result{OperationID: "", TaskID: task.ID, Attempt: task.Attempts, Status: "failed", CompletedAt: time.Now().UTC()}
 	outcomes, qerr := agent.OpenPatchOutcomeQueue(agent.PatchOutcomeQueuePath(configPath))
@@ -446,7 +456,14 @@ func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, confi
 			}
 		}
 	}()
-	res := agent.RunPatchOperation(ctx, op, agent.PatchOptions{ExpectedAgentID: cfg.AgentID})
+	res := agent.RunPatchOperation(ctx, op, agent.PatchOptions{
+		ExpectedAgentID: cfg.AgentID,
+		CapabilityProbe: func(probeCtx context.Context, _ patchwire.Operation) patchwire.PatchCapability {
+			// Always re-probe immediately before an installer runs; a stale
+			// check-in capability is never sufficient authorization.
+			return watchPatchCapability(probeCtx, cfg, serviceIdentity)
+		},
+	})
 	res.OperationID, res.AttemptID, res.TaskID, res.Attempt = op.ID, op.AttemptID, task.ID, task.Attempts
 	if res.CompletedAt.IsZero() {
 		res.CompletedAt = time.Now().UTC()
