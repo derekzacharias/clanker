@@ -610,6 +610,10 @@ type Report struct {
 	// WindowsDiagnostics is present for Windows assessments and explains build,
 	// update and advisory evidence plus exclusion reasons.
 	WindowsDiagnostics *WindowsDiagnostics `json:"windows_diagnostics,omitempty"`
+	// UpdateObservations is the additive typed available-update evidence block.
+	// Reports from older agents omit it; the server treats absence as unknown,
+	// never as a clean fresh snapshot.
+	UpdateObservations []UpdateSnapshot `json:"update_observations,omitempty"`
 }
 
 // Delta compares this run with a previous one.

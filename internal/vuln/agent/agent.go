@@ -48,7 +48,7 @@ const ProtocolVersion = 1
 // Capabilities lists optional protocol behaviours implemented by this build.
 // The server may ignore unknown capabilities; the header is diagnostic and
 // lets operators see what an endpoint supports.
-const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching,hostname-reporting"
+const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching,hostname-reporting,update-refresh"
 
 // Config is the on-disk enrollment. Token is a per-agent bearer credential.
 type Config struct {
@@ -239,6 +239,7 @@ type Status struct {
 	OS              string                     `json:"os,omitempty"`
 	ManagedPatching bool                       `json:"managed_patching,omitempty"`
 	PatchCapability *patchwire.PatchCapability `json:"patch_capability,omitempty"`
+	Capabilities    []string                   `json:"capabilities,omitempty"`
 	BootID          string                     `json:"boot_id,omitempty"`
 }
 
@@ -299,6 +300,9 @@ func (c *Client) Enroll(ctx context.Context, enrollToken, host, osName, version 
 func (c *Client) Checkin(ctx context.Context, st Status) error {
 	if strings.TrimSpace(st.BootID) == "" {
 		st.BootID = HostBootID()
+	}
+	if len(st.Capabilities) == 0 {
+		st.Capabilities = strings.Split(Capabilities, ",")
 	}
 	return c.post(ctx, "/api/agents/checkin", st, nil, nil)
 }

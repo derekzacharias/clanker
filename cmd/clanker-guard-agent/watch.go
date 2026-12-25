@@ -313,8 +313,18 @@ func runTaskWithIdentity(ctx context.Context, cfg agent.Config, task *agent.Task
 		runPatchTaskWithIdentity(ctx, cfg, task, configPath, serviceIdentity)
 		return
 	}
-	agent.AppendLog("task %s: starting scan", task.ID)
-	fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
+	if task.Kind == "update_refresh" {
+		// Prompt 15 defines the read-only refresh channel. Until native source
+		// adapters (Prompts 16-18) populate typed update observations, the
+		// refresh runs the existing read-only assessment and reports honestly
+		// (the server records an unknown/unsupported update source rather than
+		// treating absence as a clean snapshot).
+		agent.AppendLog("task %s: starting read-only update refresh", task.ID)
+		fmt.Fprintf(os.Stderr, "task %s: running read-only update refresh\n", task.ID)
+	} else {
+		agent.AppendLog("task %s: starting scan", task.ID)
+		fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
+	}
 	client := agent.New(cfg.Server, cfg.Token)
 	rep, err := startReporting(configPath, false)
 	if err != nil || rep == nil || rep.cfg.AgentID != cfg.AgentID || rep.cfg.Server != cfg.Server {

@@ -779,6 +779,129 @@ export interface EnrolledAgent {
   task?: AgentTask;
 }
 
+
+export interface UpdateSourceState {
+  endpoint_id: string;
+  host: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  freshness?: string;
+  provider: string;
+  platform: string;
+  source: string;
+  status: "fresh_complete" | "partial" | "stale" | "unsupported" | "unreachable" | "unknown";
+  reason?: string;
+  fresh: boolean;
+  fresh_complete: boolean;
+  observed_at: string;
+  metadata_time?: string;
+  report_id?: string;
+  task_id?: string;
+  task_attempt?: number;
+  sequence?: number;
+  boot_id?: string;
+  candidate_count: number;
+}
+
+export interface UpdateObservation {
+  catalog_id: string;
+  provider: string;
+  platform: string;
+  source: string;
+  endpoint_id: string;
+  host: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  source_status: string;
+  freshness?: string;
+  state: string;
+  installed_version?: string;
+  offered_version?: string;
+  applicability?: string;
+  expected_restart?: boolean;
+  observed_at: string;
+  report_id?: string;
+  task_id?: string;
+  task_attempt?: number;
+  sequence?: number;
+  boot_id?: string;
+  superseded_by?: string[];
+  cves?: string[];
+  eligible_for_deployment: boolean;
+  blocked_reason?: string;
+}
+
+export interface UpdateCatalogItem {
+  id: string;
+  identity_key: string;
+  provider: string;
+  platform: string;
+  update_id: string;
+  revision?: string;
+  package_name?: string;
+  architecture?: string;
+  kb?: string;
+  target_version?: string;
+  target_build?: string;
+  title?: string;
+  vendor?: string;
+  classifications?: string[];
+  severity: string;
+  release_date?: string;
+  source?: string;
+  metadata_time?: string;
+  supersedes?: string[];
+  superseded_by?: string[];
+  cves?: string[];
+  first_seen: string;
+  last_seen: string;
+  endpoint_count: number;
+  fresh_endpoint_count: number;
+  deployable_endpoint_count: number;
+  state_counts: Record<string, number>;
+  source_status_counts: Record<string, number>;
+  endpoints?: string[];
+  operating_systems?: string[];
+  deployable: boolean;
+  observations?: UpdateObservation[];
+}
+
+export interface UpdateCatalogListResponse {
+  items: UpdateCatalogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  counts: {
+    updates: number;
+    endpoints: number;
+    observations: number;
+    cves: number;
+    by_severity: Record<string, number>;
+    by_state: Record<string, number>;
+    by_source_status: Record<string, number>;
+  };
+  generated: string;
+}
+
+export interface EndpointUpdatesResponse {
+  endpoint_id: string;
+  host: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  status: string;
+  sources: UpdateSourceState[];
+  items: UpdateObservation[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  state_counts: Record<string, number>;
+  source_status_counts: Record<string, number>;
+  counts: Record<string, unknown>;
+  generated: string;
+}
+
 export interface PatchCapabilityCheck {
   ok: boolean;
   status: "ok" | "blocked" | "unknown";
@@ -1468,6 +1591,19 @@ export const api = {
     request<{ receipt: VerificationReceipt }>(`/api/fix-verify/receipts/${encodeURIComponent(id)}`),
   fixVerifyExceptions: () => request<FixVerifyExceptions>("/api/fix-verify/exceptions"),
 
+  updates: (params?: Record<string, string | number | boolean | undefined>) =>
+    request<UpdateCatalogListResponse>(`/api/updates${qs(params ?? {})}`),
+  update: (id: string) => request<UpdateCatalogItem & { item: UpdateCatalogItem }>(`/api/updates/${encodeURIComponent(id)}`),
+  endpointUpdates: (asset: string, params?: Record<string, string | number | boolean | undefined>) =>
+    request<EndpointUpdatesResponse>(`/api/updates/endpoints/${encodeURIComponent(asset)}${qs(params ?? {})}`),
+  requestAgentUpdateRefresh: (agentId: string, force = false) =>
+    request<{ task: AgentTask; created: boolean }>(`/api/agents/${encodeURIComponent(agentId)}/update-refresh`, {
+      method: "POST", body: JSON.stringify({ force }),
+    }),
+  requestUpdatesRefresh: (body: { agent_ids?: string[]; asset?: string; group?: string; force?: boolean }) =>
+    request<{ requested: number; created: number; existing: number; tasks: AgentTask[]; skipped: Record<string, number> }>("/api/updates/refresh", {
+      method: "POST", body: JSON.stringify(body),
+    }),
   patchStatus: () => request<PatchStatus>("/api/patch/status"),
   patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
   savePatchPolicy: (policy: PatchPolicy) =>

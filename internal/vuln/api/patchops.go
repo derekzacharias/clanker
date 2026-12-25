@@ -1086,6 +1086,7 @@ func (s *Server) handleAgentPatchResult(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	s.runPatchQueue(r.Context())
+	s.scheduleUpdateRefreshForAgent(r.Context(), ag.ID, "install")
 	updated, gerr := s.patchops.GetOperation(r.Context(), op.ID)
 	if gerr == nil {
 		op = updated
@@ -1121,6 +1122,9 @@ func (s *Server) handleAgentBoot(ctx context.Context, agentID, bootID string) {
 		}
 		s.presence.notify(agentID, task)
 		s.log.Info("post-boot verification queued", "operation", op.ID, "attempt", op.AttemptID, "task", task.ID, "boot_id", bootID)
+	}
+	if len(ops) > 0 {
+		s.scheduleUpdateRefreshForAgent(ctx, agentID, "boot")
 	}
 }
 

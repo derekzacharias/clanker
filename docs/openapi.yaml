@@ -43,7 +43,7 @@ paths:
       responses: { "200": { description: ScanList } }
   /api/agents:
     get:
-      summary: Fleet enrollment, install commands and endpoint inventory (patch_capability, managed_patch_ready, managed_patch_blocked_reason)
+      summary: Fleet enrollment, install commands and endpoint inventory (patch_capability, managed_patch_ready, managed_patch_blocked_reason, capabilities)
       responses: { "200": { description: AgentsResponse } }
   /api/scan-targets:
     get:
@@ -197,6 +197,48 @@ paths:
       responses:
         "201": { description: PatchOperation awaiting administrator approval }
         "409": { description: Managed execution disabled/unsupported or endpoint not opted in }
+  /api/updates:
+    get:
+      summary: Deduplicated offered updates across endpoints with accurate paginated totals, aggregate counts and filters (q, os, platform, vendor, classification, severity, source, group, state, source_status, page, page_size)
+      responses:
+        "200": { description: "UpdateCatalogListResponse (items, total, page, page_size, pages, counts, generated); default state=offered" }
+        "400": { description: Invalid pagination }
+  /api/updates/refresh:
+    post:
+      summary: Request read-only update refresh tasks for capable active agents (agent_ids, asset, group, force); never creates install/patch tasks
+      responses:
+        "200": { description: Requested/created/existing refresh tasks and skipped capability/cooldown counts }
+  /api/updates/endpoints/{asset}:
+    get:
+      parameters:
+        - { name: asset, in: path, required: true, schema: { type: string } }
+        - { name: state, in: query, description: "offered (default), all, hidden, excluded, superseded, superseded_by, installed, unknown", schema: { type: string } }
+        - { name: source_status, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      summary: Endpoint offered-update/missing list with per-source freshness status, provenance, state counts and read-only eligibility
+      responses:
+        "200": { description: "EndpointUpdatesResult (sources, items, total, counts, state_counts); old agents without observations report status unknown" }
+        "404": { description: Unknown endpoint with no observations or enrolled agent }
+  /api/assets/{host}/updates:
+    get:
+      parameters: [{ name: host, in: path, required: true, schema: { type: string } }]
+      summary: Alias of /api/updates/endpoints/{asset}
+      responses: { "200": { description: EndpointUpdatesResult } }
+  /api/updates/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Update catalog item with all endpoint observations, CVE linkage, source statuses and supersedence evidence
+      responses: { "200": { description: "UpdateCatalogItem plus nested item alias" }, "404": { description: Update not found } }
+  /api/agents/{id}/update-refresh:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Queue one read-only update refresh task for a capable agent (one concurrent; bounded cadence/backoff unless force)
+      responses:
+        "202": { description: Refresh task created }
+        "200": { description: Existing queued/running refresh task returned }
+        "409": { description: Agent lacks update-refresh capability or is revoked }
+        "429": { description: Update refresh cadence/backoff cooldown with next_allowed_at }
   /api/patch/status:
     get:
       summary: Managed execution feature state, limits, policy defaults, capability-ready participating_endpoints, opted_in_endpoints and blocked_endpoints counts

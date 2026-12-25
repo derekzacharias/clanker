@@ -34,6 +34,7 @@ import (
 	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
+	"github.com/bgdnvk/clanker/internal/vuln/updates"
 )
 
 // DefaultRetentionDays bounds raw historical assessment storage by default.
@@ -160,6 +161,8 @@ type Server struct {
 	remediate *remediate.Store
 	// patchops owns authorized managed patch operations and deployment campaigns.
 	patchops *patchops.Store
+	// updates owns the normalized available-update catalog/observations.
+	updates *updates.Store
 	// fixPlanCache memoizes the unfiltered Fix Plan summary keyed by the
 	// remediation trigger version and analyst overlay hash.
 	fixPlanCache fixPlanCache
@@ -302,6 +305,12 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise managed patch store: %w", err)
 	}
 	s.patchops = patchStore
+	updateStore, err := updates.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise update domain: %w", err)
+	}
+	s.updates = updateStore
 	if !opts.EnableManagedPatchExecution {
 		if n, derr := patchStore.FailPendingOnDisabled(context.Background(), "managed endpoint patch execution is disabled on this server"); derr != nil {
 			s.log.Warn("could not cancel queued managed operations while disabled", "err", derr)
@@ -364,6 +373,7 @@ func New(opts Options) (*Server, error) {
 	// depend on somebody remembering to click something.
 	s.startMaintenance()
 	s.startPatchScheduler()
+	s.startUpdateRefreshScheduler()
 	// Vulnerability intelligence refreshes itself on a schedule; the same jobs nobody
 	// remembers to run by hand.
 	s.startIntelligenceSync()
@@ -485,6 +495,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fix-verify/receipts", s.handleFixVerifyReceipts)
 	s.mux.HandleFunc("GET /api/fix-verify/receipts/{id}", s.handleFixVerifyReceipt)
 	s.mux.HandleFunc("GET /api/fix-verify/exceptions", s.handleFixVerifyExceptions)
+
+	// Normalized available-update domain and read-only refresh requests.
+	s.mux.HandleFunc("GET /api/updates", s.handleUpdatesList)
+	s.mux.HandleFunc("GET /api/updates/endpoints/{asset}", s.handleEndpointUpdates)
+	s.mux.HandleFunc("GET /api/updates/{id}", s.handleUpdateDetail)
+	s.mux.HandleFunc("POST /api/updates/refresh", s.handleUpdatesRefresh)
+	s.mux.HandleFunc("POST /api/agents/{id}/update-refresh", s.handleAgentUpdateRefresh)
+	s.mux.HandleFunc("GET /api/assets/{host}/updates", s.handleEndpointUpdates)
 
 	// Managed endpoint patch operations (disabled by default; admin approval and
 	// explicit endpoint participation are required even when enabled).

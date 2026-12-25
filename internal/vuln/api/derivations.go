@@ -72,6 +72,11 @@ func (s *Server) processReportDerivationLocked(ctx context.Context, reportID, sn
 	if _, _, derr := s.deriveReport(ctx, rep, snapshotSource); derr != nil {
 		return s.failDerivation(ctx, reportID, derr)
 	}
+	if s.updates != nil {
+		if uerr := s.updates.ApplyReport(ctx, rep, rec); uerr != nil {
+			return s.failDerivation(ctx, reportID, uerr)
+		}
+	}
 	if err := s.store.MarkReportDerivationDone(ctx, reportID); err != nil {
 		s.log.Warn("mark report derivation done", "report", reportID, "err", err)
 	}

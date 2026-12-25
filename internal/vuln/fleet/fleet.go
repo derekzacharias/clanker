@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -98,6 +99,9 @@ type Agent struct {
 	// PatchCapability is the endpoint's advertised live patch readiness. Old
 	// agents omit it; nil is treated as assessment-only (old protocol).
 	PatchCapability *patchwire.PatchCapability `json:"patch_capability,omitempty"`
+	// Capabilities is the optional protocol capability list reported by the
+	// agent (old agents omit it and remain assessment-only/unknown).
+	Capabilities []string `json:"capabilities,omitempty"`
 
 	// hash is the stored credential hash, used only to verify proof of possession
 	// during re-enrollment. It is never serialised.
@@ -140,6 +144,7 @@ type Checkin struct {
 	// PatchCapability is the endpoint's live capability document. Omitted or
 	// malformed capability is stored as empty and fails closed as old protocol.
 	PatchCapability *patchwire.PatchCapability
+	Capabilities    []string
 }
 
 const schema = `
@@ -158,7 +163,8 @@ CREATE TABLE IF NOT EXISTS agents (
   enrolled_at    TEXT NOT NULL,
   last_seen      TEXT,
   revoked        INTEGER NOT NULL DEFAULT 0,
-  patch_capability_json TEXT NOT NULL DEFAULT ''
+  patch_capability_json TEXT NOT NULL DEFAULT '',
+  capabilities_json TEXT NOT NULL DEFAULT '[]'
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_token ON agents(token_hash);
 CREATE TABLE IF NOT EXISTS agent_events (
@@ -253,6 +259,7 @@ func New(db *sql.DB) (*Store, error) {
 		`ALTER TABLE agents ADD COLUMN managed_patching INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE agents ADD COLUMN hostname_mismatch TEXT NOT NULL DEFAULT ''`,
 		`ALTER TABLE agents ADD COLUMN patch_capability_json TEXT NOT NULL DEFAULT ''`,
+		`ALTER TABLE agents ADD COLUMN capabilities_json TEXT NOT NULL DEFAULT '[]'`,
 	} {
 		if _, err := db.Exec(stmt); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
 			return nil, fmt.Errorf("migrate fleet schema: %w", err)
@@ -263,6 +270,9 @@ func New(db *sql.DB) (*Store, error) {
 	}
 	if _, err := db.Exec(batchSchema); err != nil {
 		return nil, fmt.Errorf("initialise agent scan batch tables: %w", err)
+	}
+	if _, err := db.Exec(updateRefreshSchema); err != nil {
+		return nil, fmt.Errorf("initialise update refresh state: %w", err)
 	}
 	if err := migrateActiveHostUniqueness(db); err != nil {
 		return nil, err
@@ -546,12 +556,12 @@ func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*A
 		lastSeen sql.NullString
 		revoked  int
 	)
-	var capabilityRaw string
+	var capabilityRaw, capabilitiesRaw string
 	err := q.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json, token_hash FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json, capabilities_json, token_hash FROM agents
 		WHERE lower(host) = lower(?) AND revoked = 0 ORDER BY enrolled_at DESC, id DESC LIMIT 1`, strings.TrimSpace(host)).
 		Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.HostnameMismatch, &capabilityRaw, &a.hash)
+			&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.HostnameMismatch, &capabilityRaw, &capabilitiesRaw, &a.hash)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -566,6 +576,7 @@ func (s *Store) agentByHostQ(ctx context.Context, q sqlQuerier, host string) (*A
 	}
 	a.Revoked = revoked != 0
 	a.PatchCapability = decodePatchCapability(capabilityRaw)
+	a.Capabilities = decodeCapabilities(capabilitiesRaw)
 	return &a, nil
 }
 
@@ -590,17 +601,17 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 		return Agent{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence, hostname_mismatch, patch_capability_json FROM agents WHERE token_hash = ?`,
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, last_sequence, hostname_mismatch, patch_capability_json, capabilities_json FROM agents WHERE token_hash = ?`,
 		hashToken(token))
 	var (
-		a             Agent
-		enrolled      string
-		lastSeen      sql.NullString
-		revoked       int
-		capabilityRaw string
+		a                              Agent
+		enrolled                       string
+		lastSeen                       sql.NullString
+		revoked                        int
+		capabilityRaw, capabilitiesRaw string
 	)
 	if err := row.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence, &a.HostnameMismatch, &capabilityRaw); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &a.ManagedPatching, &a.LastSequence, &a.HostnameMismatch, &capabilityRaw, &capabilitiesRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -614,6 +625,7 @@ func (s *Store) Authenticate(ctx context.Context, token string) (Agent, error) {
 	}
 	a.Revoked = revoked != 0
 	a.PatchCapability = decodePatchCapability(capabilityRaw)
+	a.Capabilities = decodeCapabilities(capabilitiesRaw)
 	if a.Revoked {
 		return Agent{}, ErrRevoked
 	}
@@ -652,17 +664,19 @@ func (s *Store) Checkin(ctx context.Context, agentID string, ci Checkin) error {
 		return tx.Commit()
 	}
 	// Check-ins describe work in progress. Only report ingestion owns the count.
+	capabilitiesJSON, _ := json.Marshal(cleanCapabilities(ci.Capabilities))
 	res, err := tx.ExecContext(ctx, `UPDATE agents SET
 		state = ?, phase = ?, percent = ?, message = ?,
 		version = CASE WHEN ? <> '' THEN ? ELSE version END,
 		os = CASE WHEN ? <> '' THEN ? ELSE os END,
 		managed_patching = ?,
 		patch_capability_json = ?,
+		capabilities_json = ?,
 		last_seen = ? WHERE id = ? AND revoked = 0`,
 		ci.State, truncate(ci.Phase, 64), clampPercent(ci.Percent), truncate(ci.Message, 500),
 		truncate(ci.Version, 64), truncate(ci.Version, 64),
 		truncate(ci.OS, 120), truncate(ci.OS, 120), boolInt(ci.ManagedPatching),
-		encodePatchCapability(ci.PatchCapability),
+		encodePatchCapability(ci.PatchCapability), string(capabilitiesJSON),
 		now.Format(time.RFC3339), agentID)
 	if err != nil {
 		return err
@@ -797,7 +811,7 @@ func (s *Store) ReleaseEnrollToken(ctx context.Context, token, usedBy string) er
 func (s *Store) List(ctx context.Context) ([]Agent, error) {
 	s.listCalls.Add(1)
 	rows, err := s.reader().QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json FROM agents
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json, capabilities_json FROM agents
 		ORDER BY COALESCE(last_seen, enrolled_at) DESC`)
 	if err != nil {
 		return nil, err
@@ -817,7 +831,7 @@ func (s *Store) List(ctx context.Context) ([]Agent, error) {
 // Get returns one agent by id.
 func (s *Store) Get(ctx context.Context, id string) (Agent, error) {
 	row := s.reader().QueryRowContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
-		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json FROM agents WHERE id = ?`, id)
+		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json, capabilities_json FROM agents WHERE id = ?`, id)
 	return scanAgent(row)
 }
 
@@ -948,9 +962,9 @@ func scanAgent(r rowScanner) (Agent, error) {
 		revoked  int
 	)
 	var managed int
-	var capabilityRaw string
+	var capabilityRaw, capabilitiesRaw string
 	if err := r.Scan(&a.ID, &a.Host, &a.OS, &a.Version, &a.State, &a.Phase, &a.Percent, &a.Message,
-		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed, &a.HostnameMismatch, &capabilityRaw); err != nil {
+		&a.Findings, &a.LastReport, &enrolled, &lastSeen, &revoked, &managed, &a.HostnameMismatch, &capabilityRaw, &capabilitiesRaw); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Agent{}, ErrNotFound
 		}
@@ -965,6 +979,7 @@ func scanAgent(r rowScanner) (Agent, error) {
 	a.Revoked = revoked != 0
 	a.ManagedPatching = managed != 0
 	a.PatchCapability = decodePatchCapability(capabilityRaw)
+	a.Capabilities = decodeCapabilities(capabilitiesRaw)
 	return a, nil
 }
 
@@ -979,6 +994,45 @@ func decodePatchCapability(raw string) *patchwire.PatchCapability {
 		return nil
 	}
 	return &cap
+}
+
+func decodeCapabilities(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var caps []string
+	if err := json.Unmarshal([]byte(raw), &caps); err != nil {
+		return nil
+	}
+	return cleanCapabilities(caps)
+}
+
+func cleanCapabilities(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		v := strings.ToLower(strings.TrimSpace(raw))
+		if v == "" || len(v) > 64 || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AgentHasCapability reports whether an agent advertised an optional protocol
+// capability. Old agents have no list and fail closed as unsupported.
+func AgentHasCapability(a Agent, capability string) bool {
+	want := strings.ToLower(strings.TrimSpace(capability))
+	for _, c := range a.Capabilities {
+		if strings.ToLower(strings.TrimSpace(c)) == want {
+			return true
+		}
+	}
+	return false
 }
 
 func encodePatchCapability(cap *patchwire.PatchCapability) string {
@@ -1063,6 +1117,21 @@ const (
 	// administrator approved the operation, its maintenance window is open, and
 	// the endpoint reported explicit managed-patching participation.
 	TaskPatch = "patch"
+	// TaskUpdateRefresh is a read-only available-update refresh request. It
+	// never carries an install/patch operation.
+	TaskUpdateRefresh = "update_refresh"
+)
+
+// Update refresh capability string and bounded scheduling constants.
+const (
+	CapabilityUpdateRefresh  = "update-refresh"
+	UpdateRefreshMinInterval = 5 * time.Minute
+	UpdateRefreshMaxBackoff  = 6 * time.Hour
+)
+
+var (
+	ErrUpdateRefreshUnsupported = errors.New("agent does not advertise update-refresh capability")
+	ErrUpdateRefreshCooldown    = errors.New("update refresh is in cadence/backoff cooldown")
 )
 
 // Task is one unit of work queued for an endpoint.
@@ -1106,6 +1175,18 @@ const taskIndexes = `
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_agent ON agent_tasks(agent_id, requested_at DESC);
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_status ON agent_tasks(agent_id, status);
 CREATE INDEX IF NOT EXISTS idx_agent_tasks_lease ON agent_tasks(status, lease_expires_at);
+`
+
+const updateRefreshSchema = `
+CREATE TABLE IF NOT EXISTS agent_update_refresh_state (
+  agent_id             TEXT PRIMARY KEY,
+  last_requested_at    TEXT NOT NULL DEFAULT '',
+  last_completed_at    TEXT NOT NULL DEFAULT '',
+  last_status          TEXT NOT NULL DEFAULT '',
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  next_allowed_at      TEXT NOT NULL DEFAULT '',
+  last_error           TEXT NOT NULL DEFAULT ''
+);
 `
 
 const batchSchema = `
@@ -1616,6 +1697,8 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string,
 		return fmt.Errorf("task status must be %q or %q", TaskDone, TaskFailed)
 	}
 	now := s.now()
+	var taskKind string
+	_ = s.db.QueryRowContext(ctx, `SELECT kind FROM agent_tasks WHERE id = ? AND agent_id = ?`, taskID, agentID).Scan(&taskKind)
 	res, err := s.db.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, report_id = ?,
 		lease_expires_at = NULL
 		WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
@@ -1655,6 +1738,9 @@ func (s *Store) CompleteTaskAttempt(ctx context.Context, agentID, taskID string,
 		}
 		// Finished tasks keep their existing contract: not found as running work.
 		return ErrNotFound
+	}
+	if taskKind == TaskUpdateRefresh {
+		_ = s.finishUpdateRefresh(ctx, agentID, status, note, now)
 	}
 	msg := "scan finished"
 	if status == TaskFailed {

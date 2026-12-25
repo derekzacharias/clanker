@@ -20,6 +20,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
+	"github.com/bgdnvk/clanker/internal/vuln/updates"
 )
 
 // Endpoint fleet reporting.
@@ -248,6 +249,7 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		OS              string                     `json:"os"`
 		ManagedPatching bool                       `json:"managed_patching"`
 		PatchCapability *patchwire.PatchCapability `json:"patch_capability"`
+		Capabilities    []string                   `json:"capabilities"`
 		BootID          string                     `json:"boot_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
@@ -268,6 +270,7 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		State: body.State, Phase: body.Phase, Percent: body.Percent,
 		Message: body.Message, Findings: body.Findings, Version: body.Version, OS: body.OS,
 		ManagedPatching: body.ManagedPatching, PatchCapability: body.PatchCapability,
+		Capabilities: body.Capabilities,
 	}); err != nil {
 		s.writeFleetError(w, err)
 		return
@@ -277,6 +280,13 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 	if !body.Heartbeat && strings.TrimSpace(body.BootID) != "" {
 		s.handleAgentBoot(r.Context(), ag.ID, body.BootID)
+	}
+	if !body.Heartbeat && body.Attempt == 0 {
+		// Enrollment/first checkin and periodic reconnect trigger bounded
+		// read-only update refresh only for agents advertising the capability.
+		if !s.opts.DisableBackgroundJobs {
+			s.scheduleUpdateRefreshForAgent(r.Context(), ag.ID, "checkin")
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -401,6 +411,10 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+	}
+	if err := updates.ValidateReportSnapshots(rep.UpdateObservations); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_update_observation", err.Error())
+		return
 	}
 	rep.Summary = report.Summarize(rep.Findings)
 	payload, err := report.MarshalJSON(rep)
