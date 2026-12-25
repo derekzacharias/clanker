@@ -1,11 +1,11 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
-import Settings from "../pages/Settings";
+import Policies from "../pages/Policies";
 import { mockApi } from "./helpers";
 import { ToastProvider } from "../components/ui/Toast";
 
-describe("Administration: Patch automation policy", () => {
+describe("Policies: one-off patch deployment defaults", () => {
   it("loads scheduling defaults and saves updated policy values", async () => {
     let saved: Record<string, unknown> | null = null;
     mockApi([
@@ -19,9 +19,9 @@ describe("Administration: Patch automation policy", () => {
         return { policy: fallback };
       }],
     ]);
-    render(<ToastProvider><Settings initialTab="patch" /></ToastProvider>);
+    render(<ToastProvider><Policies /></ToastProvider>);
 
-    expect(await screen.findByRole("heading", { name: "Patch automation" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "One-off patch deployment defaults" })).toBeInTheDocument();
     const windowMinutes = await screen.findByLabelText(/Maintenance window length/);
     await waitFor(() => expect(windowMinutes).toHaveValue(60));
     await userEvent.clear(windowMinutes);
@@ -39,6 +39,6 @@ describe("Administration: Patch automation policy", () => {
       expect(saved).toMatchObject({ window_minutes: 90, max_concurrency: 2, canary_count: 3, reboot_policy: "defer" });
     });
     expect(await screen.findByRole("status")).toHaveTextContent("Saved");
-    expect(screen.getByText(/every campaign still requires an explicit administrator approval/i)).toBeInTheDocument();
+    expect(screen.getByText(/every deployment still requires an explicit administrator approval/i)).toBeInTheDocument();
   });
 });

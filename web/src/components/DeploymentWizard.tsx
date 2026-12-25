@@ -1069,7 +1069,7 @@ export function DeploymentWizard({
       );
       onCommitted?.(result);
       onOpenChange(false);
-      navigate("/remediation?tab=verification");
+      navigate(`/deployments?campaign=${encodeURIComponent(result.campaign_id)}`);
     } catch (err) {
       if (err instanceof ApiError) {
         const parsed = conflictFromData(err.data);

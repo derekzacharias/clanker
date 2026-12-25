@@ -386,43 +386,15 @@ describe("Remediation workspace", () => {
     });
   });
 
-  it("keeps managed operation filters and selection across refresh and drills into status counts", async () => {
-    const calls = mockApi({
-      managedEnabled: true,
-      opsOverride: [
-        { id: "POP-live", action_id: "ACT-1", action_label: "Update openssl", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", state: "awaiting_approval", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, attempt_no: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
-        { id: "POP-old-failed", action_id: "ACT-0", action_label: "Update openssl", asset: "web02", agent_id: "AGT-2", platform: "debian", kind: "package_upgrade", manager: "apt", state: "failed", requested_at: "2025-12-31T00:00:00Z", reboot_policy: "manual", attempts: 1, attempt_no: 1, created_at: "2025-12-31T00:00:00Z", updated_at: "2025-12-31T00:00:00Z" },
-      ],
-    });
-    window.history.replaceState({}, "", "/fix-verify?tab=verification&patch_status=awaiting_approval&patch_q=web&patch_selected=POP-live");
-    const first = renderPage();
-    const active = await screen.findByTestId("patch-active-count");
-    expect(active).toHaveTextContent("Active 1");
-    expect(await screen.findByRole("checkbox", { name: "Select operation POP-live" })).toBeChecked();
-    expect(calls.some((c) => c.url.includes("/api/patch/operations?") && c.url.includes("status=awaiting_approval") && c.url.includes("q=web"))).toBe(true);
-    first.unmount();
-
-    renderPage();
-    expect(await screen.findByRole("checkbox", { name: "Select operation POP-live" })).toBeChecked();
-    expect(window.location.search).toContain("patch_selected=POP-live");
-    expect(window.location.search).toContain("patch_q=web");
-
-    await userEvent.click(screen.getByRole("button", { name: /failed \(1\)/i }));
-    await waitFor(() => {
-      expect(window.location.search).toContain("patch_status=failed");
-      expect(calls.some((c) => c.url.includes("/api/patch/operations?") && c.url.includes("status=failed") && c.url.includes("q=web"))).toBe(true);
-    });
-    expect(window.location.search).toContain("patch_selected=POP-live");
-    expect(screen.getByTestId("patch-active-count")).toHaveTextContent("Active 1");
-  });
-
-  it("disables rollback with an explanation for a no-op observed patch", async () => {
-    mockApi({ managedEnabled: true, managedNoop: true });
+  it("links Verification to the dedicated Deployments workspace instead of nesting managed operations", async () => {
+    mockApi({ managedEnabled: true });
     window.history.replaceState({}, "", "/fix-verify?tab=verification");
     renderPage();
     expect(await screen.findByText("Proof & reporting")).toBeInTheDocument();
-    expect(await screen.findByText(/Rollback unavailable: the patch reported no change \(already applied\)/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Rollback/ })).not.toBeInTheDocument();
+    const link = await screen.findByRole("link", { name: "Open Deployments" });
+    expect(link).toHaveAttribute("href", "/deployments");
+    expect(screen.queryByTestId("patch-active-count")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Create campaign" })).not.toBeInTheDocument();
   });
 
   it("manages exceptions and can return an accepted risk to the Fix Plan", async () => {

@@ -11,9 +11,10 @@ import (
 )
 
 var (
-	ErrInvalidCursor  = errors.New("invalid pagination cursor")
-	ErrInvalidLimit   = errors.New("invalid page limit")
-	ErrExportTooLarge = errors.New("export exceeds 100000 matching operations; narrow the filters")
+	ErrInvalidCursor        = errors.New("invalid pagination cursor")
+	ErrInvalidLimit         = errors.New("invalid page limit")
+	ErrInvalidCampaignScope = errors.New("campaign scope must be active, scheduled or history")
+	ErrExportTooLarge       = errors.New("export exceeds 100000 matching operations; narrow the filters")
 )
 
 // activeOperationStates are the explicit nonterminal states counted as active
@@ -219,6 +220,7 @@ func (s *Store) ListOperationsPage(ctx context.Context, f OperationListFilter) (
 
 type CampaignListFilter struct {
 	State  string
+	Scope  string
 	Query  string
 	Cursor string
 	Limit  int
@@ -228,16 +230,29 @@ type CampaignListPage struct {
 	Items       []Campaign     `json:"items"`
 	Total       int            `json:"total"`
 	StateCounts map[string]int `json:"state_counts"`
+	ScopeCounts map[string]int `json:"scope_counts"`
 	NextCursor  string         `json:"next_cursor,omitempty"`
 	Limit       int            `json:"limit"`
 }
 
-func campaignWhere(f CampaignListFilter) (string, []any) {
+func campaignWhere(f CampaignListFilter, now time.Time) (string, []any) {
 	var clauses []string
 	var args []any
 	if v := strings.TrimSpace(f.State); v != "" {
 		clauses = append(clauses, "state = ?")
 		args = append(args, v)
+	}
+	stamp := now.UTC().Format(time.RFC3339)
+	switch strings.ToLower(strings.TrimSpace(f.Scope)) {
+	case "active":
+		clauses = append(clauses, `(state IN (?, ?) OR (state = ? AND window_start <= ? AND ((scheduled_for IS NULL OR scheduled_for = '') OR scheduled_for <= ?)))`)
+		args = append(args, CampaignDeploying, CampaignPaused, CampaignApproved, stamp, stamp)
+	case "scheduled":
+		clauses = append(clauses, `(state = ? AND window_end > ? AND (((scheduled_for IS NOT NULL AND scheduled_for <> '') AND scheduled_for > ?) OR ((scheduled_for IS NULL OR scheduled_for = '') AND window_start > ?)))`)
+		args = append(args, CampaignApproved, stamp, stamp, stamp)
+	case "history":
+		clauses = append(clauses, `state IN (?, ?, ?)`)
+		args = append(args, CampaignCompleted, CampaignStopped, CampaignCanceled)
 	}
 	// Query matching is intentionally lower-cased substring search; campaign
 	// names/notes are human-entered free text.
@@ -259,10 +274,26 @@ func (s *Store) ListCampaignsPage(ctx context.Context, f CampaignListFilter) (Ca
 	if err != nil {
 		return CampaignListPage{}, err
 	}
-	where, args := campaignWhere(f)
+	f.Scope = strings.ToLower(strings.TrimSpace(f.Scope))
+	if f.Scope != "" && f.Scope != "active" && f.Scope != "scheduled" && f.Scope != "history" {
+		return CampaignListPage{}, ErrInvalidCampaignScope
+	}
+	now := s.now().UTC()
+	where, args := campaignWhere(f, now)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := CampaignListPage{Items: []Campaign{}, StateCounts: map[string]int{}, Limit: limit}
+	out := CampaignListPage{Items: []Campaign{}, StateCounts: map[string]int{}, ScopeCounts: map[string]int{}, Limit: limit}
+	for _, scope := range []string{"active", "scheduled", "history"} {
+		sf := f
+		sf.Scope = scope
+		sf.Cursor = ""
+		sw, sa := campaignWhere(sf, now)
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_campaigns WHERE `+sw, sa...).Scan(&n); err != nil {
+			return CampaignListPage{}, err
+		}
+		out.ScopeCounts[scope] = n
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM patch_campaigns WHERE `+where+` GROUP BY state`, args...)
 	if err != nil {
 		return CampaignListPage{}, err
@@ -328,52 +359,7 @@ func (s *Store) ListCampaignsPage(ctx context.Context, f CampaignListFilter) (Ca
 }
 
 func (s *Store) getCampaignSummary(ctx context.Context, id string) (Campaign, error) {
-	c, err := scanCampaign(s.db.QueryRowContext(ctx, `SELECT `+campaignColumns+` FROM patch_campaigns WHERE id = ?`, strings.TrimSpace(id)))
-	if err != nil {
-		return Campaign{}, err
-	}
-	rows, err := s.db.QueryContext(ctx, `SELECT i.operation_id, i.batch, i.position, o.asset, o.agent_id, o.restart_required
-		FROM patch_campaign_items i JOIN patch_operations o ON o.id = i.operation_id
-		WHERE i.campaign_id = ? ORDER BY i.batch, i.position`, c.ID)
-	if err != nil {
-		return Campaign{}, err
-	}
-	defer rows.Close()
-	seenCanary := map[string]bool{}
-	seenTotal := map[string]bool{}
-	for rows.Next() {
-		var it CampaignItem
-		var asset, agentID string
-		var restart int
-		if err := rows.Scan(&it.OperationID, &it.Batch, &it.Position, &asset, &agentID, &restart); err != nil {
-			return Campaign{}, err
-		}
-		c.Items = append(c.Items, it)
-		identity := strings.ToLower(strings.TrimSpace(agentID))
-		if identity == "" {
-			identity = "asset:" + strings.ToLower(strings.TrimSpace(asset))
-		}
-		if !seenTotal[identity] {
-			seenTotal[identity] = true
-			c.TotalEndpoints++
-		}
-		if it.Batch == 1 {
-			if !seenCanary[identity] {
-				seenCanary[identity] = true
-				name := strings.TrimSpace(asset)
-				if name == "" {
-					name = identity
-				}
-				c.CanaryEndpoints = append(c.CanaryEndpoints, name)
-				c.CanaryEndpointIDs = append(c.CanaryEndpointIDs, identity)
-			}
-			c.CanaryActions++
-			if restart != 0 {
-				c.CanaryRebootImpact++
-			}
-		}
-	}
-	return c, rows.Err()
+	return s.GetCampaign(ctx, id)
 }
 
 // AllOperationsForExport returns every filtered operation (bounded to 100k)

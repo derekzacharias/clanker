@@ -1,7 +1,6 @@
 import {
   ExternalLink,
   FileCheck2,
-  History,
   ListChecks,
   Loader2,
   PlayCircle,
@@ -13,11 +12,11 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, friendlyError, type FixActionDetail, type FixPlanRow, type PatchStatus, type RemediationItem } from "../lib/api";
+import { Link } from "../lib/router";
 import { useAsync, useDebouncedValue } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import { PageHeader } from "../components/PageHeader";
 import { PlanPreview } from "../components/PlanPreview";
-import { ManagedDeployments, PatchAutomationPanel } from "../components/ManagedDeployments";
 import { DeploymentWizard } from "../components/DeploymentWizard";
 import type { DeploymentWizardSelection } from "../lib/deploymentPreview";
 
@@ -63,8 +62,9 @@ const TABS: { id: Tab; label: string; icon: typeof ListChecks }[] = [
   { id: "fix-plan", label: "Fix Plan", icon: ListChecks },
   { id: "verification", label: "Verification", icon: FileCheck2 },
   { id: "exceptions", label: "Exceptions", icon: ShieldAlert },
-  { id: "team", label: "Team Queue", icon: History },
 ];
+// Team Queue is an optional workflow moved to Administration → Advanced & optional.
+// Legacy /remediation?tab=team and /ownership URLs still render its secondary surface.
 
 const OUTCOME_LABEL: Record<string, string> = {
   verified: "Verified",
@@ -152,8 +152,6 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
   const [refreshKey, setRefreshKey] = useState(0);
   const summary = useAsync(() => api.fixVerifySummary(), [refreshKey]);
   const patchStatus = useAsync(() => api.patchStatus(), [refreshKey]);
-  const access = useAsync(() => api.accessMe(), []);
-  const isAdmin = Boolean(access.data?.permissions?.admin);
   const { push } = useToast();
 
   function setTab(next: Tab) {
@@ -274,7 +272,7 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
       ) : null}
       {tab === "verification" ? (
         <div id="fixverify-panel-verification" role="tabpanel" aria-labelledby="fixverify-tab-verification" tabIndex={0}>
-          <VerificationTab refreshKey={refreshKey} onChanged={refreshAll} push={push} managed={patchStatus.data ?? undefined} isAdmin={isAdmin} />
+          <VerificationTab refreshKey={refreshKey} onChanged={refreshAll} push={push} />
         </div>
       ) : null}
       {tab === "exceptions" ? (
@@ -283,7 +281,12 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
         </div>
       ) : null}
       {tab === "team" ? (
-        <div id="fixverify-panel-team" role="tabpanel" aria-labelledby="fixverify-tab-team" tabIndex={0}>
+        <div id="fixverify-panel-team" role="tabpanel" aria-label="Optional Team Queue legacy view" tabIndex={0} className="space-y-3">
+          <Banner tone="info" title="Optional workflow moved to Administration → Advanced & optional">
+            Team Queue and ownership are optional and never required for routine patching. This legacy URL still works; open{" "}
+            <Link to="/settings?tab=advanced&section=team" className="text-accent underline underline-offset-2">Advanced &amp; optional</Link>{" "}
+            for the canonical location.
+          </Banner>
           <TeamQueueTab push={push} />
         </div>
       ) : null}
@@ -512,12 +515,6 @@ function FixPlanTab({
           </p>
         </CardBody>
       </Card>
-
-      <PatchAutomationPanel
-        managed={managed}
-        refreshKey={refreshKey}
-        onOpenVerification={() => updateParams({ tab: "verification", page: null })}
-      />
 
       {managed?.enabled && data ? (
         <Card>
@@ -914,14 +911,10 @@ function VerificationTab({
   refreshKey,
   onChanged,
   push,
-  managed,
-  isAdmin,
 }: {
   refreshKey: number;
   onChanged: () => void;
   push: Push;
-  managed?: PatchStatus;
-  isAdmin: boolean;
 }) {
   const verification = useAsync(() => api.fixVerifyVerification(), [refreshKey]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -1176,13 +1169,20 @@ function VerificationTab({
             </CardBody>
           </Card>
 
-          <ManagedDeployments
-            managed={managed}
-            isAdmin={isAdmin}
-            refreshKey={refreshKey}
-            onChanged={onChanged}
-            push={notify}
-          />
+          <Card>
+            <CardHeader
+              title="Managed deployments"
+              description="Deployment controls, batch progress, failed-operation retry and immutable receipt links moved to the dedicated Deployments workspace."
+              actions={
+                <Link to="/deployments" className="inline-flex min-h-9 items-center rounded-control border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold text-fg hover:bg-surface-2">
+                  Open Deployments
+                </Link>
+              }
+            />
+            <CardBody className="text-xs leading-5 text-muted">
+              Verification receipts below remain the immutable proof for managed and manual work. Legacy finding-derived operations remain managed from Deployments; new patching starts from Updates or Endpoints with a read-only preview.
+            </CardBody>
+          </Card>
         </>
       ) : null}
       <ActionDetailDrawer actionId={detailActionId} onClose={() => setDetailActionId(null)} />

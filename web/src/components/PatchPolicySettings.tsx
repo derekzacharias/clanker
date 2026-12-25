@@ -17,7 +17,7 @@ const FALLBACK_POLICY: PatchPolicy = {
 };
 
 /** Saved scheduling defaults for automated patch campaigns. */
-export function PatchPolicySettings() {
+export function PatchPolicySettings({ canEdit = true }: { canEdit?: boolean }) {
   const policy = useAsync(() => api.patchPolicy(), []);
   const { push } = useToast();
   const [draft, setDraft] = useState<PatchPolicy>(FALLBACK_POLICY);
@@ -65,12 +65,17 @@ export function PatchPolicySettings() {
   return (
     <Card>
       <CardHeader
-        title="Patch automation"
-        description="Scheduling defaults used when an administrator creates a managed patch campaign from Remediation. The saved policy only pre-fills the approval form; every campaign still requires an explicit administrator approval and maintenance window."
+        title="One-off patch deployment defaults"
+        description="Saved scheduling defaults used when an administrator creates a one-off managed patch deployment. The saved policy only pre-fills the review-and-deploy wizard; every deployment still requires an explicit administrator approval and maintenance window. Recurring schedules are not active yet."
       />
       <CardBody className="space-y-4">
         {policy.loading && !policy.data ? <LoadingBlock label="Loading patch automation policy" /> : null}
         {policy.error ? <ErrorState message={policy.error.message} onRetry={policy.reload} /> : null}
+        {!canEdit ? (
+          <Banner tone="info" title="Administrator role required to change defaults">
+            You can read the saved defaults. Changing them requires an administrator account; the server enforces the same rule.
+          </Banner>
+        ) : null}
         {policy.data ? (
           <>
             <Banner tone="info" title="Safety defaults remain enforced">
@@ -86,6 +91,7 @@ export function PatchPolicySettings() {
                   id="policy-window-start"
                   type="time"
                   value={draft.window_start_utc}
+                  disabled={!canEdit}
                   onChange={(e) => update("window_start_utc", e.target.value)}
                 />
               </Field>
@@ -96,6 +102,7 @@ export function PatchPolicySettings() {
                   min={5}
                   max={1440}
                   value={draft.window_minutes}
+                  disabled={!canEdit}
                   onChange={(e) => update("window_minutes", Number(e.target.value) || 0)}
                 />
               </Field>
@@ -106,6 +113,7 @@ export function PatchPolicySettings() {
                   min={1}
                   max={100}
                   value={draft.max_concurrency}
+                  disabled={!canEdit}
                   onChange={(e) => update("max_concurrency", Number(e.target.value) || 0)}
                 />
               </Field>
@@ -116,6 +124,7 @@ export function PatchPolicySettings() {
                   min={0}
                   max={100}
                   value={draft.canary_count}
+                  disabled={!canEdit}
                   onChange={(e) => update("canary_count", Math.max(0, Number(e.target.value) || 0))}
                 />
               </Field>
@@ -128,6 +137,7 @@ export function PatchPolicySettings() {
               <Select
                 id="policy-reboot"
                 value={draft.reboot_policy}
+                disabled={!canEdit}
                 onChange={(e) => update("reboot_policy", e.target.value)}
               >
                 <option value="manual">Manual — administrator restarts when ready</option>
@@ -136,7 +146,7 @@ export function PatchPolicySettings() {
               </Select>
             </Field>
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="primary" onClick={save} disabled={busy}>
+              <Button variant="primary" onClick={save} disabled={busy || !canEdit}>
                 {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Save className="h-4 w-4" aria-hidden="true" />}
                 Save defaults
               </Button>

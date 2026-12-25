@@ -25,8 +25,14 @@ test.describe("settings", () => {
     await expect(page.getByText(/Vulnerability intelligence/i)).toBeVisible();
     await expect(page.getByRole("table").first()).toBeVisible();
 
-    await page.getByRole("tab", { name: /Continuous improvement/i }).click();
+    await page.getByRole("tab", { name: /Advanced & optional/i }).click();
+    await expect(page.getByText(/Optional and advanced features/i)).toBeVisible();
+    await page.getByRole("button", { name: "Continuous improvement", exact: true }).click();
     await expect(page.getByText(/How this loop works/i)).toBeVisible();
+    await page.getByRole("button", { name: "Team Queue & ownership", exact: true }).click();
+    await expect(page.getByRole("heading", { name: /Ownership/i }).first()).toBeVisible();
+    await page.getByRole("button", { name: "Ask Guard", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Open Ask Guard" })).toBeVisible();
 
     await page.getByRole("tab", { name: /^Access$/ }).click();
     await expect(page.getByText(/API access/i)).toBeVisible();

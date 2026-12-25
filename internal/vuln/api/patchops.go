@@ -52,6 +52,11 @@ func patchError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "invalid_patch_state", err.Error())
 	case errors.Is(err, patchops.ErrManifestConfirmationRequired):
 		writeError(w, http.StatusConflict, "manifest_confirmation_required", err.Error())
+	case errors.Is(err, patchops.ErrCampaignNotPausable), errors.Is(err, patchops.ErrCampaignNotResumable),
+		errors.Is(err, patchops.ErrCampaignNotCancelable):
+		writeError(w, http.StatusConflict, "invalid_campaign_state", err.Error())
+	case errors.Is(err, patchops.ErrCampaignWindowExpired):
+		writeError(w, http.StatusConflict, "campaign_window_expired", err.Error())
 	case errors.Is(err, patchops.ErrInvalidApproval):
 		writeError(w, http.StatusBadRequest, "invalid_patch_request", err.Error())
 	case errors.Is(err, patchops.ErrCannotCancelRunning):
@@ -745,6 +750,7 @@ func parsePatchPageQuery(r *http.Request, op bool) (patchops.OperationListFilter
 	}
 	return patchops.OperationListFilter{}, patchops.CampaignListFilter{
 		State:  strings.TrimSpace(q.Get("state")),
+		Scope:  strings.TrimSpace(q.Get("scope")),
 		Query:  strings.TrimSpace(q.Get("q")),
 		Cursor: strings.TrimSpace(q.Get("cursor")),
 		Limit:  limit,
@@ -758,6 +764,9 @@ func writePatchPageError(w http.ResponseWriter, err error) bool {
 		return true
 	case errors.Is(err, patchops.ErrInvalidCursor):
 		writeError(w, http.StatusBadRequest, "invalid_cursor", err.Error())
+		return true
+	case errors.Is(err, patchops.ErrInvalidCampaignScope):
+		writeError(w, http.StatusBadRequest, "invalid_scope", err.Error())
 		return true
 	}
 	return false
@@ -917,6 +926,52 @@ func (s *Server) handlePatchGetCampaign(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"campaign": c})
 }
 
+func (s *Server) handlePatchCampaignPause(w http.ResponseWriter, r *http.Request) {
+	if s.patchops == nil {
+		writeError(w, http.StatusServiceUnavailable, "patch_store_unavailable", "managed patch store is unavailable")
+		return
+	}
+	c, err := s.patchops.PauseCampaign(r.Context(), r.PathValue("id"), s.actorName(r))
+	if err != nil {
+		patchError(w, err)
+		return
+	}
+	s.audit(r, "patch.campaign_pause", c.ID, fmt.Sprintf("state=%s running=%d note=%s", c.State, c.RunningOperations, c.Note))
+	writeJSON(w, http.StatusOK, map[string]any{"campaign": c})
+}
+
+func (s *Server) handlePatchCampaignResume(w http.ResponseWriter, r *http.Request) {
+	if enabled, reason := s.managedPatchEnabled(); !enabled {
+		writeError(w, http.StatusConflict, "managed_execution_disabled", reason)
+		return
+	}
+	c, err := s.patchops.ResumeCampaign(r.Context(), r.PathValue("id"), s.actorName(r))
+	if err != nil {
+		patchError(w, err)
+		return
+	}
+	s.audit(r, "patch.campaign_resume", c.ID, fmt.Sprintf("state=%s window_end=%s", c.State, c.WindowEnd.UTC().Format(time.RFC3339)))
+	s.runPatchQueue(r.Context())
+	if updated, gerr := s.patchops.GetCampaign(r.Context(), c.ID); gerr == nil {
+		c = updated
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"campaign": c})
+}
+
+func (s *Server) handlePatchCampaignCancel(w http.ResponseWriter, r *http.Request) {
+	if s.patchops == nil {
+		writeError(w, http.StatusServiceUnavailable, "patch_store_unavailable", "managed patch store is unavailable")
+		return
+	}
+	c, err := s.patchops.CancelCampaign(r.Context(), r.PathValue("id"), s.actorName(r))
+	if err != nil {
+		patchError(w, err)
+		return
+	}
+	s.audit(r, "patch.campaign_cancel", c.ID, fmt.Sprintf("state=%s running=%d note=%s", c.State, c.RunningOperations, c.Note))
+	writeJSON(w, http.StatusOK, map[string]any{"campaign": c})
+}
+
 func (s *Server) handlePatchCancel(w http.ResponseWriter, r *http.Request) {
 	op, err := s.patchops.CancelOperation(r.Context(), r.PathValue("id"), s.actorName(r))
 	if err != nil {
@@ -938,6 +993,7 @@ func (s *Server) handlePatchRetry(w http.ResponseWriter, r *http.Request) {
 		WindowEnd    string `json:"window_end"`
 		ScheduledFor string `json:"scheduled_for"`
 		RebootPolicy string `json:"reboot_policy"`
+		Reason       string `json:"reason"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -946,7 +1002,7 @@ func (s *Server) handlePatchRetry(w http.ResponseWriter, r *http.Request) {
 	op, err := s.patchops.RetryOperation(r.Context(), r.PathValue("id"), patchops.Approval{
 		WindowStart: body.WindowStart, WindowEnd: body.WindowEnd,
 		ScheduledFor: body.ScheduledFor, RebootPolicy: body.RebootPolicy,
-		Actor: s.actorName(r),
+		Reason: strings.TrimSpace(body.Reason), Actor: s.actorName(r),
 	})
 	if err != nil {
 		patchError(w, err)
@@ -959,7 +1015,7 @@ func (s *Server) handlePatchRetry(w http.ResponseWriter, r *http.Request) {
 	if op.WindowEnd != nil {
 		winEnd = op.WindowEnd.UTC().Format(time.RFC3339)
 	}
-	s.audit(r, "patch.retry", op.ID, fmt.Sprintf("asset=%s attempt=%s window=%s..%s actor=%s", op.Asset, op.AttemptID, winStart, winEnd, s.actorName(r)))
+	s.audit(r, "patch.retry", op.ID, fmt.Sprintf("asset=%s attempt=%s window=%s..%s actor=%s reason=%s", op.Asset, op.AttemptID, winStart, winEnd, s.actorName(r), strings.TrimSpace(body.Reason)))
 	s.runPatchQueue(r.Context())
 	if updated, err := s.patchops.GetOperation(r.Context(), op.ID); err == nil {
 		op = updated
@@ -977,6 +1033,7 @@ func (s *Server) handlePatchRollback(w http.ResponseWriter, r *http.Request) {
 		WindowEnd    string `json:"window_end"`
 		ScheduledFor string `json:"scheduled_for"`
 		RebootPolicy string `json:"reboot_policy"`
+		Reason       string `json:"reason"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -984,10 +1041,12 @@ func (s *Server) handlePatchRollback(w http.ResponseWriter, r *http.Request) {
 	}
 	var approval *patchops.Approval
 	if strings.TrimSpace(body.WindowStart) != "" || strings.TrimSpace(body.WindowEnd) != "" ||
-		strings.TrimSpace(body.ScheduledFor) != "" || strings.TrimSpace(body.RebootPolicy) != "" {
+		strings.TrimSpace(body.ScheduledFor) != "" || strings.TrimSpace(body.RebootPolicy) != "" ||
+		strings.TrimSpace(body.Reason) != "" {
 		approval = &patchops.Approval{
 			WindowStart: body.WindowStart, WindowEnd: body.WindowEnd,
-			ScheduledFor: body.ScheduledFor, RebootPolicy: body.RebootPolicy, Actor: s.actorName(r),
+			ScheduledFor: body.ScheduledFor, RebootPolicy: body.RebootPolicy,
+			Reason: strings.TrimSpace(body.Reason), Actor: s.actorName(r),
 		}
 	}
 	op, err := s.patchops.RollbackOperationWithApproval(r.Context(), r.PathValue("id"), s.actorName(r), approval)
@@ -1002,8 +1061,12 @@ func (s *Server) handlePatchRollback(w http.ResponseWriter, r *http.Request) {
 	if target == "" {
 		target = op.KB
 	}
-	s.audit(r, "patch.rollback_request", op.ID, fmt.Sprintf("original=%s asset=%s target=%s attempt=%s actor=%s",
-		op.OriginalOperationID, op.Asset, target, op.AttemptID, s.actorName(r)))
+	rollbackReason := ""
+	if approval != nil {
+		rollbackReason = strings.TrimSpace(approval.Reason)
+	}
+	s.audit(r, "patch.rollback_request", op.ID, fmt.Sprintf("original=%s asset=%s target=%s attempt=%s actor=%s reason=%s",
+		op.OriginalOperationID, op.Asset, target, op.AttemptID, s.actorName(r), rollbackReason))
 	s.runPatchQueue(r.Context())
 	if updated, err := s.patchops.GetOperation(r.Context(), op.ID); err == nil {
 		op = updated
@@ -1098,6 +1161,21 @@ func (s *Server) handleAgentPatchResult(w http.ResponseWriter, r *http.Request) 
 
 // handleAgentBoot notices a changed boot marker on reconnect for attempts that
 // required a reboot and binds a fresh post-boot verification scan.
+func operationHasManifestPlan(planJSON string) bool {
+	raw := strings.TrimSpace(planJSON)
+	if raw == "" || raw == "{}" {
+		return false
+	}
+	var meta struct {
+		ID     string `json:"deployment_manifest_id"`
+		Digest string `json:"deployment_manifest_digest"`
+	}
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return false
+	}
+	return strings.TrimSpace(meta.ID) != "" || strings.TrimSpace(meta.Digest) != ""
+}
+
 func (s *Server) handleAgentBoot(ctx context.Context, agentID, bootID string) {
 	if s.patchops == nil || s.remediate == nil || s.fleet == nil {
 		return
@@ -1114,6 +1192,7 @@ func (s *Server) handleAgentBoot(ctx context.Context, agentID, bootID string) {
 			continue
 		}
 		if berr := s.remediate.BindVerificationTask(ctx, op.AttemptID, task.ID); berr != nil &&
+			!(operationHasManifestPlan(op.PlanJSON) && errors.Is(berr, remediate.ErrNotFound)) &&
 			!(op.Kind == patchwire.KindRollback && errors.Is(berr, remediate.ErrNotFound)) {
 			s.log.Warn("bind post-boot verification task", "operation", op.ID, "err", berr)
 			continue
@@ -1135,6 +1214,11 @@ func (s *Server) handleAgentBoot(ctx context.Context, agentID, bootID string) {
 // checkin binds a fresh scan and only changed-boot evidence may settle it.
 func (s *Server) finishManagedRebootVerification(ctx context.Context, op patchops.Operation) {
 	if op.ActionID == "" || len(op.ItemIDs) == 0 {
+		if operationHasManifestPlan(op.PlanJSON) {
+			// No remediation action exists for an update-centric target; keep the
+			// reboot_required state visible until post-boot evidence/assessment.
+			return
+		}
 		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "operation has no remediation action items")
 		return
 	}
@@ -1180,7 +1264,23 @@ func (s *Server) finishManagedRebootVerification(ctx context.Context, op patchop
 // as applied (never resolved) and queues the post-install assessment.
 func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Operation) {
 	if op.ActionID == "" || len(op.ItemIDs) == 0 {
-		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "operation has no remediation action items")
+		if !operationHasManifestPlan(op.PlanJSON) {
+			_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "operation has no remediation action items")
+			return
+		}
+		// Update-centric manifest operations have no CVE finding/action row; still
+		// queue their independent verification assessment and keep the operation
+		// in verification_pending rather than falsely failing it.
+		task, _, err := s.fleet.QueueScan(ctx, op.AgentID)
+		if err != nil {
+			_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "could not queue verification scan: "+err.Error())
+			return
+		}
+		if err := s.patchops.MarkVerificationPending(ctx, op.ID, task.ID); err != nil {
+			s.log.Warn("mark update-centric verification pending", "operation", op.ID, "err", err)
+			return
+		}
+		s.presence.notify(op.AgentID, task)
 		return
 	}
 	if op.AttemptID != "" {

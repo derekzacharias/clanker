@@ -97,7 +97,7 @@ describe("Patch overview dashboard", () => {
       ["/api/overview", overviewFixture],
     ]);
     renderOverview();
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
     expect(screen.getByText("Patch compliance")).toBeInTheDocument();
     expect(screen.getAllByText("91.3%").length).toBeGreaterThan(0);
     expect(screen.getByText("252 of 276 fresh eligible endpoints have zero required updates")).toBeInTheDocument();
@@ -125,7 +125,7 @@ describe("Patch overview dashboard", () => {
     expect(screen.getByText("web01")).toBeInTheDocument();
     expect(screen.getByText("missed window")).toBeInTheDocument();
     expect(screen.getByText("update installed and verified")).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Open deployment history" })).toHaveAttribute("href", "/remediation?tab=verification");
+    expect(screen.getByRole("link", { name: "Open deployment history" })).toHaveAttribute("href", "/deployments");
     expect(screen.getByRole("button", { name: "Review updates" })).toBeInTheDocument();
     // Current vulnerability details remain accessible behind Security diagnostics.
     expect(screen.getByText("CVE-2026-0001")).not.toBeVisible();
@@ -135,7 +135,7 @@ describe("Patch overview dashboard", () => {
     expect(screen.getByText(/Vulnerability intelligence is stale/)).toBeInTheDocument();
     expect(screen.queryByText(/Review proposals/i)).not.toBeInTheDocument();
     document.documentElement.classList.add("dark");
-    expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
   }, 20000);
 
   it("renders Not assessed onboarding with Add endpoint and never fabricates a trend or green zero", async () => {
@@ -146,7 +146,7 @@ describe("Patch overview dashboard", () => {
       ["/api/overview", { ...overviewFixture, has_data: false, metrics: { ...overviewFixture.metrics, assets: 0, actionable: 0 } }],
     ]);
     renderOverview();
-    await screen.findByRole("heading", { name: "Overview" });
+    await screen.findByRole("heading", { name: "Dashboard" });
     expect(screen.getAllByText("Not assessed").length).toBeGreaterThan(0);
     expect(screen.getByText("No historical compliance trend yet")).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: /Patch compliance trend/ })).not.toBeInTheDocument();
@@ -169,7 +169,7 @@ describe("Patch overview dashboard", () => {
       ["/api/overview", { ...overviewFixture, has_data: false }],
     ]);
     renderOverview();
-    await screen.findByRole("heading", { name: "Overview" });
+    await screen.findByRole("heading", { name: "Dashboard" });
     expect(screen.getByText("No historical compliance trend yet")).toBeInTheDocument();
     expect(screen.getByText(/no fresh eligible denominator/)).toBeInTheDocument();
     expect(screen.queryByRole("img", { name: /Patch compliance trend/ })).not.toBeInTheDocument();

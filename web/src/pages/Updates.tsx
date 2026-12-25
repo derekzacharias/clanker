@@ -1066,6 +1066,7 @@ export default function Updates() {
         <Link to="/remediation?readiness=needs_investigation" className="text-accent underline underline-offset-2">Findings needing investigation</Link>
         <Link to="/remediation" className="text-accent underline underline-offset-2">Manual remediation</Link>
         <Link to="/remediation?tab=exceptions" className="text-accent underline underline-offset-2">Risk exceptions</Link>
+        <Link to="/deployments" className="text-accent underline underline-offset-2">Deployments &amp; receipts</Link>
       </nav>
 
       <Card>

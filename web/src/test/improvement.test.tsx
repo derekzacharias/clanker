@@ -224,7 +224,7 @@ describe("overview improvement indicator", () => {
       ["/api/overview", { ...overviewFixture, improvements_available: 2, reviewed_findings: 1 }],
     ]);
     render(<Overview />);
-    await screen.findByRole("heading", { name: "Overview" });
+    await screen.findByRole("heading", { name: "Dashboard" });
     expect(screen.queryByText(/detection improvements available for review/i)).not.toBeInTheDocument();
     expect(screen.queryByRole("link", { name: /Review proposals/i })).not.toBeInTheDocument();
   });

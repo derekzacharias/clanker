@@ -37,6 +37,10 @@ var (
 	ErrNotRetryable                 = errors.New("operation cannot be retried in its current state")
 	ErrNotRollbackable              = errors.New("operation cannot be rolled back in its current state")
 	ErrAuthorizationInvalid         = errors.New("managed patch authorization is missing or no longer valid")
+	ErrCampaignNotPausable          = errors.New("deployment campaign cannot be paused in its current state")
+	ErrCampaignNotResumable         = errors.New("deployment campaign cannot be resumed in its current state")
+	ErrCampaignNotCancelable        = errors.New("deployment campaign cannot be canceled in its current state")
+	ErrCampaignWindowExpired        = errors.New("deployment campaign maintenance window has ended; create a fresh deployment preview for another window")
 	ErrManifestConfirmationRequired = errors.New("deployment-preview operations require manifest-confirmed creation")
 	ErrPreviewNotFound              = errors.New("deployment preview not found")
 	ErrPreviewConflict              = errors.New("deployment preview confirmation conflict")
@@ -68,6 +72,7 @@ const (
 const (
 	CampaignApproved  = "approved"
 	CampaignDeploying = "deploying"
+	CampaignPaused    = "paused"
 	CampaignCompleted = "completed"
 	CampaignStopped   = "stopped"
 	CampaignCanceled  = "canceled"
@@ -434,6 +439,7 @@ type Approval struct {
 	WindowEnd    string `json:"window_end"`
 	ScheduledFor string `json:"scheduled_for,omitempty"`
 	RebootPolicy string `json:"reboot_policy,omitempty"`
+	Reason       string `json:"reason,omitempty"`
 	Actor        string
 }
 
@@ -458,26 +464,35 @@ type CampaignRequest struct {
 
 // Campaign is one ordered deployment campaign.
 type Campaign struct {
-	ID                 string         `json:"id"`
-	Name               string         `json:"name"`
-	State              string         `json:"state"`
-	CreatedBy          string         `json:"created_by,omitempty"`
-	CreatedAt          time.Time      `json:"created_at"`
-	UpdatedAt          time.Time      `json:"updated_at"`
-	WindowStart        time.Time      `json:"window_start"`
-	WindowEnd          time.Time      `json:"window_end"`
-	ScheduledFor       *time.Time     `json:"scheduled_for,omitempty"`
-	MaxConcurrency     int            `json:"max_concurrency"`
-	CanaryCount        int            `json:"canary_count"`
-	RebootPolicy       string         `json:"reboot_policy"`
-	StopOnFailure      bool           `json:"stop_on_failure"`
-	Note               string         `json:"note,omitempty"`
-	Items              []CampaignItem `json:"items,omitempty"`
-	CanaryEndpoints    []string       `json:"canary_endpoints,omitempty"`
-	CanaryEndpointIDs  []string       `json:"canary_endpoint_ids,omitempty"`
-	CanaryActions      int            `json:"canary_actions,omitempty"`
-	CanaryRebootImpact int            `json:"canary_reboot_impact,omitempty"`
-	TotalEndpoints     int            `json:"total_endpoints,omitempty"`
+	ID                            string         `json:"id"`
+	Name                          string         `json:"name"`
+	State                         string         `json:"state"`
+	CreatedBy                     string         `json:"created_by,omitempty"`
+	CreatedAt                     time.Time      `json:"created_at"`
+	UpdatedAt                     time.Time      `json:"updated_at"`
+	WindowStart                   time.Time      `json:"window_start"`
+	WindowEnd                     time.Time      `json:"window_end"`
+	ScheduledFor                  *time.Time     `json:"scheduled_for,omitempty"`
+	MaxConcurrency                int            `json:"max_concurrency"`
+	CanaryCount                   int            `json:"canary_count"`
+	RebootPolicy                  string         `json:"reboot_policy"`
+	StopOnFailure                 bool           `json:"stop_on_failure"`
+	Note                          string         `json:"note,omitempty"`
+	Items                         []CampaignItem `json:"items,omitempty"`
+	CanaryEndpoints               []string       `json:"canary_endpoints,omitempty"`
+	CanaryEndpointIDs             []string       `json:"canary_endpoint_ids,omitempty"`
+	CanaryActions                 int            `json:"canary_actions,omitempty"`
+	CanaryRebootImpact            int            `json:"canary_reboot_impact,omitempty"`
+	TotalEndpoints                int            `json:"total_endpoints,omitempty"`
+	TotalOperations               int            `json:"total_operations"`
+	ActiveOperations              int            `json:"active_operations"`
+	PendingOperations             int            `json:"pending_operations"`
+	RunningOperations             int            `json:"running_operations"`
+	VerifiedOperations            int            `json:"verified_operations"`
+	FailedOperations              int            `json:"failed_operations"`
+	RebootRequiredOperations      int            `json:"reboot_required_operations"`
+	NeedsReconciliationOperations int            `json:"needs_reconciliation_operations"`
+	NextEventAt                   *time.Time     `json:"next_event_at,omitempty"`
 }
 
 // CampaignItem assigns one operation to a deployment batch.
@@ -813,6 +828,207 @@ func (s *Store) ListOperations(ctx context.Context, asset string, limit int) ([]
 	return out, rows.Err()
 }
 
+// PauseCampaign stops new starts for an active deployment campaign while
+// allowing installers that are already running to finish safely. Queued tasks
+// that have not started are returned to the approved state with their queued
+// task marked failed so a resume creates a fresh claimable task.
+func (s *Store) PauseCampaign(ctx context.Context, id, actor string) (Campaign, error) {
+	id = strings.TrimSpace(id)
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "operator"
+	}
+	now := s.now().UTC()
+	nowS := now.Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Campaign{}, err
+	}
+	defer tx.Rollback()
+	c, err := scanCampaign(tx.QueryRowContext(ctx, `SELECT `+campaignColumns+` FROM patch_campaigns WHERE id = ?`, id))
+	if err != nil {
+		return Campaign{}, err
+	}
+	if c.State == CampaignPaused {
+		if err := tx.Commit(); err != nil {
+			return Campaign{}, err
+		}
+		return s.GetCampaign(ctx, id)
+	}
+	if c.State != CampaignApproved && c.State != CampaignDeploying {
+		return Campaign{}, fmt.Errorf("%w: campaign is %s", ErrCampaignNotPausable, c.State)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE campaign_id = ? AND state = ?`, id, StateQueued)
+	if err != nil {
+		return Campaign{}, err
+	}
+	var queued []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			rows.Close()
+			return Campaign{}, serr
+		}
+		queued = append(queued, op)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Campaign{}, err
+	}
+	rows.Close()
+	for _, op := range queued {
+		noteText := fmt.Sprintf("paused by %s before start; awaiting resume", actor)
+		if strings.TrimSpace(op.TaskID) != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, lease_expires_at = NULL
+				WHERE id = ? AND status = ?`, fleet.TaskFailed, nowS, "paused by "+actor+" before start", op.TaskID, fleet.TaskQueued); err != nil {
+				return Campaign{}, err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
+				VALUES (?,?,?,?,?,?)`, op.AgentID, nowS, fleet.StateIdle, "patch", 0,
+				"managed patch paused before start"); err != nil {
+				return Campaign{}, err
+			}
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, task_id = '', note = ?, updated_at = ?
+			WHERE id = ? AND state = ?`, StateApproved, noteText, nowS, op.ID, StateQueued); err != nil {
+			return Campaign{}, err
+		}
+		if op.AttemptID != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, task_id = '', note = ?, updated_at = ?
+				WHERE id = ? AND operation_id = ? AND state = ?`, StateApproved, noteText, nowS, op.AttemptID, op.ID, StateQueued); err != nil {
+				return Campaign{}, err
+			}
+		}
+	}
+	var running int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_operations WHERE campaign_id = ? AND state = ?`,
+		id, StateRunning).Scan(&running); err != nil {
+		return Campaign{}, err
+	}
+	note := fmt.Sprintf("paused by %s; %d queued operation(s) returned to approved; %d running installer(s) allowed to finish", actor, len(queued), running)
+	if _, err := tx.ExecContext(ctx, `UPDATE patch_campaigns SET state = ?, note = ?, updated_at = ? WHERE id = ?`,
+		CampaignPaused, note, nowS, id); err != nil {
+		return Campaign{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Campaign{}, err
+	}
+	return s.GetCampaign(ctx, id)
+}
+
+// ResumeCampaign resumes a paused campaign only inside its original
+// maintenance window. Expired authorization cannot be revived by resume.
+func (s *Store) ResumeCampaign(ctx context.Context, id, actor string) (Campaign, error) {
+	id = strings.TrimSpace(id)
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "operator"
+	}
+	now := s.now().UTC()
+	nowS := now.Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Campaign{}, err
+	}
+	defer tx.Rollback()
+	c, err := scanCampaign(tx.QueryRowContext(ctx, `SELECT `+campaignColumns+` FROM patch_campaigns WHERE id = ?`, id))
+	if err != nil {
+		return Campaign{}, err
+	}
+	if c.State != CampaignPaused {
+		return Campaign{}, fmt.Errorf("%w: campaign is %s", ErrCampaignNotResumable, c.State)
+	}
+	if !now.Before(c.WindowEnd) {
+		return Campaign{}, fmt.Errorf("%w (ended %s)", ErrCampaignWindowExpired, c.WindowEnd.UTC().Format(time.RFC3339))
+	}
+	note := fmt.Sprintf("resumed by %s within authorization window ending %s", actor, c.WindowEnd.UTC().Format(time.RFC3339))
+	if _, err := tx.ExecContext(ctx, `UPDATE patch_campaigns SET state = ?, note = ?, updated_at = ? WHERE id = ? AND state = ?`,
+		CampaignApproved, note, nowS, id, CampaignPaused); err != nil {
+		return Campaign{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Campaign{}, err
+	}
+	return s.GetCampaign(ctx, id)
+}
+
+// CancelCampaign stops new starts for a deployment campaign: approved and
+// queued operations are canceled and queued tasks are failed before claim.
+// Installers already running are left untouched so they can finish safely and
+// report their result.
+func (s *Store) CancelCampaign(ctx context.Context, id, actor string) (Campaign, error) {
+	id = strings.TrimSpace(id)
+	actor = strings.TrimSpace(actor)
+	if actor == "" {
+		actor = "operator"
+	}
+	now := s.now().UTC()
+	nowS := now.Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Campaign{}, err
+	}
+	defer tx.Rollback()
+	c, err := scanCampaign(tx.QueryRowContext(ctx, `SELECT `+campaignColumns+` FROM patch_campaigns WHERE id = ?`, id))
+	if err != nil {
+		return Campaign{}, err
+	}
+	if c.State == CampaignCanceled {
+		if err := tx.Commit(); err != nil {
+			return Campaign{}, err
+		}
+		return s.GetCampaign(ctx, id)
+	}
+	if c.State != CampaignApproved && c.State != CampaignDeploying && c.State != CampaignPaused {
+		return Campaign{}, fmt.Errorf("%w: campaign is %s", ErrCampaignNotCancelable, c.State)
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE campaign_id = ? AND state IN (?,?)`,
+		id, StateApproved, StateQueued)
+	if err != nil {
+		return Campaign{}, err
+	}
+	var pending []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			rows.Close()
+			return Campaign{}, serr
+		}
+		pending = append(pending, op)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return Campaign{}, err
+	}
+	rows.Close()
+	reason := "campaign canceled by " + actor
+	for _, op := range pending {
+		if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateCanceled, reason, now); err != nil {
+			return Campaign{}, err
+		}
+	}
+	var running int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_operations WHERE campaign_id = ? AND state = ?`,
+		id, StateRunning).Scan(&running); err != nil {
+		return Campaign{}, err
+	}
+	note := fmt.Sprintf("canceled by %s; %d pending operation(s) canceled; %d running installer(s) allowed to finish safely", actor, len(pending), running)
+	if _, err := tx.ExecContext(ctx, `UPDATE patch_campaigns SET state = ?, note = ?, updated_at = ? WHERE id = ?`,
+		CampaignCanceled, note, nowS, id); err != nil {
+		return Campaign{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return Campaign{}, err
+	}
+	return s.GetCampaign(ctx, id)
+}
+
 func parseApproval(now time.Time, a Approval) (start, end time.Time, scheduled *time.Time, policy string, err error) {
 	start, err = time.Parse(time.RFC3339, strings.TrimSpace(a.WindowStart))
 	if err != nil {
@@ -1097,7 +1313,8 @@ func (s *Store) GetCampaign(ctx context.Context, id string) (Campaign, error) {
 	if err != nil {
 		return Campaign{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT i.operation_id, i.batch, i.position, o.asset, o.agent_id, o.restart_required
+	rows, err := s.db.QueryContext(ctx, `SELECT i.operation_id, i.batch, i.position, o.asset, o.agent_id,
+		o.restart_required, o.state, o.scheduled_for, o.window_start
 		FROM patch_campaign_items i JOIN patch_operations o ON o.id = i.operation_id
 		WHERE i.campaign_id = ? ORDER BY i.batch, i.position`, c.ID)
 	if err != nil {
@@ -1106,14 +1323,56 @@ func (s *Store) GetCampaign(ctx context.Context, id string) (Campaign, error) {
 	defer rows.Close()
 	seenCanary := map[string]bool{}
 	seenTotal := map[string]bool{}
+	now := s.now().UTC()
+	var earliestPending *time.Time
+	consider := func(t *time.Time) {
+		if t == nil || t.IsZero() || !t.After(now) {
+			return
+		}
+		if earliestPending == nil || t.Before(*earliestPending) {
+			u := t.UTC()
+			earliestPending = &u
+		}
+	}
 	for rows.Next() {
 		var it CampaignItem
-		var asset, agentID string
+		var asset, agentID, state string
 		var restart int
-		if err := rows.Scan(&it.OperationID, &it.Batch, &it.Position, &asset, &agentID, &restart); err != nil {
+		var scheduledRaw, windowStartRaw sql.NullString
+		if err := rows.Scan(&it.OperationID, &it.Batch, &it.Position, &asset, &agentID, &restart,
+			&state, &scheduledRaw, &windowStartRaw); err != nil {
 			return Campaign{}, err
 		}
 		c.Items = append(c.Items, it)
+		c.TotalOperations++
+		switch state {
+		case StateApproved, StateQueued, StateAwaitingApproval:
+			c.PendingOperations++
+			if state == StateApproved || state == StateQueued {
+				if scheduledRaw.Valid && strings.TrimSpace(scheduledRaw.String) != "" {
+					if t, perr := time.Parse(time.RFC3339, scheduledRaw.String); perr == nil {
+						consider(&t)
+					}
+				} else if windowStartRaw.Valid && strings.TrimSpace(windowStartRaw.String) != "" {
+					if t, perr := time.Parse(time.RFC3339, windowStartRaw.String); perr == nil {
+						consider(&t)
+					}
+				}
+			}
+		case StateRunning:
+			c.RunningOperations++
+		case StateVerified:
+			c.VerifiedOperations++
+		case StateFailed:
+			c.FailedOperations++
+		case StateRebootRequired:
+			c.RebootRequiredOperations++
+		case StateNeedsReconciliation:
+			c.NeedsReconciliationOperations++
+		}
+		if activeOperationStates[state] {
+			c.ActiveOperations++
+		}
 		identity := strings.ToLower(strings.TrimSpace(agentID))
 		if identity == "" {
 			identity = "asset:" + strings.ToLower(strings.TrimSpace(asset))
@@ -1138,7 +1397,21 @@ func (s *Store) GetCampaign(ctx context.Context, id string) (Campaign, error) {
 			}
 		}
 	}
-	return c, rows.Err()
+	if err := rows.Err(); err != nil {
+		return Campaign{}, err
+	}
+	if c.State == CampaignApproved || c.State == CampaignDeploying || c.State == CampaignPaused {
+		if c.ScheduledFor != nil && c.ScheduledFor.After(now) {
+			u := c.ScheduledFor.UTC()
+			c.NextEventAt = &u
+		} else if c.WindowStart.After(now) {
+			u := c.WindowStart.UTC()
+			c.NextEventAt = &u
+		} else if c.State != CampaignPaused && earliestPending != nil {
+			c.NextEventAt = earliestPending
+		}
+	}
+	return c, nil
 }
 
 // ListCampaigns returns recent campaigns.
@@ -2644,6 +2917,11 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	if err != nil {
 		return Operation{}, err
 	}
+	if expiry, bound := operationManifestExpiry(op.PlanJSON); bound {
+		if expiry.IsZero() || pe.After(expiry) {
+			return Operation{}, fmt.Errorf("%w: retry window must end within the deployment manifest authorization expiry; create a fresh deployment preview for another window", ErrNotRetryable)
+		}
+	}
 	// Copy the frozen request/target/baseline/scope from the prior attempt (or
 	// legacy operation snapshot) into a fresh immutable attempt. The prior
 	// attempt row is never modified by this retry.
@@ -2692,6 +2970,9 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 		return Operation{}, err
 	}
 	noteText := fmt.Sprintf("retry requested by %s for %s..%s", strings.TrimSpace(approval.Actor), ps.UTC().Format(time.RFC3339), pe.UTC().Format(time.RFC3339))
+	if reason := strings.TrimSpace(approval.Reason); reason != "" {
+		noteText += "; reason: " + reason
+	}
 	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET
 		state = ?, attempt_id = ?, attempt_no = ?, task_id = '', scan_task_id = '', result_json = '', note = ?,
 		approved_by = ?, approved_at = ?, window_start = ?, window_end = ?, scheduled_for = ?,
@@ -2864,6 +3145,9 @@ func (s *Store) RollbackOperationWithApproval(ctx context.Context, id, actor str
 		return "[]"
 	}()
 	rollbackNote := fmt.Sprintf("rollback of %s (%s) requested by %s; observed %s -> %s; recovery target %s", op.ID, att.ID, actor, observedBefore, observedAfter, firstNonEmpty(target, targetBuild, op.KB))
+	if reason := strings.TrimSpace(approval.Reason); reason != "" {
+		rollbackNote += "; reason: " + reason
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_operations
 		(id, attempt_id, attempt_no, action_id, action_label, asset, agent_id, platform, kind, manager, package_name,
 		 installed_version, target_version, target_build, kb, previous_version, restart_required,

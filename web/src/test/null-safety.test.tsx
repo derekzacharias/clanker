@@ -45,9 +45,9 @@ describe("null-safe rendering", () => {
   it("renders the overview even when list fields arrive as null", async () => {
     mockApi([["/api/overview", overviewWithNulls]]);
     render(<Overview />);
-    expect(await screen.findByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
     expect(screen.getByText(/No actionable findings in the assessed scope/i)).toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Overview" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
   });
 
   it("renders an asset with null finding lists", async () => {

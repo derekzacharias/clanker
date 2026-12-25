@@ -490,24 +490,51 @@ paths:
   /api/patch/operations/{id}/retry:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Retry a failed/canceled operation with a fresh maintenance window
-      responses: { "200": { description: Retried/PatchOperation } }
+      summary: Retry a failed/canceled operation with a fresh maintenance window and optional reason; successful/uncertain/manifest-expired operations are refused
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+                scheduled_for: { type: string, format: date-time }
+                reboot_policy: { type: string, enum: [manual, defer, automatic] }
+                reason: { type: string }
+      responses:
+        "200": { description: Retried/PatchOperation with new immutable attempt }
+        "409": { description: "not_retryable or invalid_patch_state" }
   /api/patch/operations/{id}/rollback:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Create a controlled inverse operation for an applied change
-      responses: { "201": { description: Rollback/PatchOperation } }
+      summary: Create a controlled inverse operation for an applied changed outcome with reason and optional fresh window/reboot policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+                scheduled_for: { type: string, format: date-time }
+                reboot_policy: { type: string, enum: [manual, defer, automatic] }
+      responses:
+        "201": { description: Rollback/PatchOperation with reason recorded in note and audit }
+        "409": { description: "not_rollbackable" }
   /api/patch/campaigns:
     get:
-      summary: Cursor-paginated deployment campaigns with ordered batches, filtered totals and state counts
+      summary: Cursor-paginated deployment campaigns with ordered batches, true filtered/scope totals, state counts, scope counts and per-campaign operation stats
       parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [active, scheduled, history] }, description: "Active = deploying/paused/started approved; Scheduled = future approved; History = completed/stopped/canceled" }
         - { name: state, in: query, schema: { type: string } }
         - { name: q, in: query, schema: { type: string } }
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
       responses:
-        "200": { description: "CampaignPage: items, total, state_counts, next_cursor, limit" }
-        "400": { description: Invalid limit or cursor }
+        "200": { description: "CampaignPage: items (total_operations, active_operations, pending_operations, running_operations, verified_operations, failed_operations, reboot_required_operations, needs_reconciliation_operations, next_event_at), total, state_counts, scope_counts, next_cursor, limit" }
+        "400": { description: "Invalid limit, cursor or scope (invalid_scope)" }
     post:
       summary: Administrator bulk approval and ordered/canary campaign creation (finding-derived compatibility; manifest-bound operations rejected with 409 manifest_confirmation_required)
       responses:
@@ -522,7 +549,28 @@ paths:
   /api/patch/campaigns/{id}:
     get:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Campaign } }
+      responses: { "200": { description: "Campaign with items plus computed active/pending/running/verified/failed/reboot-required/needs-reconciliation operation counts and next_event_at" } }
+  /api/patch/campaigns/{id}/pause:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Pause a deployment (stop new starts; queued unclaimed tasks released; running native installers finish safely)
+      responses:
+        "200": { description: Paused campaign with running_operations preserved }
+        "409": { description: invalid_campaign_state }
+  /api/patch/campaigns/{id}/resume:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Resume a paused deployment only inside its original maintenance window with managed execution enabled
+      responses:
+        "200": { description: Resumed campaign (queue attempt starts if window open) }
+        "409": { description: "campaign_window_expired, invalid_campaign_state or managed_execution_disabled" }
+  /api/patch/campaigns/{id}/cancel:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Cancel approved/queued work in a deployment while allowing in-flight native installers to finish safely (idempotent)
+      responses:
+        "200": { description: Canceled campaign with running_operations preserved }
+        "409": { description: invalid_campaign_state }
   /api/agents/patch-result:
     post:
       summary: Agent bearer-token structured patch result (attempt-fenced, idempotent)

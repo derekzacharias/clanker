@@ -70,9 +70,11 @@ type Config struct {
 	UpdatedAt *time.Time `json:"updated_at,omitempty"`
 }
 
-// DefaultConfig is deliberately conservative: manual, high and above, ten issues a run.
+// DefaultConfig is deliberately conservative: manual, high and above, ten issues
+// a run, and no optional AI drafting for new installs. Existing configured
+// delivery-ticket integrations and secrets are left untouched.
 func DefaultConfig() Config {
-	return Config{Mode: ModeManual, MinSeverity: "high", MaxPerRun: 10, UseAI: true}
+	return Config{Mode: ModeManual, MinSeverity: "high", MaxPerRun: 10, UseAI: false}
 }
 
 // Normalize validates and fills defaults.

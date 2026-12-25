@@ -403,6 +403,8 @@ export default function Endpoints() {
                 {(data.counts.failure ?? 0) > 0 ? ` · ${data.counts.failure} need attention` : ""}
               </span>
             ) : null}
+            <Button variant="secondary" size="sm" onClick={() => navigate("/scans")}>Scan history</Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate("/reports")}>Reports</Button>
             <Button variant="primary" onClick={() => setAddOpen(true)} aria-haspopup="dialog">
               <Plus className="h-4 w-4" aria-hidden="true" /> Add endpoint
             </Button>

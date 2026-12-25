@@ -173,14 +173,16 @@ test.describe("Deployment wizard", () => {
       if (req.method() === "POST" && req.url().includes("/api/patch/deployments/previews/") && req.url().endsWith("/confirm")) confirmRequests++;
     });
     await approve.dblclick();
-    await expect(page).toHaveURL(/\/remediation\?tab=verification/, { timeout: 15_000 });
+    await expect(page).toHaveURL(/\/deployments\?campaign=/, { timeout: 15_000 });
+    await expect(page.getByRole("heading", { level: 1, name: "Deployments" })).toBeVisible();
     expect(confirmRequests).toBe(1);
     const campaigns = await apiGet<{ items: { id: string; name: string }[]; total: number }>(page, `/api/patch/campaigns?q=${encodeURIComponent(campaignName)}`);
     expect(campaigns.items.filter((c) => c.name === campaignName)).toHaveLength(1);
     const ops = await apiGet<{ items: { asset: string; campaign_id?: string }[]; total: number }>(page, `/api/patch/operations?q=${encodeURIComponent(suffix)}`);
     const wizardAssets = new Set([fleet.a.host, fleet.b.host]);
     expect(ops.items.filter((op) => wizardAssets.has(op.asset))).toHaveLength(2);
-    await expect(page.getByRole("heading", { name: "Proof & reporting" })).toBeVisible();
+    await expect(page.getByText(campaignName).first()).toBeVisible();
+    await expect(page.getByRole("heading", { name: fleet.a.host })).toBeVisible();
     expectNoIssues(issues);
   });
 

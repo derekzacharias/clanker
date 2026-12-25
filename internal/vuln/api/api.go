@@ -539,6 +539,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/patch/campaigns", s.handlePatchCreateCampaign)
 	s.mux.HandleFunc("POST /api/patch/campaigns/from-actions", s.handlePatchCampaignFromActions)
 	s.mux.HandleFunc("GET /api/patch/campaigns/{id}", s.handlePatchGetCampaign)
+	s.mux.HandleFunc("POST /api/patch/campaigns/{id}/pause", s.handlePatchCampaignPause)
+	s.mux.HandleFunc("POST /api/patch/campaigns/{id}/resume", s.handlePatchCampaignResume)
+	s.mux.HandleFunc("POST /api/patch/campaigns/{id}/cancel", s.handlePatchCampaignCancel)
 
 	// GitLab ticketing: configuration, connection test, and issues.
 	s.mux.HandleFunc("GET /api/integrations/gitlab", s.handleGitLabGet)

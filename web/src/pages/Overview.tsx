@@ -81,7 +81,7 @@ export default function Overview() {
     return (
       <div>
         <PageHeader
-          title="Overview"
+          title="Dashboard"
           description="Operational patch compliance, urgent updates, endpoint attention and recent deployments."
           help="Patch metrics come from the shared patch metric contract and server-side update evidence. If the dashboard request fails, values stay unknown rather than becoming zero."
         />
@@ -119,7 +119,7 @@ export default function Overview() {
   return (
     <div className="overview space-y-4 xl:space-y-5">
       <PageHeader
-        title="Overview"
+        title="Dashboard"
         description={
           <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
             <span>Scope: {d.scope.label}</span>
@@ -324,7 +324,7 @@ export default function Overview() {
           title="Recent deployments"
           description="Latest managed patch operations and their server-recorded states."
           actions={
-            <Link to="/remediation?tab=verification" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
+            <Link to="/deployments" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
               Open deployment history <ArrowRight className="size-3.5" aria-hidden="true" />
             </Link>
           }

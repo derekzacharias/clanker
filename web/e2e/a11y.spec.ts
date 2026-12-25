@@ -6,10 +6,14 @@ import AxeBuilder from "@axe-core/playwright";
  * the keyboard tests below cover behaviour axe cannot see.
  */
 const PAGES: { path: string; name: string }[] = [
-  { path: "/", name: "overview" },
+  { path: "/", name: "dashboard" },
   { path: "/assets", name: "assets" },
   { path: "/assets/openclaw", name: "asset detail" },
   { path: "/updates", name: "updates" },
+  { path: "/deployments", name: "deployments" },
+  { path: "/deployments?campaign=CAMP-FIXTURE-ACTIVE", name: "deployment detail" },
+  { path: "/policies", name: "policies" },
+  { path: "/settings?tab=advanced&section=ask", name: "settings advanced" },
   { path: "/endpoints", name: "endpoints" },
   { path: "/endpoints/AGT-FIXTURE0000", name: "endpoint detail" },
   { path: "/vulnerabilities?q=CVE-2023-48795", name: "vulnerabilities" },
@@ -75,14 +79,14 @@ test.describe("keyboard workflows", () => {
   test("the whole sidebar is reachable with the keyboard", async ({ page }) => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: /Workflow/i });
-    await nav.getByRole('link', { name: 'Findings', exact: true }).focus();
+    await nav.getByRole('link', { name: 'Deployments', exact: true }).focus();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/vulnerabilities/);
+    await expect(page).toHaveURL(/\/deployments/);
   });
 
   test("dialogs trap focus, close on Escape and restore focus", async ({ page }) => {
-    await page.goto("/");
-    const trigger = page.getByRole("button", { name: /Ask Guard/i }).first();
+    await page.goto("/settings?tab=advanced&section=ask");
+    const trigger = page.getByRole("button", { name: "Open Ask Guard" });
     await trigger.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();

@@ -22,6 +22,9 @@ const Updates = lazy(() => import("./pages/Updates"));
 const Endpoints = lazy(() => import("./pages/Endpoints"));
 const EndpointDetail = lazy(() => import("./pages/EndpointDetail"));
 const DeploymentReview = lazy(() => import("./pages/DeploymentReview"));
+const Deployments = lazy(() => import("./pages/Deployments"));
+const Policies = lazy(() => import("./pages/Policies"));
+const Reports = lazy(() => import("./pages/Reports"));
 
 function Routes() {
   const pathname = usePathname();
@@ -31,8 +34,13 @@ function Routes() {
   if (pathname === "/updates") return <Updates />;
   if (pathname === "/endpoints") return <Endpoints />;
   if (pathname === "/deployments/review") return <DeploymentReview />;
+  if (pathname === "/deployments") return <Deployments />;
+  const deployment = matchRoute("/deployments/:id", pathname);
+  if (deployment) return <Deployments campaignId={deployment.id} />;
   const endpoint = matchRoute("/endpoints/:id", pathname);
   if (endpoint) return <EndpointDetail id={endpoint.id} />;
+  if (pathname === "/policies") return <Policies />;
+  if (pathname === "/reports") return <Reports />;
   const asset = matchRoute("/assets/:host", pathname);
   if (asset) return <AssetDetail host={asset.host} />;
   if (pathname === "/vulnerabilities") return <Vulnerabilities />;
@@ -44,7 +52,6 @@ function Routes() {
   // reports live inside Scans.
   if (pathname === "/fix-verify") return <FixVerify />;
   if (pathname === "/ownership") return <FixVerify initialTab="team" />;
-  if (pathname === "/reports") return <Scans initialTab="reports" />;
   const report = matchRoute("/reports/:id", pathname);
   if (report) return <ReportView id={report.id} />;
   if (pathname === "/settings") return <Settings />;

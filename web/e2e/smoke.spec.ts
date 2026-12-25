@@ -6,7 +6,7 @@ import { trackIssues, expectNoIssues } from "./helpers";
  * console errors, page errors or failed requests.
  */
 const ROUTES: { path: string; heading: RegExp }[] = [
-  { path: "/", heading: /^Overview$|Run your first scan/i },
+  { path: "/", heading: /^Dashboard$/i },
   { path: "/assets", heading: /^Assets$/i },
   { path: "/endpoints", heading: /^Endpoints$/i },
   { path: "/endpoints/AGT-FIXTURE0000", heading: /fixture-endpoint-000/i },
@@ -14,7 +14,10 @@ const ROUTES: { path: string; heading: RegExp }[] = [
   { path: "/vulnerabilities", heading: /^Findings$/i },
   { path: "/scans", heading: /^Scans$/i },
   { path: "/scans/new", heading: /^New scan$/i },
-  { path: "/reports", heading: /^Scans$/i },
+  { path: "/reports", heading: /^Reports$/i },
+  { path: "/deployments", heading: /^Deployments$/i },
+  { path: "/deployments?campaign=CAMP-FIXTURE-ACTIVE", heading: /^Deployments$/i },
+  { path: "/policies", heading: /^Policies$/i },
   { path: "/settings", heading: /^Administration$/i },
   { path: "/settings?tab=intelligence", heading: /^Administration$/i },
   { path: "/fleet", heading: /^Fleet$/i },
@@ -24,6 +27,7 @@ const ROUTES: { path: string; heading: RegExp }[] = [
   { path: "/remediation?tab=team", heading: /^Remediation$/i },
   { path: "/fix-verify", heading: /^Remediation$/i },
   { path: "/settings?tab=improvement", heading: /^Administration$/i },
+  { path: "/settings?tab=advanced&section=ask", heading: /^Administration$/i },
   { path: "/settings?tab=access", heading: /^Administration$/i },
   { path: "/account", heading: /^Profile & Account$/i },
 ];
@@ -53,11 +57,11 @@ test("sidebar navigation reaches every section", async ({ page }) => {
   for (const [label, url] of [
     ["Endpoints", /\/endpoints$/],
     ["Updates", /\/updates$/],
-    ["Scans", /\/scans$/],
-    ["Findings", /\/vulnerabilities/],
-    ["Remediation", /\/remediation/],
+    ["Deployments", /\/deployments$/],
+    ["Policies", /\/policies$/],
+    ["Reports", /\/reports$/],
     ["Administration", /\/settings/],
-    ["Overview", /\/$/],
+    ["Dashboard", /\/$/],
   ] as const) {
     const group = label === "Administration" ? "Administration" : "Workflow";
     const nav = page.getByRole("navigation", { name: group, exact: true });
@@ -67,9 +71,14 @@ test("sidebar navigation reaches every section", async ({ page }) => {
 });
 
 test("active navigation item is marked for assistive technology", async ({ page }) => {
-  await page.goto("/vulnerabilities");
-  await expect(page.getByRole("navigation", { name: /Workflow/i }).getByRole("link", { name: "Findings" })).toHaveAttribute(
+  await page.goto("/deployments");
+  await expect(page.getByRole("navigation", { name: /Workflow/i }).getByRole("link", { name: "Deployments" })).toHaveAttribute(
     "aria-current",
     "page",
   );
+  // Legacy routes stay reachable and map to the relevant primary destination.
+  await page.goto("/scans");
+  await expect(page.getByRole("navigation", { name: /Workflow/i }).getByRole("link", { name: "Reports" })).toHaveAttribute("aria-current", "page");
+  await page.goto("/fleet");
+  await expect(page.getByRole("navigation", { name: /Workflow/i }).getByRole("link", { name: "Endpoints" })).toHaveAttribute("aria-current", "page");
 });

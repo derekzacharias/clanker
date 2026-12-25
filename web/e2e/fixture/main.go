@@ -22,6 +22,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
+	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
 	"github.com/bgdnvk/clanker/internal/vuln/updates"
@@ -233,6 +234,9 @@ func build(path string) error {
 	if err := seedFixtureMetricHistory(ctx, store); err != nil {
 		return fmt.Errorf("fixture metric history: %w", err)
 	}
+	if err := seedFixtureDeployments(ctx, store); err != nil {
+		return fmt.Errorf("fixture deployments: %w", err)
+	}
 	return nil
 }
 
@@ -268,6 +272,239 @@ func fixtureUpdateCandidate(updateID, version, severity string, restart bool, cv
 		Classifications: classifications, Severity: severity, CVEs: cves, Source: "ubuntu-main",
 		State: model.UpdateStateOffered, Applicability: "eligible", ExpectedRestart: restart,
 	}
+}
+
+// seedFixtureDeployments seeds realistic deployment history across all 300
+// fixture endpoints: 29 archived campaigns (including an older failure on a
+// later history page), an active canary rollout with mixed states, a paused
+// deployment with an in-flight installer, a scheduled future deployment and one
+// immutable verification receipt. Timestamps are relative to real server time
+// so Active/Scheduled/History views work in Playwright.
+func seedFixtureDeployments(ctx context.Context, store *intel.Store) error {
+	if _, err := patchops.New(store.DB()); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	db := store.DB()
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	insertCampaign := func(id, name, state, note string, created, start, end time.Time, scheduled *time.Time, maxConc, canary int) error {
+		_, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_campaigns
+			(id, name, state, created_by, created_at, updated_at, window_start, window_end, scheduled_for,
+			 max_concurrency, canary_count, reboot_policy, stop_on_failure, note)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, name, state, "admin", created.UTC().Format(time.RFC3339), created.UTC().Format(time.RFC3339),
+			start.UTC().Format(time.RFC3339), end.UTC().Format(time.RFC3339), func() any {
+				if scheduled == nil {
+					return nil
+				}
+				return scheduled.UTC().Format(time.RFC3339)
+			}(), maxConc, canary, "manual", 1, note)
+		return err
+	}
+	insertOp := func(campaignID, opID, attemptID, actionID, actionLabel, asset, agentID, state, note string, created, start, end time.Time, restart bool, before, after string) error {
+		result := ""
+		changeOutcome := "uncertain"
+		if state == "verified" || state == "applied" || state == "verification_pending" || state == "reboot_required" {
+			changeOutcome = "changed"
+			result = fmt.Sprintf(`{"status":"done","healthy":true,"before_version":%q,"after_version":%q,"note":"fixture simulated install"}`, before, after)
+		} else if state == "failed" {
+			result = fmt.Sprintf(`{"status":"failed","healthy":false,"note":%q}`, note)
+		}
+		createdS := created.UTC().Format(time.RFC3339)
+		startS := start.UTC().Format(time.RFC3339)
+		endS := end.UTC().Format(time.RFC3339)
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_operations
+			(id, attempt_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform, kind, manager,
+			 package_name, installed_version, target_version, restart_required, allow_reboot, state, requested_by,
+			 requested_at, approved_by, approved_at, window_start, window_end, reboot_policy, campaign_id, task_id,
+			 attempts, note, plan_json, item_ids_json, result_json, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			opID, attemptID, 1, actionID, "fixture-"+actionID, actionLabel, asset, agentID, "debian",
+			"package_upgrade", "apt", "fixture-pkg", "1.0", "2.0-1", boolFixtureInt(restart), 0, state,
+			"admin", createdS, "admin", createdS, startS, endS, "manual", campaignID, "",
+			map[bool]int{true: 1, false: 0}[state == "running" || state == "verified" || state == "failed" || state == "reboot_required" || state == "verification_pending" || state == "applied"],
+			note, "{}", "[]", result, createdS, createdS); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_attempts
+			(id, operation_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform, kind, manager,
+			 package_name, installed_version, target_version, restart_required, allow_reboot, plan_json, approved_by,
+			 approved_at, window_start, window_end, reboot_policy, state, task_attempt, result_json, before_version,
+			 after_version, already_applied, restart_pending, change_outcome, note, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			attemptID, opID, 1, actionID, "fixture-"+actionID, actionLabel, asset, agentID, "debian",
+			"package_upgrade", "apt", "fixture-pkg", "1.0", "2.0-1", boolFixtureInt(restart), 0, "{}", "admin",
+			createdS, startS, endS, "manual", state, func() int {
+				if state == "running" || state == "verified" || state == "failed" || state == "reboot_required" || state == "verification_pending" || state == "applied" {
+					return 1
+				}
+				return 0
+			}(), result, before, after, 0, boolFixtureInt(state == "reboot_required"), changeOutcome, note, createdS, createdS); err != nil {
+			return err
+		}
+		return nil
+	}
+	fixtureEndpoint := func(index int) (host, agentID string) {
+		return fmt.Sprintf("fixture-endpoint-%03d", index), fmt.Sprintf("AGT-FIXTURE%04d", index)
+	}
+	// 29 archived campaigns × 10 endpoints covers endpoint indexes 5..294.
+	for i := 0; i < 29; i++ {
+		campIdx := i + 1
+		campID := fmt.Sprintf("CAMP-FIXTURE-ARCHIVE-%02d", campIdx)
+		created := now.Add(-time.Duration(40-i*1) * 24 * time.Hour)
+		start := created.Add(2 * time.Hour)
+		end := start.Add(90 * time.Minute)
+		name := fmt.Sprintf("Fixture archived rollout %02d", campIdx)
+		note := "fixture completed maintenance window"
+		state := "completed"
+		if campIdx == 1 {
+			name = "Fixture older failed rollout"
+			note = "batch 2 failed health check; earlier verified devices retained"
+			state = "stopped"
+		} else if campIdx%5 == 0 {
+			state = "canceled"
+			note = "fixture canceled before remaining batches"
+		} else if campIdx%3 == 0 {
+			state = "completed"
+		} else {
+			state = "stopped"
+			note = "fixture stopped after a failed batch; remaining work canceled"
+		}
+		if err := insertCampaign(campID, name, state, note, created, start, end, nil, 4, 1); err != nil {
+			return err
+		}
+		for j := 0; j < 10; j++ {
+			epIdx := 5 + i*10 + j
+			host, agent := fixtureEndpoint(epIdx)
+			opID := fmt.Sprintf("POP-FIXTURE-ARCH-%02d-%02d", campIdx, j)
+			attemptID := fmt.Sprintf("PAT-FIXTURE-ARCH-%02d-%02d", campIdx, j)
+			actionID := fmt.Sprintf("ACT-FIXTURE-ARCH-%02d-%02d", campIdx, j)
+			opState := "verified"
+			restart := j%4 == 0
+			note := "verified by post-install assessment"
+			switch j {
+			case 0:
+				opState = "failed"
+				note = "fixture installer failed dependency check"
+			case 1:
+				opState = "reboot_required"
+				note = "installed; waiting for endpoint restart"
+			case 2:
+				opState = "missed_window"
+				note = "maintenance window ended before start"
+			case 3:
+				opState = "verification_pending"
+				note = "installed; waiting for verification assessment"
+			}
+			if campIdx == 1 && j == 0 {
+				note = "fixture older failure: installer failed signature check"
+			}
+			if err := insertOp(campID, opID, attemptID, actionID, "Upgrade fixture-pkg on "+host, host, agent,
+				opState, note, created, start, end, restart, "1.0", "2.0-1"); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_campaign_items (campaign_id, operation_id, batch, position) VALUES (?,?,?,?)`,
+				campID, opID, 1, j); err != nil {
+				return err
+			}
+		}
+	}
+	// Active canary rollout over endpoints 0..4 with running, failed, verified,
+	// reboot-required and verification-pending states.
+	activeCreated := now.Add(-2 * time.Hour)
+	activeStart := now.Add(-30 * time.Minute)
+	activeEnd := now.Add(2 * time.Hour)
+	if err := insertCampaign("CAMP-FIXTURE-ACTIVE", "Fixture active canary rollout", "deploying",
+		"canary batch running; later batches wait for verification", activeCreated, activeStart, activeEnd, nil, 2, 1); err != nil {
+		return err
+	}
+	activeStates := []struct{ state, note string }{
+		{"running", "native installer running on endpoint"},
+		{"failed", "fixture installer failed health check"},
+		{"verified", "verified by post-install assessment"},
+		{"reboot_required", "installed; waiting for reboot"},
+		{"verification_pending", "installed; verification scan queued"},
+	}
+	for j, st := range activeStates {
+		host, agent := fixtureEndpoint(j)
+		opID := fmt.Sprintf("POP-FIXTURE-ACTIVE-%d", j)
+		attemptID := fmt.Sprintf("PAT-FIXTURE-ACTIVE-%d", j)
+		actionID := fmt.Sprintf("ACT-FIXTURE-ACTIVE-%d", j)
+		if err := insertOp("CAMP-FIXTURE-ACTIVE", opID, attemptID, actionID, "Upgrade fixture-pkg on "+host, host, agent,
+			st.state, st.note, activeCreated, activeStart, activeEnd, j%2 == 0, "1.0", "2.0-1"); err != nil {
+			return err
+		}
+		batch := 2
+		if j == 0 {
+			batch = 1
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_campaign_items (campaign_id, operation_id, batch, position) VALUES (?,?,?,?)`,
+			"CAMP-FIXTURE-ACTIVE", opID, batch, j); err != nil {
+			return err
+		}
+	}
+	// One immutable verification receipt linked to the active verified operation.
+	if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO verification_receipts
+		(id, action_id, attempt_id, asset, vulnerability_id, product, action_label, outcome, reason, evidence_scope,
+		 verification_report_id, verified_at, source, actor, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"VR-FIXTURE-ACTIVE-2", "ACT-FIXTURE-ACTIVE-2", "PAT-FIXTURE-ACTIVE-2", "fixture-endpoint-002",
+		"CVE-2026-9101", "fixture-pkg", "Upgrade fixture-pkg on fixture-endpoint-002", "verified",
+		"Fixture assessment SCAN-FIXTURE-EP-002 is complete and no longer reports this finding.",
+		"packages", "SCAN-FIXTURE-EP-002", activeCreated.Add(15*time.Minute).Format(time.RFC3339),
+		"report", "fixture", activeCreated.Add(15*time.Minute).Format(time.RFC3339)); err != nil {
+		return err
+	}
+	// Paused campaign with one in-flight installer, so UI must say "paused · 1 ... running" not stopped.
+	pausedCreated := now.Add(-time.Hour)
+	if err := insertCampaign("CAMP-FIXTURE-PAUSED", "Fixture paused rollout", "paused",
+		"paused by admin; 1 running installer allowed to finish", pausedCreated, now.Add(-20*time.Minute), now.Add(90*time.Minute), nil, 2, 1); err != nil {
+		return err
+	}
+	for j, st := range []struct{ state, note string }{
+		{"running", "native installer running; pause lets it finish safely"},
+		{"approved", "returned to approved while paused; resumes creates a fresh claimable task"},
+	} {
+		host, agent := fixtureEndpoint(20 + j)
+		opID := fmt.Sprintf("POP-FIXTURE-PAUSED-%d", j)
+		attemptID := fmt.Sprintf("PAT-FIXTURE-PAUSED-%d", j)
+		actionID := fmt.Sprintf("ACT-FIXTURE-PAUSED-%d", j)
+		if err := insertOp("CAMP-FIXTURE-PAUSED", opID, attemptID, actionID, "Upgrade fixture-pkg on "+host, host, agent,
+			st.state, st.note, pausedCreated, now.Add(-20*time.Minute), now.Add(90*time.Minute), false, "1.0", "2.0-1"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_campaign_items (campaign_id, operation_id, batch, position) VALUES (?,?,?,?)`,
+			"CAMP-FIXTURE-PAUSED", opID, 1, j); err != nil {
+			return err
+		}
+	}
+	// Scheduled future deployment over endpoints 295..299.
+	schedCreated := now.Add(-10 * time.Minute)
+	schedStart := now.Add(2 * time.Hour)
+	schedEnd := now.Add(3 * time.Hour)
+	if err := insertCampaign("CAMP-FIXTURE-SCHEDULED", "Fixture scheduled rollout", "approved",
+		"scheduled for the next maintenance window", schedCreated, schedStart, schedEnd, &schedStart, 2, 1); err != nil {
+		return err
+	}
+	for j := 0; j < 5; j++ {
+		host, agent := fixtureEndpoint(295 + j)
+		opID := fmt.Sprintf("POP-FIXTURE-SCHED-%d", j)
+		attemptID := fmt.Sprintf("PAT-FIXTURE-SCHED-%d", j)
+		actionID := fmt.Sprintf("ACT-FIXTURE-SCHED-%d", j)
+		if err := insertOp("CAMP-FIXTURE-SCHEDULED", opID, attemptID, actionID, "Upgrade fixture-pkg on "+host, host, agent,
+			"approved", "approved; waiting for the maintenance window", schedCreated, schedStart, schedEnd, false, "1.0", "2.0-1"); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR REPLACE INTO patch_campaign_items (campaign_id, operation_id, batch, position) VALUES (?,?,?,?)`,
+			"CAMP-FIXTURE-SCHEDULED", opID, 1, j); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func fixtureApplyUpdate(store *updates.Store, host, reportID, source, status string, at time.Time, candidates ...model.UpdateCandidate) error {

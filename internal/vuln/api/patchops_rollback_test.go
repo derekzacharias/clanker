@@ -144,7 +144,7 @@ func TestRollbackActualUpgradeVerifiesAndPreservesOriginal(t *testing.T) {
 		t.Fatalf("expired rollback approval = %d: %s", bad.Code, bad.Body.String())
 	}
 	// Default fresh window creates a new bounded operation targeting exact observed 1.0.
-	rb := request(t, srv.Handler(), "POST", "/api/patch/operations/"+op.ID+"/rollback", `{}`, dash())
+	rb := request(t, srv.Handler(), "POST", "/api/patch/operations/"+op.ID+"/rollback", `{"reason":"regression detected in production"}`, dash())
 	if rb.Code != http.StatusCreated {
 		t.Fatalf("rollback = %d: %s", rb.Code, rb.Body.String())
 	}
@@ -157,13 +157,15 @@ func TestRollbackActualUpgradeVerifiesAndPreservesOriginal(t *testing.T) {
 			PreviousVersion     string `json:"previous_version"`
 			OriginalOperationID string `json:"original_operation_id"`
 			AttemptID           string `json:"attempt_id"`
+			Note                string `json:"note"`
 		} `json:"operation"`
 	}
 	_ = json.Unmarshal(rb.Body.Bytes(), &created)
 	rollbackOp := created.Operation
 	if rollbackOp.Kind != "rollback" || rollbackOp.TargetVersion != "1.0" || rollbackOp.PreviousVersion != "1.0" ||
 		rollbackOp.OriginalOperationID != op.ID || rollbackOp.AttemptID == "" || rollbackOp.AttemptID == op.AttemptID ||
-		(rollbackOp.State != "approved" && rollbackOp.State != "queued") {
+		(rollbackOp.State != "approved" && rollbackOp.State != "queued") ||
+		!strings.Contains(rollbackOp.Note, "reason: regression detected in production") {
 		t.Fatalf("rollback operation = %+v", rollbackOp)
 	}
 	rollbackAttempts := attemptList(t, srv, rollbackOp.ID)

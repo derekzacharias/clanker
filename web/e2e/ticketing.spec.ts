@@ -60,7 +60,7 @@ test.describe("provider-neutral ticketing", () => {
     });
     const issues = trackIssues(page);
     await page.goto("/settings?tab=integrations");
-    await expect(page.getByText("Ticketing integrations")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Ticketing integrations" })).toBeVisible();
     await page.getByLabel("Provider").selectOption("github");
     await expect(page.getByLabel("GitHub API URL")).toHaveValue("https://api.github.com");
     await page.getByRole("button", { name: /Test connection/ }).click();

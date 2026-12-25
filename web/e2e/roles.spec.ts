@@ -184,10 +184,20 @@ test("operator requests approval, creates no work, and admin confirms the shared
   await expect(approve).toBeEnabled();
   await expect(shared.getByRole("button", { name: /Request approval/i })).toHaveCount(0);
   await approve.click();
-  await expect(admin.page).toHaveURL(/\/remediation\?tab=verification/, { timeout: 15_000 });
+  await expect(admin.page).toHaveURL(/\/deployments\?campaign=/, { timeout: 15_000 });
+  await expect(admin.page.getByRole("heading", { level: 1, name: "Deployments" })).toBeVisible();
   const opsAfter = await admin.page.request.get(BASE + `/api/patch/operations?q=${encodeURIComponent(host)}`);
   expect(opsAfter.ok()).toBeTruthy();
   expect(((await opsAfter.json()) as { total: number }).total).toBe(1);
+
+  // Operator sees the dedicated Deployments workspace read-only: no pause/resume/cancel/retry controls.
+  await operator.page.goto(BASE + "/deployments?campaign=CAMP-FIXTURE-ACTIVE");
+  await expect(operator.page.getByRole("heading", { level: 1, name: "Deployments" })).toBeVisible();
+  await expect(operator.page.getByRole("button", { name: /^Pause$/ })).toHaveCount(0);
+  await expect(operator.page.getByRole("button", { name: /^Resume$/ })).toHaveCount(0);
+  await expect(operator.page.getByRole("button", { name: /^Cancel$/ })).toHaveCount(0);
+  await expect(operator.page.getByRole("button", { name: /Retry selected/ })).toHaveCount(0);
+  await expect(operator.page.getByTestId("operation-POP-FIXTURE-ACTIVE-2").getByRole("button", { name: /Details/ })).toBeVisible();
 
   await operator.ctx.close();
   await admin.ctx.close();

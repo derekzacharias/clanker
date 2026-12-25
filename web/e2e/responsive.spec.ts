@@ -9,7 +9,9 @@ const VIEWPORTS = [
 ];
 
 const PAGES = [
-  { path: "/", name: "overview" },
+  { path: "/", name: "dashboard" },
+  { path: "/deployments", name: "deployments" },
+  { path: "/policies", name: "policies" },
   { path: "/vulnerabilities", name: "vulnerabilities" },
   { path: "/scans/new", name: "new-scan" },
   { path: "/settings?tab=improvement", name: "improvement" },

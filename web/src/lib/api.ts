@@ -2088,10 +2088,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  rollbackPatchOperation: (id: string) =>
-    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/rollback`, { method: "POST", body: "{}" }),
-  patchCampaigns: (params?: { state?: string; q?: string; limit?: number; cursor?: string }) =>
+  rollbackPatchOperation: (id: string, body: { reason?: string; window_start?: string; window_end?: string; scheduled_for?: string; reboot_policy?: string } = {}) =>
+    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/rollback`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchCampaigns: (params?: { scope?: string; state?: string; q?: string; limit?: number; cursor?: string }) =>
     request<PatchCampaignListResponse>(`/api/patch/campaigns${qs(params ?? {})}`),
+  patchCampaign: (id: string) =>
+    request<PatchCampaignDetail>(`/api/patch/campaigns/${encodeURIComponent(id)}`),
+  pausePatchCampaign: (id: string) =>
+    request<{ campaign: PatchCampaign }>(`/api/patch/campaigns/${encodeURIComponent(id)}/pause`, { method: "POST", body: "{}" }),
+  resumePatchCampaign: (id: string) =>
+    request<{ campaign: PatchCampaign }>(`/api/patch/campaigns/${encodeURIComponent(id)}/resume`, { method: "POST", body: "{}" }),
+  cancelPatchCampaign: (id: string) =>
+    request<{ campaign: PatchCampaign }>(`/api/patch/campaigns/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   createPatchCampaign: (body: {
     name: string;
     operation_ids: string[];
@@ -3363,8 +3374,13 @@ export interface PatchCampaignListResponse {
   items: PatchCampaign[];
   total: number;
   state_counts?: Record<string, number>;
+  scope_counts?: Record<string, number>;
   next_cursor?: string;
   limit?: number;
+}
+
+export interface PatchCampaignDetail {
+  campaign: PatchCampaign;
 }
 
 export interface PatchAttempt {
@@ -3480,6 +3496,15 @@ export interface PatchCampaign {
   canary_actions?: number;
   canary_reboot_impact?: number;
   total_endpoints?: number;
+  total_operations?: number;
+  active_operations?: number;
+  pending_operations?: number;
+  running_operations?: number;
+  verified_operations?: number;
+  failed_operations?: number;
+  reboot_required_operations?: number;
+  needs_reconciliation_operations?: number;
+  next_event_at?: string;
 }
 
 export interface PatchApprovalInput {
@@ -3487,6 +3512,7 @@ export interface PatchApprovalInput {
   window_end: string;
   scheduled_for?: string;
   reboot_policy?: string;
+  reason?: string;
 }
 
 export interface FixVerifyExceptions {

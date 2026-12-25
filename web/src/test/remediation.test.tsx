@@ -78,7 +78,7 @@ function mockApi() {
 }
 
 beforeEach(() => {
-  window.history.replaceState({}, "", "/remediation");
+  window.history.replaceState({}, "", "/remediation?tab=team");
 });
 
 describe("remediation queue", () => {
@@ -86,7 +86,6 @@ describe("remediation queue", () => {
     mockApi();
     render(<Remediation />);
     expect(await screen.findByRole("heading", { name: "Remediation" })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: /Team Queue/i }));
 
     const table = await screen.findByRole("table", { name: /Remediation work items/i });
     const routed = within(table).getByRole("row", { name: /CVE-2026-1/ });
@@ -105,7 +104,6 @@ describe("remediation queue", () => {
   it("assigns an item to a team and refreshes the queue", async () => {
     const fetchMock = mockApi();
     render(<Remediation />);
-    await userEvent.click(await screen.findByRole("tab", { name: /Team Queue/i }));
     const table = await screen.findByRole("table", { name: /Remediation work items/i });
     const triage = within(table).getByRole("row", { name: /CVE-2026-2/ });
 
@@ -137,7 +135,6 @@ describe("remediation queue", () => {
       ),
     );
     render(<Remediation />);
-    await userEvent.click(await screen.findByRole("tab", { name: /Team Queue/i }));
     expect(await screen.findByText(/No work matches these filters/i)).toBeInTheDocument();
   });
 });

@@ -2,12 +2,11 @@ import * as Tabs from "@radix-ui/react-tabs";
 import { Check, Loader2, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { api, ApiError, getToken, setToken, type FeedResponse } from "../lib/api";
-import { navigate } from "../lib/router";
+import { Link, navigate } from "../lib/router";
 import { useAsync } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import Improvement from "./Improvement";
 import { TicketingSettings } from "../components/TicketingSettings";
-import { PatchPolicySettings } from "../components/PatchPolicySettings";
 import { AISettings } from "../components/AISettings";
 import { IssueAutomation } from "../components/IssueAutomation";
 import { AuditLog } from "../components/AuditLog";
@@ -25,8 +24,27 @@ import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
 import { DetailRow } from "../components/ui/DetailRow";
 import { ToggleRow } from "../components/ui/ToggleRow";
+import { AskGuard } from "../components/AskGuard";
+import Ownership from "./Ownership";
 
-const TABS = ["general", "intelligence", "integrations", "ai", "automation", "patch", "improvement", "access", "audit"] as const;
+const TABS = ["general", "intelligence", "advanced", "access", "audit"] as const;
+const ADVANCED_SECTIONS = [
+  { id: "ask", label: "Ask Guard" },
+  { id: "team", label: "Team Queue & ownership" },
+  { id: "ticketing", label: "Ticketing integrations" },
+  { id: "ai", label: "AI & Models" },
+  { id: "automation", label: "Issue automation" },
+  { id: "improvement", label: "Continuous improvement" },
+  { id: "legacy", label: "Legacy operational pages" },
+] as const;
+type AdvancedSection = (typeof ADVANCED_SECTIONS)[number]["id"];
+const LEGACY_ADVANCED: Record<string, AdvancedSection> = {
+  integrations: "ticketing",
+  ai: "ai",
+  automation: "automation",
+  improvement: "improvement",
+  team: "team",
+};
 
 export default function Settings({ initialTab: initialTabProp }: { initialTab?: string } = {}) {
   const [params, updateParams] = useUrlState();
@@ -34,19 +52,29 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
   const access = useAsync(() => api.accessMe());
   const can = access.data?.permissions ?? { read: true, write: false, admin: false };
   const isAdmin = Boolean(can.admin);
+  // Legacy optional tabs map into Administration → Advanced & optional so old
+  // deep links keep showing the same content. Patch defaults now live in Policies.
+  const legacyAdvanced = tabParam && LEGACY_ADVANCED[tabParam] ? LEGACY_ADVANCED[tabParam] : "";
   // An unknown or stale tab value must fall back instead of rendering nothing.
-  const tab =
-    TABS.includes((tabParam ?? "") as (typeof TABS)[number])
+  const tab = legacyAdvanced
+    ? "advanced"
+    : TABS.includes((tabParam ?? "") as (typeof TABS)[number])
       ? (tabParam as string)
       : initialTabProp && TABS.includes(initialTabProp as (typeof TABS)[number])
         ? initialTabProp
         : "general";
+  const sectionParam = params.get("section") ?? "";
+  const advancedSection: AdvancedSection = legacyAdvanced ||
+    (ADVANCED_SECTIONS.some((s) => s.id === sectionParam) ? (sectionParam as AdvancedSection) : "ask");
   // Endpoint agents moved to the top-level Fleet screen; keep old bookmarks working.
   const legacyAgents = tabParam === "agents";
+  const legacyPatch = tabParam === "patch";
   useEffect(() => {
     if (legacyAgents) navigate("/fleet", { replace: true });
-  }, [legacyAgents]);
+    if (legacyPatch) navigate("/policies", { replace: true });
+  }, [legacyAgents, legacyPatch]);
   if (legacyAgents) return <LoadingBlock label="Opening Fleet" />;
+  if (legacyPatch) return <LoadingBlock label="Opening Policies" />;
   // Wait for the access probe before rendering configuration tabs so a
   // non-administrator never sees controls that the server will refuse.
   if (access.loading && !access.data) {
@@ -99,11 +127,7 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
           {[
             ["general", "General"],
             ["intelligence", "Intelligence"],
-            ["integrations", "Integrations"],
-            ["ai", "AI & Models"],
-            ["automation", "Issue automation"],
-            ["patch", "Patch automation"],
-            ["improvement", "Continuous improvement"],
+            ["advanced", "Advanced & optional"],
             ["access", "Access"],
             ["audit", "Audit log"],
           ]
@@ -127,26 +151,6 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
         <Tabs.Content value="intelligence">
           <IntelligenceTab />
         </Tabs.Content>
-        <Tabs.Content value="integrations">
-          <Card>
-            <CardHeader
-              title="Ticketing integrations"
-              description="Create remediation tickets from findings in GitLab or GitHub Issues. Access tokens are stored on the server and never returned to the browser."
-            />
-            <CardBody>
-              <TicketingSettings />
-            </CardBody>
-          </Card>
-        </Tabs.Content>
-
-        <Tabs.Content value="ai">
-          <AISettings />
-        </Tabs.Content>
-
-        <Tabs.Content value="automation">
-          <IssueAutomation />
-        </Tabs.Content>
-
         <Tabs.Content value="audit">
           <Card>
             <CardHeader
@@ -159,12 +163,83 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
           </Card>
         </Tabs.Content>
 
-        <Tabs.Content value="patch">
-          <PatchPolicySettings />
-        </Tabs.Content>
-
-        <Tabs.Content value="improvement">
-          <Improvement />
+        <Tabs.Content value="advanced">
+          <div className="space-y-4">
+            <Banner tone="info" title="Optional and advanced features">
+              Routine patching works with AI, GitHub/GitLab, tickets and Ask Guard disabled. Existing configured integrations and secrets are preserved; new installs keep these opt-in features off. None of these controls is required to review, approve or verify a patch deployment.
+            </Banner>
+            <nav aria-label="Optional and advanced sections" className="flex flex-wrap gap-1.5">
+              {ADVANCED_SECTIONS.map((section) => (
+                <Button
+                  key={section.id}
+                  size="sm"
+                  variant={advancedSection === section.id ? "primary" : "secondary"}
+                  aria-pressed={advancedSection === section.id}
+                  onClick={() => updateParams({ tab: "advanced", section: section.id })}
+                >
+                  {section.label}
+                </Button>
+              ))}
+            </nav>
+            {advancedSection === "ask" ? <AskSection /> : null}
+            {advancedSection === "team" ? (
+              <div className="space-y-3">
+                <Card>
+                  <CardHeader
+                    title="Team Queue & ownership"
+                    description="Optional assignment and ownership workflow. It can organize manual work and is never required for patch deployment or verification."
+                    actions={
+                      <Link to="/remediation?tab=team" className="inline-flex min-h-9 items-center rounded-control border border-border-strong bg-surface px-3 py-1.5 text-xs font-semibold hover:bg-surface-2">
+                        Open legacy Team Queue
+                      </Link>
+                    }
+                  />
+                  <CardBody className="text-xs leading-5 text-muted">
+                    Legacy <span className="mono">/remediation?tab=team</span> and <span className="mono">/ownership</span> links remain supported. Ticket creation only appears when a provider is explicitly configured.
+                  </CardBody>
+                </Card>
+                <Ownership embedded />
+              </div>
+            ) : null}
+            {advancedSection === "ticketing" ? (
+              <Card>
+                <CardHeader
+                  title="Ticketing integrations"
+                  description="Optional. Create remediation tickets from findings in GitLab or GitHub Issues. Access tokens are stored on the server and never returned to the browser."
+                />
+                <CardBody>
+                  <TicketingSettings />
+                </CardBody>
+              </Card>
+            ) : null}
+            {advancedSection === "ai" ? <AISettings /> : null}
+            {advancedSection === "automation" ? <IssueAutomation /> : null}
+            {advancedSection === "improvement" ? <Improvement /> : null}
+            {advancedSection === "legacy" ? (
+              <Card>
+                <CardHeader
+                  title="Legacy operational pages"
+                  description="Older bookmarks remain reachable. Primary work starts from Dashboard, Endpoints, Updates, Deployments, Policies and Reports."
+                />
+                <CardBody className="flex flex-wrap gap-2 text-xs">
+                  {[
+                    ["/scans", "Scan history (Scans)"],
+                    ["/vulnerabilities", "Findings"],
+                    ["/remediation", "Remediation & manual guidance"],
+                    ["/remediation?tab=verification", "Verification receipts"],
+                    ["/fleet", "Legacy Fleet"],
+                    ["/assets", "Legacy Assets"],
+                    ["/fix-verify", "Legacy Fix & Verify"],
+                    ["/ownership", "Legacy Ownership"],
+                  ].map(([to, label]) => (
+                    <Link key={to} to={to} className="inline-flex min-h-9 items-center rounded-control border border-border-strong bg-surface px-3 py-1.5 font-semibold hover:bg-surface-2">
+                      {label}
+                    </Link>
+                  ))}
+                </CardBody>
+              </Card>
+            ) : null}
+          </div>
         </Tabs.Content>
         <Tabs.Content value="access">
           <AccessTab />
@@ -186,6 +261,23 @@ export default function Settings({ initialTab: initialTabProp }: { initialTab?: 
         </Tabs.Content>
       </Tabs.Root>
     </div>
+  );
+}
+
+function AskSection() {
+  const [open, setOpen] = useState(false);
+  return (
+    <Card>
+      <CardHeader
+        title="Ask Guard"
+        description="Optional supporting questions over stored findings and advisory data. Answers never trigger scans, tickets, deployments or model calls by themselves."
+      />
+      <CardBody className="flex flex-wrap items-center gap-2">
+        <Button variant="secondary" onClick={() => setOpen(true)}>Open Ask Guard</Button>
+        <span className="text-xs text-muted">Moved out of the primary top bar; routine patching never requires it.</span>
+      </CardBody>
+      <AskGuard open={open} onOpenChange={setOpen} />
+    </Card>
   );
 }
 
