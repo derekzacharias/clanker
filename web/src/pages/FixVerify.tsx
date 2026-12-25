@@ -17,7 +17,9 @@ import { useAsync, useDebouncedValue } from "../lib/useApi";
 import { useUrlState } from "../lib/useUrlState";
 import { PageHeader } from "../components/PageHeader";
 import { PlanPreview } from "../components/PlanPreview";
-import { ManagedDeployments, ManagedRequestModal, PatchAutomationPanel, PatchCampaignModal } from "../components/ManagedDeployments";
+import { ManagedDeployments, PatchAutomationPanel } from "../components/ManagedDeployments";
+import { DeploymentWizard } from "../components/DeploymentWizard";
+import type { DeploymentWizardSelection } from "../lib/deploymentPreview";
 
 function patchBlockedLabel(reason?: string): string {
   switch (reason) {
@@ -267,7 +269,6 @@ export default function FixVerify({ initialTab }: { initialTab?: Tab | "queue" |
             onChanged={refreshAll}
             push={push}
             managed={patchStatus.data ?? undefined}
-            isAdmin={isAdmin}
           />
         </div>
       ) : null}
@@ -300,7 +301,6 @@ function FixPlanTab({
   onChanged,
   push,
   managed,
-  isAdmin,
 }: {
   params: URLSearchParams;
   updateParams: UpdateParams;
@@ -308,7 +308,6 @@ function FixPlanTab({
   onChanged: () => void;
   push: Push;
   managed?: PatchStatus;
-  isAdmin: boolean;
 }) {
   const readiness = params.get("readiness") ?? "";
   const severity = params.get("severity") ?? "";
@@ -337,9 +336,8 @@ function FixPlanTab({
   const [applyNote, setApplyNote] = useState("");
   const [queueRescan, setQueueRescan] = useState(true);
   const [busyAction, setBusyAction] = useState<string | null>(null);
-  const [managedRow, setManagedRow] = useState<FixPlanRow | null>(null);
-  const [selectedActions, setSelectedActions] = useState<string[]>([]);
-  const [campaignMode, setCampaignMode] = useState<"selected" | "all" | null>(null);
+  const [wizardSelection, setWizardSelection] = useState<DeploymentWizardSelection | null>(null);
+  const [managedLookup, setManagedLookup] = useState<string | null>(null);
   const [accepting, setAccepting] = useState<FixPlanRow | null>(null);
   const [acceptReason, setAcceptReason] = useState("");
   const [acceptDays, setAcceptDays] = useState(30);
@@ -418,8 +416,40 @@ function FixPlanTab({
   const hasFilters = Boolean(readiness || severity || urlQuery);
   const data = plan.data;
 
-  function toggleAction(id: string) {
-    setSelectedActions((prev) => (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]));
+  async function openManagedPreview(row: FixPlanRow) {
+    if (managedLookup) return;
+    setManagedLookup(row.action_id);
+    try {
+      const target = (row.kb || row.target_version || row.target_build || "").trim().toLowerCase();
+      const product = (row.package_name || row.product || "").trim().toLowerCase();
+      const endpointUpdates = await api.endpointUpdates(row.asset, { state: "offered", source_status: "fresh_complete", page_size: 200 });
+      const match = endpointUpdates.items.find((obs) => {
+        if (obs.state && obs.state !== "offered") return false;
+        if (obs.source_status && obs.source_status !== "fresh_complete") return false;
+        const obsTarget = (obs.kb || obs.target_version || "").trim().toLowerCase();
+        const obsPackage = (obs.package_name || obs.update_id || "").trim().toLowerCase();
+        const targetMatches = !target || obsTarget === target;
+        const productMatches = !product || obsPackage === product || obsPackage.includes(product) || product.includes(obsPackage);
+        return targetMatches && productMatches;
+      });
+      if (!match?.catalog_id) {
+        notify(
+          "No current offered update evidence matches this Fix Plan action. Refresh endpoint updates or use Review & commands / Record external fix; no deployment was created.",
+          "error",
+        );
+        return;
+      }
+      setWizardSelection({
+        source: "fix-plan",
+        updateIds: [match.catalog_id],
+        endpointIds: row.agent_id ? [row.agent_id] : undefined,
+        endpointFilter: row.agent_id ? undefined : { q: row.asset },
+      });
+    } catch (err) {
+      notify(friendlyError(err, "Could not match this Fix Plan action to an offered update"), "error");
+    } finally {
+      setManagedLookup(null);
+    }
   }
 
   return (
@@ -489,25 +519,12 @@ function FixPlanTab({
         onOpenVerification={() => updateParams({ tab: "verification", page: null })}
       />
 
-      {managed?.enabled && isAdmin && data ? (
+      {managed?.enabled && data ? (
         <Card>
           <CardBody className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-medium text-fg">Automated patching</span>
-            <Button size="sm" variant={selectedActions.length === 0 ? "primary" : "secondary"} onClick={() => setCampaignMode("all")}>
-              <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Automate all ready
-            </Button>
-            {selectedActions.length > 0 ? (
-              <>
-                <Button size="sm" variant="primary" onClick={() => setCampaignMode("selected")}>
-                  <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Patch selected ({selectedActions.length})
-                </Button>
-                <Button size="sm" variant="ghost" onClick={() => setSelectedActions([])}>
-                  Clear selection
-                </Button>
-              </>
-            ) : null}
-            <span className="text-xs text-subtle">
-              One administrator approval schedules a canary campaign; agents patch and verification runs automatically.
+            <span className="text-xs font-medium text-fg">Managed deployment</span>
+            <span className="min-w-0 flex-1 text-xs leading-5 text-muted">
+              Managed patch execution now uses the shared immutable preview wizard. Use <span className="font-medium text-fg">Review &amp; deploy</span> on a ready fix, or start from Updates or Endpoints to select updates and a target population. Manual <span className="font-medium text-fg">Review &amp; commands</span> and <span className="font-medium text-fg">Record external fix</span> remain secondary paths for fixes without managed support.
             </span>
           </CardBody>
         </Card>
@@ -535,15 +552,6 @@ function FixPlanTab({
             <CardBody className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex min-w-0 items-start gap-2">
-                  {isAdmin && managed?.enabled && row.readiness === "ready" && row.managed_supported && row.can_rescan && row.agent_managed_patching ? (
-                    <input
-                      type="checkbox"
-                      aria-label={`Select ${row.title} for automated patching`}
-                      checked={selectedActions.includes(row.action_id)}
-                      onChange={() => toggleAction(row.action_id)}
-                      className="mt-1 h-4 w-4 shrink-0"
-                    />
-                  ) : null}
                   <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <h2 className="text-base font-semibold tracking-tight">{row.title}</h2>
@@ -565,8 +573,9 @@ function FixPlanTab({
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   {row.readiness === "ready" && managed?.enabled && row.managed_supported && row.can_rescan && row.agent_managed_patching ? (
-                    <Button variant="primary" size="sm" onClick={() => setManagedRow(row)}>
-                      <Wrench className="h-3.5 w-3.5" aria-hidden="true" /> Patch with agent
+                    <Button variant="primary" size="sm" onClick={() => void openManagedPreview(row)} disabled={managedLookup === row.action_id}>
+                      {managedLookup === row.action_id ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" /> : <Wrench className="h-3.5 w-3.5" aria-hidden="true" />}
+                      Review &amp; deploy
                     </Button>
                   ) : null}
                   {row.readiness === "ready" && managed?.enabled && row.managed_supported && row.can_rescan && !row.agent_managed_patching ? (
@@ -793,33 +802,11 @@ function FixPlanTab({
         </div>
       </Modal>
 
-      <ManagedRequestModal
-        open={managedRow !== null}
-        onOpenChange={(open) => { if (!open) setManagedRow(null); }}
-        row={managedRow}
-        isAdmin={isAdmin}
-        policy={managed?.policy}
-        onDone={onChanged}
-        push={notify}
-      />
-
-      <PatchCampaignModal
-        open={campaignMode !== null}
-        onOpenChange={(open) => { if (!open) setCampaignMode(null); }}
-        mode={campaignMode ?? "selected"}
-        actionIds={selectedActions}
-        scope={{
-          asset: params.get("asset") || undefined,
-          severity: severity || undefined,
-          q: urlQuery || undefined,
-        }}
-        policy={managed?.policy}
-        onDone={() => {
-          setCampaignMode(null);
-          setSelectedActions([]);
-          onChanged();
-        }}
-        push={notify}
+      <DeploymentWizard
+        open={wizardSelection !== null}
+        onOpenChange={(next) => { if (!next) setWizardSelection(null); }}
+        selection={wizardSelection ?? { source: "fix-plan" }}
+        onCommitted={() => onChanged()}
       />
 
       <Modal

@@ -76,14 +76,14 @@ test.describe("Endpoints workspace", () => {
     const firstRow = table.locator("tbody tr").first();
     await firstRow.getByRole("checkbox").uncheck();
     await expect(page.getByText(new RegExp(`All ${api.total} endpoints matching these filters are selected \\(1 excluded\\)`)).first()).toBeVisible();
-    await expect(page.getByRole("button", { name: "Deploy" })).toBeDisabled();
-    await expect(page.getByText(/Deployment is not available in this workspace yet/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Deploy" })).toBeEnabled();
+    await expect(page.getByText(/Deploy opens the shared read-only deployment wizard/)).toBeVisible();
     await page.getByRole("button", { name: "Review selection" }).click();
     const review = page.getByRole("dialog", { name: "Review endpoint selection" });
     await expect(review).toBeVisible();
     await expect(review.getByText("Selection matches current endpoint records")).toBeVisible();
     await expect(review.getByText(/read-only and does not authorize execution/)).toBeVisible();
-    await expect(review.getByText(/Deployment is not available in this workspace yet/)).toBeVisible();
+    await expect(review.getByText(/Deploy opens the read-only deployment wizard/)).toBeVisible();
     await review.getByRole("button", { name: "Close review" }).click();
     await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Clear", exact: true }).click();

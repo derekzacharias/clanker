@@ -1563,10 +1563,13 @@ export interface AskResponse {
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  /** Parsed error body when the server returned JSON (for typed conflict/diff details). */
+  data?: unknown;
+  constructor(status: number, code: string, message: string, data?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -1716,14 +1719,16 @@ async function finishRequest<T>(path: string, res: Response): Promise<T> {
   if (!res.ok) {
     let code = "http_error";
     let message = `${res.status} ${res.statusText}`;
+    let data: unknown;
     try {
       const body = (await res.json()) as { error?: string; code?: string };
+      data = body;
       if (body.error) message = body.error;
       if (body.code) code = body.code;
     } catch {
       /* non-JSON error body */
     }
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, data);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -2115,6 +2120,18 @@ export const api = {
       "/api/patch/campaigns/from-actions",
       { method: "POST", body: JSON.stringify(body) },
     ),
+  createDeploymentPreview: (body: DeploymentPreviewRequest) =>
+    request<DeploymentPreviewResponse>("/api/patch/deployments/preview", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deploymentPreview: (id: string) =>
+    request<DeploymentPreviewResponse>(`/api/patch/deployments/previews/${encodeURIComponent(id)}`),
+  confirmDeploymentPreview: (id: string, body: DeploymentConfirmRequest) =>
+    request<DeploymentConfirmResponse>(`/api/patch/deployments/previews/${encodeURIComponent(id)}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   remediationGroups: (params: { team?: string; state?: string; owner?: string; asset?: string; overdue?: boolean } = {}) =>
     request<{ items: RemediationGroup[]; total: number; findings: number }>(`/api/remediation/groups${qs(params)}`),
   metrics: () => request<ProcessMetrics>("/api/metrics"),
@@ -2937,6 +2954,361 @@ export interface FixVerifyVerification {
   generated: string;
 }
 
+
+export interface DeploymentPreviewRequest {
+  update_ids?: string[];
+  update_filter?: Record<string, string | number | boolean | undefined>;
+  update_exclude_ids?: string[];
+  endpoint_ids?: string[];
+  endpoint_filter?: Record<string, string | number | boolean | undefined>;
+  endpoint_exclude_ids?: string[];
+  update_snapshot_version?: string;
+  endpoint_snapshot_version?: string;
+  window_start?: string;
+  window_end?: string;
+  scheduled_for?: string;
+  reboot_policy?: string;
+  max_concurrency?: number;
+  canary_count?: number;
+  stop_on_failure?: boolean;
+  name?: string;
+  expires_in_minutes?: number;
+}
+
+export interface DeploymentSchedule {
+  name: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  max_concurrency: number;
+  canary_count: number;
+  stop_on_failure: boolean;
+  timezone?: string;
+}
+
+export interface DeploymentUpdate {
+  catalog_id: string;
+  identity_key: string;
+  update_id: string;
+  revision?: string;
+  provider: string;
+  platform: string;
+  source?: string;
+  title?: string;
+  vendor?: string;
+  severity: string;
+  package_name?: string;
+  architecture?: string;
+  kb?: string;
+  kbs?: string[];
+  product?: string;
+  build?: string;
+  target_version?: string;
+  target_build?: string;
+  classifications?: string[];
+  cves?: string[];
+  supersedes?: string[];
+  superseded_by?: string[];
+  release_date?: string;
+  deployable: boolean;
+  expected_restart?: boolean;
+}
+
+export interface DeploymentEndpoint {
+  id: string;
+  host: string;
+  agent_id?: string;
+  type: string;
+  lifecycle: string;
+  connectivity: string;
+  os?: string;
+  os_version?: string;
+  os_family?: string;
+  arch?: string;
+  managed_patching: boolean;
+  capabilities?: string[];
+  patch_status: string;
+  reboot_pending: boolean;
+  reboot_pending_reasons?: string[];
+  capability_ready: boolean;
+  capability_reason?: string;
+  patch_capability_digest?: string;
+  updates: {
+    endpoint_id?: string;
+    host?: string;
+    status: string;
+    freshness?: string;
+    reported: boolean;
+    stale: boolean;
+    observed_at?: string;
+  };
+}
+
+export interface DeploymentDisposition {
+  state: string;
+  raw_state?: string;
+  scope_type?: string;
+  scope_value?: string;
+  reason?: string;
+  actor?: string;
+  version?: number;
+  review_at?: string;
+  expires_at?: string;
+  updated_at?: string;
+  expired?: boolean;
+  expired_reason?: string;
+}
+
+export interface DeploymentTarget {
+  target_key: string;
+  catalog_id: string;
+  identity_key: string;
+  endpoint_id: string;
+  agent_id?: string;
+  host: string;
+  update_id: string;
+  revision?: string;
+  provider: string;
+  platform: string;
+  manager: string;
+  kind: string;
+  package_name?: string;
+  package_architecture?: string;
+  kb?: string;
+  kbs?: string[];
+  installed_version: string;
+  offered_version?: string;
+  target_version?: string;
+  target_build?: string;
+  title?: string;
+  vendor?: string;
+  severity: string;
+  source?: string;
+  classifications?: string[];
+  cves?: string[];
+  source_status: string;
+  observed_at: string;
+  snapshot_observed_at: string;
+  disposition: DeploymentDisposition;
+  restart_required: boolean;
+  reboot_pending: boolean;
+  restart_impact: string;
+  action_id: string;
+  action_key?: string;
+  plan_status: string;
+  plan_readiness: string;
+  plan_reason?: string;
+  plan_summary?: string;
+  warnings?: string[];
+  dependency_warnings?: string[];
+  removal_warnings?: string[];
+  batch: number;
+  canary: boolean;
+}
+
+export interface DeploymentExclusion {
+  scope: "endpoint" | "target" | string;
+  update_id?: string;
+  catalog_id?: string;
+  identity_key?: string;
+  endpoint_id?: string;
+  host?: string;
+  reason: string;
+  detail?: string;
+  source_status?: string;
+  state?: string;
+  disposition_state?: string;
+  lifecycle?: string;
+}
+
+export interface DeploymentCanaries {
+  requested: number;
+  resolved: number;
+  shortfall?: string;
+  endpoint_ids: string[];
+  hosts: string[];
+}
+
+export interface DeploymentBatch {
+  batch: number;
+  canary: boolean;
+  endpoint_ids: string[];
+  hosts: string[];
+  target_keys: string[];
+}
+
+export interface DeploymentPreviewScope {
+  update_mode: string;
+  update_ids?: string[];
+  update_filter?: Record<string, string | number | boolean | undefined>;
+  update_exclude_ids?: string[];
+  endpoint_mode: string;
+  endpoint_ids?: string[];
+  endpoint_filter?: Record<string, string | number | boolean | undefined>;
+  endpoint_exclude_ids?: string[];
+  selected_update_ids: string[];
+  selected_endpoint_ids: string[];
+  selection_version: string;
+  update_snapshot_version: string;
+  endpoint_snapshot_version: string;
+}
+
+export interface DeploymentPreviewSummary {
+  selected_endpoints: number;
+  selected_updates: number;
+  eligible_endpoints: number;
+  excluded_endpoints: number;
+  eligible_updates: number;
+  ineligible_updates: number;
+  eligible_targets: number;
+  excluded_targets: number;
+  endpoint_exclusions: number;
+  target_exclusions: number;
+  restart_required_targets: number;
+  cve_linked_targets: number;
+  no_cve_targets: number;
+  warned_targets: number;
+  exclusions_by_reason: Record<string, number>;
+}
+
+export interface DeploymentPreviewManifest {
+  version: number;
+  id: string;
+  digest: string;
+  created_at: string;
+  expires_at: string;
+  requester: string;
+  requester_role: string;
+  policy_revision: string;
+  scope: DeploymentPreviewScope;
+  schedule: DeploymentSchedule;
+  selected_updates: DeploymentUpdate[];
+  selected_endpoints: DeploymentEndpoint[];
+  targets: DeploymentTarget[];
+  exclusions: DeploymentExclusion[];
+  canaries: DeploymentCanaries;
+  batches: DeploymentBatch[];
+  summary: DeploymentPreviewSummary;
+  warnings?: string[];
+  notice: string;
+}
+
+export interface DeploymentPreviewResponse {
+  preview_id: string;
+  manifest: DeploymentPreviewManifest;
+  manifest_digest: string;
+  manifest_json: string;
+  state?: string;
+  expires_at: string;
+  expired: boolean;
+  confirmable: boolean;
+  blockers: string[];
+  blocker_reasons?: Record<string, string>;
+  notice: string;
+  deployment_id?: string;
+  campaign_id?: string;
+  operation_ids?: string[];
+  confirmed_at?: string;
+  confirmed_by?: string;
+}
+
+export interface DeploymentConfirmRequest {
+  preview_id?: string;
+  manifest_digest: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy?: string;
+}
+
+export interface DeploymentConfirmResponse {
+  preview_id: string;
+  manifest_digest: string;
+  deployment_id: string;
+  campaign_id: string;
+  campaign_state: string;
+  operation_ids: string[];
+  confirmed: boolean;
+  idempotent: boolean;
+  confirmed_by: string;
+  confirmed_at: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  canary_count: number;
+  canary_shortfall?: string;
+  notice: string;
+}
+
+export interface DeploymentTargetFieldChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface DeploymentTargetChange {
+  target_key: string;
+  endpoint_id: string;
+  catalog_id: string;
+  update_id: string;
+  fields: DeploymentTargetFieldChange[];
+}
+
+export interface DeploymentTargetDelta {
+  target_key: string;
+  endpoint_id: string;
+  catalog_id: string;
+  update_id: string;
+  host?: string;
+  action_id?: string;
+}
+
+export interface DeploymentPreviewDiff {
+  changed: boolean;
+  requires_fresh_preview: boolean;
+  changes: string[];
+  scope_changed: boolean;
+  requester_changed: boolean;
+  policy_revision_changed: boolean;
+  schedule_changed: boolean;
+  snapshot_changed: boolean;
+  requester_before?: string;
+  requester_after?: string;
+  policy_revision_before?: string;
+  policy_revision_after?: string;
+  endpoint_snapshot_before?: string;
+  endpoint_snapshot_after?: string;
+  update_snapshot_before?: string;
+  update_snapshot_after?: string;
+  selected_endpoints_added?: string[];
+  selected_endpoints_removed?: string[];
+  selected_updates_added?: string[];
+  selected_updates_removed?: string[];
+  targets_added?: DeploymentTargetDelta[];
+  targets_removed?: DeploymentTargetDelta[];
+  targets_changed?: DeploymentTargetChange[];
+  exclusions_added?: DeploymentExclusion[];
+  exclusions_removed?: DeploymentExclusion[];
+  schedule_before?: DeploymentSchedule;
+  schedule_after?: DeploymentSchedule;
+  canaries_before?: DeploymentCanaries;
+  canaries_after?: DeploymentCanaries;
+}
+
+export interface DeploymentConflictResponse {
+  error?: string;
+  code?: string;
+  preview_id?: string;
+  manifest_digest?: string;
+  reason?: string;
+  expires_at?: string;
+  requires_fresh_preview?: boolean;
+  diff?: DeploymentPreviewDiff;
+  existing_deployment_id?: string;
+  existing_campaign_id?: string;
+}
 
 export interface PatchPolicy {
   window_start_utc: string;

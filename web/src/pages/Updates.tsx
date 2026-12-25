@@ -40,6 +40,8 @@ import { Field, Input, Select } from "../components/ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
 import { KevBadge } from "../components/badges";
+import { DeploymentWizard } from "../components/DeploymentWizard";
+import { updateFilterFromParams, type DeploymentWizardSelection } from "../lib/deploymentPreview";
 
 const PAGE_SIZE = 25;
 const OPTIONAL_COLUMNS = [
@@ -538,12 +540,14 @@ function UpdateDetailDrawer({
   canAdmin,
   onClose,
   onAction,
+  onReviewDeploy,
 }: {
   updateId: string;
   refreshKey: number;
   canAdmin: boolean;
   onClose: () => void;
   onAction: (state: DispositionState, item: UpdateCatalogItem) => void;
+  onReviewDeploy: (item: UpdateCatalogItem) => void;
 }) {
   const detail = useAsync(() => api.update(updateId), [updateId, refreshKey]);
   const [showAllEndpoints, setShowAllEndpoints] = useState(false);
@@ -714,14 +718,14 @@ function UpdateDetailDrawer({
               <Button variant="ghost" size="sm" disabled={!canAdmin} onClick={() => item && onAction("pending", item)}>
                 Reset to pending
               </Button>
-              <Button variant="secondary" size="sm" disabled aria-describedby="upd-review-deploy-reason">
+              <Button variant="secondary" size="sm" onClick={() => item && onReviewDeploy(item)}>
                 Review &amp; deploy
               </Button>
             </div>
             <p id="upd-review-deploy-reason" className="text-xs leading-5 text-muted">
               {canAdmin
-                ? "Deployment preview and confirmation are not implemented yet. Approving or holding updates here records a disposition only; use Remediation for finding-based manual work where supported."
-                : "Only administrators can change update dispositions. You can review the evidence and affected endpoints here."}
+                ? "Review & deploy opens a read-only server preview. Nothing is installed until you approve the frozen manifest in the final step; a disposition alone never authorizes execution."
+                : "Only administrators can change update dispositions or approve a deployment. Review & deploy opens a read-only preview you can share for approval; it creates no tasks."}
             </p>
           </section>
 
@@ -840,8 +844,17 @@ export default function Updates() {
   const selectedAll = params.get("upd_all") === "1";
   const explicitIds = useMemo(() => listParam(params.get("upd_ids")), [params]);
   const excludedIds = useMemo(() => listParam(params.get("upd_ex")), [params]);
+  const wizardOpen = params.get("deploy") === "1";
   const optionalColumns = useMemo(() => new Set(listParam(params.get("cols"))), [params]);
   const openUpdateId = params.get("upd_open") ?? "";
+  const [wizardSingle, setWizardSingle] = useState<string | null>(null);
+  const wizardSelection = useMemo<DeploymentWizardSelection>(() => {
+    if (wizardSingle) return { source: "updates", updateIds: [wizardSingle] };
+    if (selectedAll) {
+      return { source: "updates", updateFilter: updateFilterFromParams(params), updateExcludeIds: [...excludedIds] };
+    }
+    return { source: "updates", updateIds: [...explicitIds] };
+  }, [wizardSingle, selectedAll, params, excludedIds, explicitIds]);
   const [searchInput, setSearchInput] = useState(query);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -943,6 +956,16 @@ export default function Updates() {
 
   function clearSelection() {
     updateParams({ upd_ids: null, upd_all: null, upd_ex: null });
+  }
+
+  function openWizard(singleUpdateId?: string) {
+    setWizardSingle(singleUpdateId ?? null);
+    updateParams({ deploy: "1" });
+  }
+
+  function closeWizard() {
+    setWizardSingle(null);
+    updateParams({ deploy: null });
   }
 
   function toggleColumn(id: string) {
@@ -1388,7 +1411,7 @@ export default function Updates() {
               {selectedAll ? " (all matching)" : ""}
               {selectedAll && excludedIds.length > 0 ? ` · ${excludedIds.length} excluded` : ""}
             </span>
-            <Button variant="secondary" size="sm" disabled aria-describedby="upd-bulk-review-reason">
+            <Button variant="secondary" size="sm" onClick={() => openWizard()} aria-describedby="upd-bulk-review-reason">
               Review &amp; deploy
             </Button>
             <Button variant="primary" size="sm" disabled={!canAdmin} onClick={() => openBulkAction("approved")}>
@@ -1406,8 +1429,8 @@ export default function Updates() {
           </div>
           <p id="upd-bulk-review-reason" className="mt-1.5 text-xs leading-5 text-muted">
             {canAdmin
-              ? "Review & deploy is not available yet: deployment preview and confirmation arrive in a later step. Approve, hold or decline records a disposition only and never creates a campaign, operation or endpoint task."
-              : "Changing update dispositions requires the administrator role. Selection is retained in the URL for review."}
+              ? "Review & deploy opens the read-only deployment wizard for this selection; no campaign, operation or endpoint task is created until you approve the frozen preview in the final step."
+              : "Changing update dispositions requires the administrator role. Review & deploy opens a read-only preview you can share for approval; it creates no deployment."}
           </p>
         </div>
       ) : null}
@@ -1418,6 +1441,7 @@ export default function Updates() {
         canAdmin={canAdmin}
         onClose={closeUpdate}
         onAction={openSingleAction}
+        onReviewDeploy={(item) => openWizard(item.id)}
       />
 
       <DispositionDialog
@@ -1431,6 +1455,12 @@ export default function Updates() {
           push(message, "success");
           setRefreshKey((k) => k + 1);
         }}
+      />
+
+      <DeploymentWizard
+        open={wizardOpen}
+        onOpenChange={(next) => { if (!next) closeWizard(); }}
+        selection={wizardSelection}
       />
     </div>
   );

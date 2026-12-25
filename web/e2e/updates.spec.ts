@@ -71,7 +71,7 @@ test.describe("Updates workspace", () => {
     await expect(drawer.getByText(/CVE-2026-0002/).first()).toBeVisible();
     await expect(drawer.getByText(/Eligible for patching/).first()).toBeVisible();
     await expect(drawer.getByText(/Showing 100 of 300 endpoints/)).toBeVisible();
-    await expect(drawer.getByText(/deployment preview and confirmation are not implemented yet/i)).toBeVisible();
+    await expect(drawer.getByText(/Review & deploy opens a read-only server preview/i)).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
     await expect(titleButton).toBeFocused();
@@ -130,8 +130,8 @@ test.describe("Updates workspace", () => {
     const excludedLabel = await excludedCheckbox.getAttribute("aria-label");
     await excludedCheckbox.uncheck();
     await expect(page.getByText(new RegExp(`All ${total} updates matching these filters are selected \\(1 excluded\\)`))).toBeVisible();
-    await expect(page.getByRole("button", { name: "Review & deploy" })).toBeDisabled();
-    await expect(page.getByText(/never creates a campaign, operation or endpoint task/)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Review & deploy" })).toBeEnabled();
+    await expect(page.getByText(/no campaign, operation or endpoint task is created until you approve the frozen preview/i)).toBeVisible();
     await page.getByRole("button", { name: /^Approve$/ }).click();
     const modal = page.getByRole("dialog", { name: new RegExp(`Approve ${total - 1} updates`) });
     await expect(modal).toBeVisible();

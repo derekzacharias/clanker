@@ -21,6 +21,7 @@ const Fleet = lazy(() => import("./pages/Fleet"));
 const Updates = lazy(() => import("./pages/Updates"));
 const Endpoints = lazy(() => import("./pages/Endpoints"));
 const EndpointDetail = lazy(() => import("./pages/EndpointDetail"));
+const DeploymentReview = lazy(() => import("./pages/DeploymentReview"));
 
 function Routes() {
   const pathname = usePathname();
@@ -29,6 +30,7 @@ function Routes() {
   if (pathname === "/assets") return <Assets />;
   if (pathname === "/updates") return <Updates />;
   if (pathname === "/endpoints") return <Endpoints />;
+  if (pathname === "/deployments/review") return <DeploymentReview />;
   const endpoint = matchRoute("/endpoints/:id", pathname);
   if (endpoint) return <EndpointDetail id={endpoint.id} />;
   const asset = matchRoute("/assets/:host", pathname);

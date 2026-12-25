@@ -157,6 +157,15 @@ function installFetchMock() {
     if (url.pathname === "/api/access/me") {
       return jsonResponse({ authenticated: true, username: role, role, permissions: { read: true, write: role !== "viewer", admin: role === "admin" } });
     }
+    if (url.pathname === "/api/patch/status") {
+      return jsonResponse({ enabled: true, reason: "", max_concurrency: 4, participating_endpoints: 2, policy: { window_start_utc: "", window_minutes: 60, max_concurrency: 2, canary_count: 1, reboot_policy: "manual" } });
+    }
+    if (url.pathname === "/api/updates" && method === "GET") {
+      return jsonResponse({ items: [], total: 0, page: 1, page_size: 1, pages: 1, counts: {}, generated: "2026-12-25T10:00:00Z", generated_at: "2026-12-25T10:00:00Z" });
+    }
+    if (url.pathname === "/api/patch/deployments/preview" && method === "POST") {
+      return jsonResponse({ error: "not needed in this test", code: "test_preview" }, 500);
+    }
     if (url.pathname === "/api/endpoints" && method === "GET") {
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
       const osFamily = url.searchParams.get("os_family") ?? "";
@@ -337,8 +346,16 @@ describe("Endpoints workspace", () => {
     await expect(screen.findByText("endpoint-25")).resolves.toBeInTheDocument();
     await user.click(screen.getByRole("checkbox", { name: "Select endpoint endpoint-25" }));
     expect(screen.getAllByText(/All 30 endpoints matching these filters are selected \(1 excluded\)/).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Deploy" })).toBeDisabled();
-    expect(screen.getByText(/Deployment is not available in this workspace yet/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Deploy" })).toBeEnabled();
+    expect(screen.getByText(/Deploy opens the shared read-only deployment wizard/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Deploy" }));
+    const wizard = await screen.findByRole("dialog", { name: /Review and deploy updates/i });
+    expect(within(wizard).getByRole("heading", { name: /1\. Confirm updates and endpoints/i })).toBeInTheDocument();
+    expect(within(wizard).getAllByText(/all matching filter/i).length).toBeGreaterThan(0);
+    expect(window.location.search).toContain("deploy=1");
+    await user.click(within(wizard).getByRole("button", { name: "Close deployment wizard" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Review and deploy updates/i })).not.toBeInTheDocument());
+    expect(window.location.search).not.toContain("deploy=1");
     await user.click(screen.getByRole("button", { name: "Review selection" }));
     const modal = await screen.findByRole("dialog", { name: "Review endpoint selection" });
     await within(modal).findByText("Selection matches current endpoint records");

@@ -115,6 +115,15 @@ function installFetchMock() {
         permissions: { read: true, write: role !== "viewer", admin: role === "admin" },
       });
     }
+    if (url.pathname === "/api/patch/status") {
+      return jsonResponse({
+        enabled: true, reason: "", max_concurrency: 4, participating_endpoints: 2, opted_in_endpoints: 2, blocked_endpoints: {},
+        supported_kinds: ["package_upgrade"], policy: { window_start_utc: "", window_minutes: 60, max_concurrency: 2, canary_count: 1, reboot_policy: "manual" },
+      });
+    }
+    if (url.pathname === "/api/patch/deployments/preview" && method === "POST") {
+      return jsonResponse({ error: "not needed in this test", code: "test_preview" }, 500);
+    }
     if (url.pathname === "/api/endpoints") {
       const q = (url.searchParams.get("q") ?? "").toLowerCase();
       const options = [
@@ -272,8 +281,15 @@ describe("Updates workspace", () => {
     // Unchecking a row in all-matching mode records an exclusion and keeps 29 selected.
     await user.click(screen.getByRole("checkbox", { name: "Select pkg-25 1.0.25-1" }));
     expect(screen.getAllByText(/All 30 updates matching these filters are selected \(1 excluded\)/).length).toBeGreaterThan(0);
-    expect(screen.getByRole("button", { name: "Review & deploy" })).toBeDisabled();
-    expect(screen.getByText(/never creates a campaign, operation or endpoint task/)).toBeInTheDocument();
+    const reviewDeploy = screen.getByRole("button", { name: "Review & deploy" });
+    expect(reviewDeploy).toBeEnabled();
+    expect(screen.getByText(/no campaign, operation or endpoint task is created until you approve the frozen preview/i)).toBeInTheDocument();
+    await user.click(reviewDeploy);
+    const wizard = await screen.findByRole("dialog", { name: /Review and deploy updates/i });
+    expect(within(wizard).getByRole("heading", { name: /1\. Confirm updates and endpoints/i })).toBeInTheDocument();
+    expect(within(wizard).getAllByText(/all matching filter/i).length).toBeGreaterThan(0);
+    await user.click(within(wizard).getByRole("button", { name: "Close deployment wizard" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: /Review and deploy updates/i })).not.toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: /^Approve$/ }));
     const dialog = await screen.findByRole("dialog");
     expect(within(dialog).getAllByText(/Approve 29 updates/).length).toBeGreaterThan(0);
@@ -294,7 +310,7 @@ describe("Updates workspace", () => {
     // Selection state remains in the URL after the reloadable checkpoint.
     expect(window.location.search).toContain("upd_all=1");
     expect(window.location.search).toContain("page=2");
-  });
+  }, 15000);
 
   it("opens the detail drawer with eligible, ineligible and unknown endpoints, and records a scoped hold", async () => {
     const user = userEvent.setup();

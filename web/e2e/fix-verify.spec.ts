@@ -137,3 +137,20 @@ test.describe("Remediation workflow", () => {
     await expect(page.getByRole("button", { name: /File .* ticket/i })).toHaveCount(0);
   });
 });
+
+test("direct legacy /fix-verify route renders Fix Plan with manual and external paths and no required integrations", async ({ page }) => {
+  const issues = trackIssues(page);
+  await page.goto("/fix-verify");
+  await expect(page).toHaveURL(/\/fix-verify$/);
+  await expect(page.getByRole("heading", { level: 1, name: "Remediation" })).toBeVisible();
+  await expect(page.getByRole("tab", { name: /Fix Plan/ })).toHaveAttribute("aria-selected", "true");
+  // Manual and external paths remain available without a ticket provider or LLM.
+  const manualOrEmpty = page.getByRole("button", { name: /Review & commands/ }).first();
+  if (await manualOrEmpty.count()) {
+    await expect(manualOrEmpty).toBeVisible();
+  } else {
+    await expect(page.getByText(/No open fixes in the plan|No fix actions match these filters|No open findings/i).first()).toBeVisible();
+  }
+  await expect(page.getByRole("button", { name: /Patch with agent/ })).toHaveCount(0);
+  expectNoIssues(issues);
+});

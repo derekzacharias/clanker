@@ -83,3 +83,112 @@ test("viewer and operator cannot see or use admin configuration; admin can", asy
   }
   await admin.ctx.close();
 });
+
+test("operator requests approval, creates no work, and admin confirms the shared preview as the only approver", async ({ browser }) => {
+  const stamp = Date.now();
+  const host = `wizard-role-${stamp}`;
+  const pkg = `wizard-role-pkg-${stamp}`;
+  const admin = await contextFor(browser, "admin", "admin");
+  const operatorName = `e2e-wizard-op-${stamp % 100000}`;
+  await ensureAccount(admin.page, operatorName, "operator", USER_PASSWORD);
+  const operator = await contextFor(browser, operatorName, "operator", USER_PASSWORD);
+
+  const mint = await admin.page.request.post(BASE + "/api/agents/enroll-token", {
+    headers: { Origin: BASE },
+    data: { label: `wizard role ${host}` },
+  });
+  expect(mint.ok(), `mint: ${mint.status()} ${await mint.text()}`).toBeTruthy();
+  const { enroll_token } = (await mint.json()) as { enroll_token: string };
+  const enroll = await admin.page.request.post(BASE + "/api/agents/enroll", {
+    headers: { "X-Guard-Enroll-Token": enroll_token },
+    data: { host, os: "Ubuntu 24.04", version: "0.5.1" },
+  });
+  expect(enroll.ok(), `enroll: ${enroll.status()} ${await enroll.text()}`).toBeTruthy();
+  const enrolled = (await enroll.json()) as { agent_id: string; agent_token: string };
+  const at = new Date().toISOString();
+  const okCheck = { ok: true, status: "ok", observed_at: at };
+  const checkin = await admin.page.request.post(BASE + "/api/agents/checkin", {
+    headers: { Authorization: `Bearer ${enrolled.agent_token}` },
+    data: {
+      state: "idle", phase: "watching", percent: 100, message: "role wizard endpoint",
+      os: "Ubuntu 24.04", version: "0.5.1", managed_patching: true,
+      capabilities: ["update-refresh"],
+      patch_capability: {
+        protocol_version: 1, service_identity: "systemd-system", elevated: true,
+        platform: "debian", adapter: "apt", adapter_version: "1",
+        service: okCheck, privilege: okCheck, adapter_check: okCheck,
+        source_reachability: okCheck, update_data_freshness: okCheck,
+        ready: true, observed_at: at,
+      },
+    },
+  });
+  expect(checkin.status(), `checkin: ${await checkin.text()}`).toBe(204);
+  const report = await admin.page.request.post(BASE + "/api/agents/report", {
+    headers: { Authorization: `Bearer ${enrolled.agent_token}` },
+    data: {
+      schema_version: "1.0",
+      report_id: `WIZ-ROLE-${stamp}`,
+      metadata: {
+        complete: true, tool_version: "e2e-role", mode: "update_refresh", host,
+        started_at: at, finished_at: at, offline: true,
+      },
+      inventory: { asset: { hostname: host, os: "Ubuntu", os_version: "24.04", arch: "amd64" }, collected_at: at, packages: [] },
+      findings: [],
+      summary: { total: 0, actionable: 0, kev_count: 0, by_severity: {}, by_affected: {}, not_affected: 0 },
+      update_observations: [{
+        provider: "apt", platform: "debian", source: "e2e-wizard", source_kind: "native",
+        status: "fresh_complete", freshness: "fresh", collected_at: at,
+        product: "Ubuntu 24.04 LTS", build: "24.04", architecture: "amd64",
+        candidates: [{
+          update_id: pkg, revision: "2.0-1", package_name: pkg, architecture: "amd64",
+          target_version: "2.0-1", offered_version: "2.0-1", installed_version: "1.0",
+          title: `Update ${pkg} to 2.0-1`, vendor: "Ubuntu", classifications: ["Security Updates"],
+          severity: "high", cves: [`CVE-2026-${String(stamp % 9000 + 1000)}`], source: "e2e-wizard",
+          state: "offered", applicability: "eligible", expected_restart: false,
+        }],
+      }],
+    },
+  });
+  expect(report.status(), `report: ${report.status()} ${await report.text()}`).toBe(200);
+
+  // Operator can create a preview and sees Request approval, not the administrator confirmation.
+  await operator.page.goto(BASE + `/updates?q=${encodeURIComponent(pkg)}`);
+  const table = operator.page.getByRole("table", { name: "Applicable updates grouped by stable update identity" });
+  const row = table.locator("tbody tr", { hasText: `Update ${pkg} to 2.0-1` }).first();
+  await expect(row).toBeVisible();
+  await row.getByRole("checkbox").check();
+  await operator.page.getByRole("button", { name: "Review & deploy" }).first().click();
+  const dialog = operator.page.getByRole("dialog", { name: /Review and deploy updates/i });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: /Continue to schedule/i }).click();
+  await dialog.getByRole("button", { name: /Preview deployment/i }).click();
+  await expect(dialog.getByRole("heading", { name: /3\. Review the read-only server preview/i })).toBeVisible({ timeout: 15_000 });
+  await expect(dialog.getByRole("button", { name: /Request approval/i })).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: /Approve deployment/i })).toHaveCount(0);
+  await dialog.getByRole("button", { name: /Request approval/i }).click();
+  const link = await dialog.locator("code").filter({ hasText: "/deployments/review?preview=" }).textContent();
+  expect(link).toBeTruthy();
+  expect(link).toContain("/deployments/review?preview=PVW-");
+  const opsBefore = await admin.page.request.get(BASE + `/api/patch/operations?q=${encodeURIComponent(host)}`);
+  expect(opsBefore.ok()).toBeTruthy();
+  expect(((await opsBefore.json()) as { total: number }).total).toBe(0);
+
+  // Admin opens the shared read-only preview, sees Approve deployment, and confirms once.
+  const path = new URL(link!).pathname + new URL(link!).search;
+  await admin.page.goto(BASE + path);
+  const shared = admin.page.getByRole("dialog", { name: /Review and deploy updates/i });
+  await expect(shared).toBeVisible();
+  await expect(shared.getByRole("heading", { name: /3\. Review the read-only server preview/i })).toBeVisible({ timeout: 15_000 });
+  await expect(shared.getByText(/Shared read-only preview/i)).toBeVisible();
+  const approve = shared.getByRole("button", { name: /Approve deployment/i });
+  await expect(approve).toBeEnabled();
+  await expect(shared.getByRole("button", { name: /Request approval/i })).toHaveCount(0);
+  await approve.click();
+  await expect(admin.page).toHaveURL(/\/remediation\?tab=verification/, { timeout: 15_000 });
+  const opsAfter = await admin.page.request.get(BASE + `/api/patch/operations?q=${encodeURIComponent(host)}`);
+  expect(opsAfter.ok()).toBeTruthy();
+  expect(((await opsAfter.json()) as { total: number }).total).toBe(1);
+
+  await operator.ctx.close();
+  await admin.ctx.close();
+});

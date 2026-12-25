@@ -28,6 +28,8 @@ import { Banner, EmptyState, ErrorState, LoadingBlock } from "../components/ui/F
 import { Field, Input, Select } from "../components/ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { AddEndpointDialog } from "../components/AddEndpointDialog";
+import { DeploymentWizard } from "../components/DeploymentWizard";
+import { endpointFilterFromParams, type DeploymentWizardSelection } from "../lib/deploymentPreview";
 import {
   assessmentLabel,
   assessmentTone,
@@ -177,7 +179,7 @@ function SelectionReviewModal({
         if (!next) onClose();
       }}
       title="Review endpoint selection"
-      description="Review the selected population before any later deployment step. This review is read-only and does not authorize execution."
+      description="Review the selected population before opening the deployment wizard. This review is read-only and does not authorize execution."
       footer={<Button onClick={onClose}>Close review</Button>}
     >
       <div className="space-y-4">
@@ -224,7 +226,7 @@ function SelectionReviewModal({
               </div>
             </div>
             <p className="text-xs leading-5 text-muted">
-              Deployment is not available in this workspace yet. A later review step revalidates selection, eligibility, approvals and maintenance windows; this selection never bypasses those checks.
+              Deploy opens the read-only deployment wizard for this endpoint selection and lets you choose the exact updates. The preview revalidates eligibility, approvals and maintenance windows; nothing runs until an administrator approves the frozen manifest.
             </p>
             <Collapsible title="Technical selection details" summary="Mode, snapshot version and drift reasons">
               <dl className="grid grid-cols-1 gap-1.5 text-xs sm:grid-cols-2">
@@ -261,6 +263,13 @@ export default function Endpoints() {
   const allMode = params.get("ep_all") === "1";
   const explicitIds = useMemo(() => listParam(params.get("ep_ids")), [params]);
   const excludedIds = useMemo(() => listParam(params.get("ep_ex")), [params]);
+  const wizardOpen = params.get("deploy") === "1";
+  const wizardSelection = useMemo<DeploymentWizardSelection>(() => {
+    if (allMode) {
+      return { source: "endpoints", endpointFilter: endpointFilterFromParams(params), endpointExcludeIds: [...excludedIds] };
+    }
+    return { source: "endpoints", endpointIds: [...explicitIds] };
+  }, [allMode, params, excludedIds, explicitIds]);
   const [searchInput, setSearchInput] = useState(query);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(params.get("add") === "1");
@@ -385,7 +394,7 @@ export default function Endpoints() {
       <PageHeader
         title="Endpoints"
         description="One workspace for enrolled devices, scan-only assets, update readiness and patch eligibility."
-        help="Endpoints are anchored to enrolled agent IDs when present; scan-only reports stay separate host-only records and hostname collisions are never auto-merged. Unknown update evidence is shown as unknown, never 0. Select endpoints to review a population before a later deployment step."
+        help="Endpoints are anchored to enrolled agent IDs when present; scan-only reports stay separate host-only records and hostname collisions are never auto-merged. Unknown update evidence is shown as unknown, never 0. Select endpoints to review a population, then open the deployment wizard for a read-only preview."
         actions={
           <>
             {data ? (
@@ -727,7 +736,7 @@ export default function Endpoints() {
             <Button variant="secondary" size="sm" onClick={() => setReviewOpen(true)}>
               <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" /> Review selection
             </Button>
-            <Button variant="primary" size="sm" disabled aria-describedby="endpoint-deploy-reason">
+            <Button variant="primary" size="sm" onClick={() => updateParams({ deploy: "1" })} aria-describedby="endpoint-deploy-reason">
               Deploy
             </Button>
             <Button variant="ghost" size="sm" onClick={clearSelection}>
@@ -735,7 +744,7 @@ export default function Endpoints() {
             </Button>
           </div>
           <p id="endpoint-deploy-reason" className="mt-1.5 text-xs leading-5 text-muted">
-            Deployment is not available in this workspace yet; the reviewed selection is reused by the deployment wizard in a later step. Selecting endpoints never bypasses eligibility, approval or maintenance-window checks.
+            Deploy opens the shared read-only deployment wizard for this selection. You choose the updates in the wizard, review exact exclusions and UTC windows, and only an administrator can approve the frozen preview; selecting endpoints never bypasses eligibility, approval or maintenance-window checks.
           </p>
         </div>
       ) : null}
@@ -762,6 +771,12 @@ export default function Endpoints() {
           criteria={filterCriteriaFromParams(params, sort)}
         />
       ) : null}
+
+      <DeploymentWizard
+        open={wizardOpen}
+        onOpenChange={(next) => { if (!next) updateParams({ deploy: null }); }}
+        selection={wizardSelection}
+      />
     </div>
   );
 }

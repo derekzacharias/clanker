@@ -54,6 +54,7 @@ if [ "$MODE" = "password" ]; then
     --cache "$STATE/cache/intel.db" \
     --auth-file "$AUTH_FILE" \
     --web-dir "$ROOT/web/dist" \
+    --enable-managed-patch-execution \
     --no-background-jobs
 fi
 
@@ -61,6 +62,9 @@ export CLANKER_GUARD_TOKEN="$TOKEN"
 # Deterministic published artifact base so install/Add endpoint instructions are
 # testable; the URL is never fetched by these tests.
 export CLANKER_GUARD_RELEASE_BASE="${CLANKER_GUARD_RELEASE_BASE:-https://github.com/derekzacharias/clanker/releases/download/v0.5.1}"
+# Browser tests exercise the real immutable preview/confirmation API against the
+# disposable fixture DB; production defaults remain unchanged (managed
+# execution stays disabled unless explicitly enabled).
 # Token-only on purpose: the suite exercises the token path, and a password on the
 # developer's machine must not change what the harness tests.
 exec "$ROOT/bin/clanker" vuln serve \
@@ -68,4 +72,5 @@ exec "$ROOT/bin/clanker" vuln serve \
   --cache "$STATE/cache/intel.db" \
   --auth-file "" \
   --web-dir "$ROOT/web/dist" \
+  --enable-managed-patch-execution \
   --no-background-jobs
