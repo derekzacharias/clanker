@@ -1492,7 +1492,7 @@ export const api = {
     reboot_policy: string;
     stop_on_failure: boolean;
   }) =>
-    request<{ campaign: PatchCampaign; created: number; skipped?: Record<string, number> }>(
+    request<{ campaign: PatchCampaign; created: number; skipped?: Record<string, number>; canary_shortfall?: string }>(
       "/api/patch/campaigns/from-actions",
       { method: "POST", body: JSON.stringify(body) },
     ),
@@ -2461,6 +2461,11 @@ export interface PatchCampaign {
   stop_on_failure: boolean;
   note?: string;
   items?: { operation_id: string; batch: number; position: number }[];
+  canary_endpoints?: string[];
+  canary_endpoint_ids?: string[];
+  canary_actions?: number;
+  canary_reboot_impact?: number;
+  total_endpoints?: number;
 }
 
 export interface PatchApprovalInput {

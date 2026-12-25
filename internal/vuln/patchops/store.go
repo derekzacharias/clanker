@@ -423,21 +423,26 @@ type CampaignRequest struct {
 
 // Campaign is one ordered deployment campaign.
 type Campaign struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	State          string         `json:"state"`
-	CreatedBy      string         `json:"created_by,omitempty"`
-	CreatedAt      time.Time      `json:"created_at"`
-	UpdatedAt      time.Time      `json:"updated_at"`
-	WindowStart    time.Time      `json:"window_start"`
-	WindowEnd      time.Time      `json:"window_end"`
-	ScheduledFor   *time.Time     `json:"scheduled_for,omitempty"`
-	MaxConcurrency int            `json:"max_concurrency"`
-	CanaryCount    int            `json:"canary_count"`
-	RebootPolicy   string         `json:"reboot_policy"`
-	StopOnFailure  bool           `json:"stop_on_failure"`
-	Note           string         `json:"note,omitempty"`
-	Items          []CampaignItem `json:"items,omitempty"`
+	ID                 string         `json:"id"`
+	Name               string         `json:"name"`
+	State              string         `json:"state"`
+	CreatedBy          string         `json:"created_by,omitempty"`
+	CreatedAt          time.Time      `json:"created_at"`
+	UpdatedAt          time.Time      `json:"updated_at"`
+	WindowStart        time.Time      `json:"window_start"`
+	WindowEnd          time.Time      `json:"window_end"`
+	ScheduledFor       *time.Time     `json:"scheduled_for,omitempty"`
+	MaxConcurrency     int            `json:"max_concurrency"`
+	CanaryCount        int            `json:"canary_count"`
+	RebootPolicy       string         `json:"reboot_policy"`
+	StopOnFailure      bool           `json:"stop_on_failure"`
+	Note               string         `json:"note,omitempty"`
+	Items              []CampaignItem `json:"items,omitempty"`
+	CanaryEndpoints    []string       `json:"canary_endpoints,omitempty"`
+	CanaryEndpointIDs  []string       `json:"canary_endpoint_ids,omitempty"`
+	CanaryActions      int            `json:"canary_actions,omitempty"`
+	CanaryRebootImpact int            `json:"canary_reboot_impact,omitempty"`
+	TotalEndpoints     int            `json:"total_endpoints,omitempty"`
 }
 
 // CampaignItem assigns one operation to a deployment batch.
@@ -871,8 +876,8 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 	if req.MaxConcurrency <= 0 || req.MaxConcurrency > 100 {
 		return Campaign{}, fmt.Errorf("%w: max_concurrency must be between 1 and 100", ErrInvalidApproval)
 	}
-	if req.CanaryCount < 0 || req.CanaryCount > len(req.OperationIDs) {
-		return Campaign{}, fmt.Errorf("%w: canary_count cannot exceed the operation count", ErrInvalidApproval)
+	if req.CanaryCount < 0 {
+		return Campaign{}, fmt.Errorf("%w: canary_count cannot be negative", ErrInvalidApproval)
 	}
 	now := s.now()
 	start, end, scheduled, policy, err := parseApproval(now, Approval{
@@ -900,31 +905,6 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 	if err != nil {
 		return Campaign{}, err
 	}
-	// Batch plan: canary batch (if requested), then batches of max_concurrency.
-	batchOf := map[string]int{}
-	pos := 0
-	batch := 1
-	remaining := append([]string(nil), ids...)
-	if req.CanaryCount > 0 {
-		for _, id := range remaining[:req.CanaryCount] {
-			batchOf[id] = batch
-			pos++
-		}
-		remaining = remaining[req.CanaryCount:]
-		batch++
-	}
-	for len(remaining) > 0 {
-		n := req.MaxConcurrency
-		if n > len(remaining) {
-			n = len(remaining)
-		}
-		for _, id := range remaining[:n] {
-			batchOf[id] = batch
-			pos++
-		}
-		remaining = remaining[n:]
-		batch++
-	}
 	nowS := now.Format(time.RFC3339)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -933,6 +913,71 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 		return Campaign{}, err
 	}
 	defer tx.Rollback()
+	// Load and validate operations/endpoint eligibility before planning batches.
+	opsByID := make(map[string]Operation, len(ids))
+	for _, id := range ids {
+		op, oerr := s.getOperationQ(ctx, tx, id)
+		if oerr != nil {
+			return Campaign{}, oerr
+		}
+		if op.State != StateAwaitingApproval {
+			return Campaign{}, fmt.Errorf("%w: operation %s is %s", ErrOperationNotApproved, id, op.State)
+		}
+		var revoked, managed int
+		aerr := tx.QueryRowContext(ctx, `SELECT revoked, managed_patching FROM agents WHERE id = ?`, op.AgentID).Scan(&revoked, &managed)
+		if errors.Is(aerr, sql.ErrNoRows) || revoked != 0 || managed == 0 {
+			return Campaign{}, fmt.Errorf("%w: endpoint %s is not an eligible managed-patching endpoint", ErrInvalidApproval, op.Asset)
+		}
+		if aerr != nil {
+			return Campaign{}, aerr
+		}
+		opsByID[id] = op
+	}
+	// Group all operations per stable endpoint identity (agent ID when known,
+	// otherwise normalized asset). Endpoint groups are ordered deterministically
+	// and never split across batches.
+	identityOf := func(op Operation) string {
+		if strings.TrimSpace(op.AgentID) != "" {
+			return strings.ToLower(strings.TrimSpace(op.AgentID))
+		}
+		return "asset:" + strings.ToLower(strings.TrimSpace(op.Asset))
+	}
+	groups := map[string][]string{}
+	identities := make([]string, 0, len(groups))
+	for _, id := range ids {
+		op := opsByID[id]
+		key := identityOf(op)
+		if _, ok := groups[key]; !ok {
+			identities = append(identities, key)
+		}
+		groups[key] = append(groups[key], id)
+	}
+	if req.CanaryCount > len(identities) {
+		return Campaign{}, fmt.Errorf("%w: canary_count %d exceeds %d distinct eligible endpoint(s)", ErrInvalidApproval, req.CanaryCount, len(identities))
+	}
+	batchOf := map[string]int{}
+	batch := 1
+	groupIdx := 0
+	if req.CanaryCount > 0 {
+		for i := 0; i < req.CanaryCount; i++ {
+			keys := identities[groupIdx]
+			groupIdx++
+			for _, id := range groups[keys] {
+				batchOf[id] = batch
+			}
+		}
+		batch++
+	}
+	for groupIdx < len(identities) {
+		for count := 0; count < req.MaxConcurrency && groupIdx < len(identities); count++ {
+			key := identities[groupIdx]
+			groupIdx++
+			for _, id := range groups[key] {
+				batchOf[id] = batch
+			}
+		}
+		batch++
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_campaigns
 		(id, name, state, created_by, created_at, updated_at, window_start, window_end,
 		 scheduled_for, max_concurrency, canary_count, reboot_policy, stop_on_failure)
@@ -944,13 +989,7 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 	}
 	posByBatch := map[int]int{}
 	for _, id := range ids {
-		op, err := s.getOperationQ(ctx, tx, id)
-		if err != nil {
-			return Campaign{}, err
-		}
-		if op.State != StateAwaitingApproval {
-			return Campaign{}, fmt.Errorf("%w: operation %s is %s", ErrOperationNotApproved, id, op.State)
-		}
+		op := opsByID[id]
 		if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET
 			state = ?, approved_by = ?, approved_at = ?, window_start = ?, window_end = ?,
 			scheduled_for = ?, reboot_policy = ?, allow_reboot = ?, campaign_id = ?, updated_at = ?
@@ -1018,18 +1057,46 @@ func (s *Store) GetCampaign(ctx context.Context, id string) (Campaign, error) {
 	if err != nil {
 		return Campaign{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT operation_id, batch, position FROM patch_campaign_items
-		WHERE campaign_id = ? ORDER BY batch, position`, c.ID)
+	rows, err := s.db.QueryContext(ctx, `SELECT i.operation_id, i.batch, i.position, o.asset, o.agent_id, o.restart_required
+		FROM patch_campaign_items i JOIN patch_operations o ON o.id = i.operation_id
+		WHERE i.campaign_id = ? ORDER BY i.batch, i.position`, c.ID)
 	if err != nil {
 		return Campaign{}, err
 	}
 	defer rows.Close()
+	seenCanary := map[string]bool{}
+	seenTotal := map[string]bool{}
 	for rows.Next() {
 		var it CampaignItem
-		if err := rows.Scan(&it.OperationID, &it.Batch, &it.Position); err != nil {
+		var asset, agentID string
+		var restart int
+		if err := rows.Scan(&it.OperationID, &it.Batch, &it.Position, &asset, &agentID, &restart); err != nil {
 			return Campaign{}, err
 		}
 		c.Items = append(c.Items, it)
+		identity := strings.ToLower(strings.TrimSpace(agentID))
+		if identity == "" {
+			identity = "asset:" + strings.ToLower(strings.TrimSpace(asset))
+		}
+		if !seenTotal[identity] {
+			seenTotal[identity] = true
+			c.TotalEndpoints++
+		}
+		if it.Batch == 1 {
+			if !seenCanary[identity] {
+				seenCanary[identity] = true
+				name := strings.TrimSpace(asset)
+				if name == "" {
+					name = identity
+				}
+				c.CanaryEndpoints = append(c.CanaryEndpoints, name)
+				c.CanaryEndpointIDs = append(c.CanaryEndpointIDs, identity)
+			}
+			c.CanaryActions++
+			if restart != 0 {
+				c.CanaryRebootImpact++
+			}
+		}
 	}
 	return c, rows.Err()
 }

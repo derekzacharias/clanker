@@ -328,7 +328,7 @@ export function PatchCampaignModal({
         stop_on_failure: true,
       });
       push(
-        `Campaign "${res.campaign.name}" approved for ${res.created} action${res.created === 1 ? "" : "s"}. Agents apply updates inside the maintenance window and verification runs automatically.${skippedSummary(res.skipped)}`,
+        `Campaign "${res.campaign.name}" approved for ${res.created} action${res.created === 1 ? "" : "s"} across ${res.campaign.canary_endpoints?.length ? `${res.campaign.canary_endpoints.length} canary endpoint(s)` : `${res.campaign.total_endpoints ?? res.created} endpoint(s)`}. Agents apply updates inside the maintenance window and verification runs automatically.${res.canary_shortfall ? ` ${res.canary_shortfall}.` : ""}${skippedSummary(res.skipped)}`,
       );
       onOpenChange(false);
       onDone();
@@ -369,7 +369,7 @@ export function PatchCampaignModal({
               onChange={(e) => setConcurrency(Math.max(1, Math.min(100, Number(e.target.value) || 1)))}
             />
           </Field>
-          <Field label="Canary batch size" htmlFor="fix-campaign-canary" hint="Endpoints patched first; their verification must succeed before later batches start.">
+          <Field label="Canary endpoints" htmlFor="fix-campaign-canary" hint="Distinct eligible endpoints patched first; all actions on a selected endpoint stay in its canary batch. Later batches start only after every canary action passes health and verification.">
             <Input
               id="fix-campaign-canary"
               type="number"
@@ -770,9 +770,15 @@ export function ManagedDeployments({
                     <span className="ml-auto inline-flex items-center gap-1 text-subtle"><Timer className="h-3.5 w-3.5" aria-hidden="true" />{formatDate(c.window_start)} → {formatDate(c.window_end)}</span>
                   </div>
                   <p className="mt-1 text-muted">
-                    canary {c.canary_count} · concurrency {c.max_concurrency} · reboot {c.reboot_policy} · stop on failure {c.stop_on_failure ? "yes" : "no"}
+                    canary {c.canary_count} endpoint{c.canary_count === 1 ? "" : "s"} · concurrency {c.max_concurrency} · reboot {c.reboot_policy} · stop on failure {c.stop_on_failure ? "yes" : "no"}
                     {c.note ? ` · ${c.note}` : ""}
                   </p>
+                  {c.canary_endpoints && c.canary_endpoints.length > 0 ? (
+                    <p className="mt-1 text-muted">
+                      Canary endpoints: {c.canary_endpoints.join(", ")} ({c.canary_endpoints.length} of {c.total_endpoints ?? c.canary_endpoints.length}; {c.canary_actions ?? 0} action{c.canary_actions === 1 ? "" : "s"}
+                      {c.canary_reboot_impact ? `, ${c.canary_reboot_impact} may require restart` : ""})
+                    </p>
+                  ) : null}
                 </div>
               ))}
             </div>
@@ -846,7 +852,7 @@ export function ManagedDeployments({
             <Field label="Max concurrency" htmlFor="campaign-concurrency">
               <Input id="campaign-concurrency" type="number" min={1} max={100} value={campaignConcurrency} onChange={(e) => setCampaignConcurrency(Math.max(1, Number(e.target.value) || 1))} />
             </Field>
-            <Field label="Canary batch size" htmlFor="campaign-canary">
+            <Field label="Canary endpoints" htmlFor="campaign-canary">
               <Input id="campaign-canary" type="number" min={0} max={Math.max(0, selected.length)} value={campaignCanary} onChange={(e) => setCampaignCanary(Math.max(0, Math.min(selected.length, Number(e.target.value) || 0)))} />
             </Field>
           </div>

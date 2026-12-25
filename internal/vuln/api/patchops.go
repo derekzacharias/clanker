@@ -578,8 +578,24 @@ func (s *Server) handlePatchCampaignFromActions(w http.ResponseWriter, r *http.R
 	if body.CanaryCount != nil {
 		canary = *body.CanaryCount
 	}
-	if !explicit && canary > len(opIDs) {
-		canary = len(opIDs)
+	distinctEndpoints := map[string]bool{}
+	for _, req := range reqs {
+		key := strings.ToLower(strings.TrimSpace(req.AgentID))
+		if key == "" {
+			key = "asset:" + strings.ToLower(strings.TrimSpace(req.Asset))
+		}
+		distinctEndpoints[key] = true
+	}
+	canaryShortfall := ""
+	if canary > len(distinctEndpoints) {
+		if explicit {
+			cleanup()
+			writeError(w, http.StatusBadRequest, "canary_shortfall",
+				fmt.Sprintf("canary_count %d exceeds %d distinct eligible endpoint(s); select more endpoints or lower the canary count", canary, len(distinctEndpoints)))
+			return
+		}
+		canaryShortfall = fmt.Sprintf("requested %d canaries but only %d distinct eligible endpoints qualify; canary_count reduced to %d", canary, len(distinctEndpoints), len(distinctEndpoints))
+		canary = len(distinctEndpoints)
 	}
 	reboot := strings.ToLower(strings.TrimSpace(body.RebootPolicy))
 	if reboot == "" {
@@ -614,6 +630,9 @@ func (s *Server) handlePatchCampaignFromActions(w http.ResponseWriter, r *http.R
 	resp := map[string]any{"campaign": c, "created": len(ops)}
 	if len(skipped) > 0 {
 		resp["skipped"] = skipped
+	}
+	if canaryShortfall != "" {
+		resp["canary_shortfall"] = canaryShortfall
 	}
 	writeJSON(w, http.StatusCreated, resp)
 }
