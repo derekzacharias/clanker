@@ -512,16 +512,78 @@ export function ManagedDeployments({
   onChanged: () => void;
   push: Push;
 }) {
-  const ops = useAsync(() => api.patchOperations(), [refreshKey]);
-  const campaigns = useAsync(() => api.patchCampaigns(), [refreshKey]);
+  const initialParams = useMemo(() => new URLSearchParams(window.location.search), []);
+  const [opStatus, setOpStatus] = useState(initialParams.get("patch_status") ?? "");
+  const [opQuery, setOpQuery] = useState(initialParams.get("patch_q") ?? "");
+  const [opAsset, setOpAsset] = useState(initialParams.get("patch_asset") ?? "");
+  const [opCampaign, setOpCampaign] = useState(initialParams.get("patch_campaign") ?? "");
+  const [opCursor, setOpCursor] = useState(initialParams.get("patch_cursor") ?? "");
+  const [cursorStack, setCursorStack] = useState<string[]>([]);
+  const [selected, setSelected] = useState<string[]>(() => (initialParams.get("patch_selected") ?? "").split(",").filter(Boolean));
+  const [campaignState, setCampaignState] = useState(initialParams.get("campaign_state") ?? "");
+  const [campaignQuery, setCampaignQuery] = useState(initialParams.get("campaign_q") ?? "");
+  const [campaignCursor, setCampaignCursor] = useState(initialParams.get("campaign_cursor") ?? "");
+  const [campaignCursorStack, setCampaignCursorStack] = useState<string[]>([]);
+  const ops = useAsync(
+    () => api.patchOperations({
+      status: opStatus || undefined, q: opQuery.trim() || undefined,
+      asset: opAsset.trim() || undefined, campaign_id: opCampaign || undefined,
+      cursor: opCursor || undefined,
+    }),
+    [refreshKey, opStatus, opQuery, opAsset, opCampaign, opCursor],
+  );
+  const campaigns = useAsync(
+    () => api.patchCampaigns({
+      state: campaignState || undefined, q: campaignQuery.trim() || undefined,
+      cursor: campaignCursor || undefined, limit: 50,
+    }),
+    [refreshKey, campaignState, campaignQuery, campaignCursor],
+  );
   const [opModal, setOpModal] = useState<OperationModal | null>(null);
   const [start, setStart] = useState("");
   const [end, setEnd] = useState("");
   const [rebootPolicy, setRebootPolicy] = useState("manual");
   const [busy, setBusy] = useState<string | null>(null);
   const [rollbackOp, setRollbackOp] = useState<PatchOperation | null>(null);
-  const [selected, setSelected] = useState<string[]>([]);
   const [campaignOpen, setCampaignOpen] = useState(false);
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    const set = (key: string, value: string) => { if (value) p.set(key, value); else p.delete(key); };
+    set("patch_status", opStatus);
+    set("patch_q", opQuery.trim());
+    set("patch_asset", opAsset.trim());
+    set("patch_campaign", opCampaign);
+    set("patch_cursor", opCursor);
+    set("patch_selected", selected.join(","));
+    set("campaign_state", campaignState);
+    set("campaign_q", campaignQuery.trim());
+    set("campaign_cursor", campaignCursor);
+    const qs = p.toString();
+    window.history.replaceState({}, "", window.location.pathname + (qs ? `?${qs}` : "") + window.location.hash);
+  }, [opStatus, opQuery, opAsset, opCampaign, opCursor, selected, campaignState, campaignQuery, campaignCursor]);
+
+  function resetPage() {
+    setOpCursor("");
+    setCursorStack([]);
+  }
+
+  function resetCampaignPage() {
+    setCampaignCursor("");
+    setCampaignCursorStack([]);
+  }
+
+  async function exportOperations() {
+    try {
+      await api.exportPatchOperations({
+        status: opStatus || undefined, q: opQuery.trim() || undefined,
+        asset: opAsset.trim() || undefined, campaign_id: opCampaign || undefined, format: "csv",
+      });
+      push("Exported the complete filtered operation set.");
+    } catch (err) {
+      push(friendlyError(err, "Could not export managed operations"), "error");
+    }
+  }
   const [campaignName, setCampaignName] = useState("");
   const [campaignConcurrency, setCampaignConcurrency] = useState(1);
   const [campaignCanary, setCampaignCanary] = useState(1);
@@ -531,7 +593,7 @@ export function ManagedDeployments({
   const campaignList = campaigns.data?.items ?? [];
   const awaiting = useMemo(() => operations.filter((o) => o.state === "awaiting_approval"), [operations]);
   const visible = managed?.enabled || operations.length > 0 || campaignList.length > 0;
-  if (!visible) return null;
+  if (!visible && !ops.data && !campaigns.data) return null;
 
   function openOpModal(kind: "approve" | "retry", op: PatchOperation) {
     setOpModal({ kind, op });
@@ -640,7 +702,7 @@ export function ManagedDeployments({
         }
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Badge className="border-border bg-surface-2 text-muted">{operations.length} operation(s)</Badge>
+            <Badge className="border-border bg-surface-2 text-muted">{ops.data?.total ?? operations.length} operation(s)</Badge>
             {managed?.enabled && awaiting.length > 0 && isAdmin ? (
               <Button size="sm" variant="secondary" onClick={() => {
                 setStart(localInput(0));
@@ -664,6 +726,35 @@ export function ManagedDeployments({
           </Banner>
         ) : null}
         {managed && !managed.enabled ? <Banner tone="info" title="Managed execution disabled">{managed.reason}</Banner> : null}
+        {ops.data ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted" data-testid="patch-active-count">
+                Active {ops.data.active ?? "unknown"} · {ops.data.endpoints ?? "unknown"} endpoint(s) · {ops.data.total} total
+              </span>
+              <Button size="sm" variant={opStatus === "" ? "primary" : "ghost"} onClick={() => { setOpStatus(""); resetPage(); }}>
+                All ({ops.data.total})
+              </Button>
+              <Button size="sm" variant={opStatus === "active" ? "primary" : "secondary"} onClick={() => { setOpStatus("active"); resetPage(); }}>
+                Active ({ops.data.active ?? 0})
+              </Button>
+              {Object.entries(ops.data.state_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([state, count]) => (
+                <Button key={state} size="sm" variant={opStatus === state ? "primary" : "secondary"} onClick={() => { setOpStatus(state); resetPage(); }}>
+                  {stateLabel(state)} ({count})
+                </Button>
+              ))}
+            </div>
+            <div className="flex flex-wrap items-end gap-2">
+              <Input aria-label="Search managed operations" placeholder="Search asset, target, action, ID…" value={opQuery} onChange={(e) => { setOpQuery(e.target.value); resetPage(); }} className="w-64" />
+              <Input aria-label="Filter managed operations by endpoint" placeholder="Endpoint or asset" value={opAsset} onChange={(e) => { setOpAsset(e.target.value); resetPage(); }} className="w-48" />
+              <Select aria-label="Filter managed operations by campaign" value={opCampaign} onChange={(e) => { setOpCampaign(e.target.value); resetPage(); }}>
+                <option value="">All campaigns</option>
+                {campaignList.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+              </Select>
+              <Button size="sm" variant="secondary" onClick={exportOperations}>Export CSV</Button>
+            </div>
+          </div>
+        ) : null}
         {ops.loading && !ops.data ? <LoadingBlock label="Loading managed operations" /> : null}
         {ops.error ? <ErrorState message={ops.error.message} onRetry={ops.reload} /> : null}
         {ops.data && operations.length === 0 ? (
@@ -757,6 +848,24 @@ export function ManagedDeployments({
           </div>
         ) : null}
 
+        {campaigns.data ? (
+          <div className="space-y-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted" data-testid="patch-campaign-count">
+                {campaigns.data.total} deployment campaign(s)
+              </span>
+              <Button size="sm" variant={campaignState === "" ? "primary" : "ghost"} onClick={() => { setCampaignState(""); resetCampaignPage(); }}>
+                All ({campaigns.data.total})
+              </Button>
+              {Object.entries(campaigns.data.state_counts ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([state, count]) => (
+                <Button key={state} size="sm" variant={campaignState === state ? "primary" : "secondary"} onClick={() => { setCampaignState(state); resetCampaignPage(); }}>
+                  {stateLabel(state)} ({count})
+                </Button>
+              ))}
+            </div>
+            <Input aria-label="Search deployment campaigns" placeholder="Search campaign name or ID…" value={campaignQuery} onChange={(e) => { setCampaignQuery(e.target.value); resetCampaignPage(); }} className="w-64" />
+          </div>
+        ) : null}
         {campaignList.length > 0 ? (
           <div>
             <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Deployment campaigns</h3>
@@ -782,6 +891,40 @@ export function ManagedDeployments({
                 </div>
               ))}
             </div>
+          </div>
+        ) : null}
+        {campaigns.data && (campaignCursorStack.length > 0 || campaigns.data.next_cursor) ? (
+          <div className="flex flex-wrap gap-2">
+            {campaignCursorStack.length > 0 ? (
+              <Button size="sm" variant="secondary" onClick={() => {
+                const prev = campaignCursorStack[campaignCursorStack.length - 1];
+                setCampaignCursorStack(campaignCursorStack.slice(0, -1));
+                setCampaignCursor(prev);
+              }}>Previous campaigns</Button>
+            ) : null}
+            {campaigns.data.next_cursor ? (
+              <Button size="sm" variant="secondary" onClick={() => {
+                setCampaignCursorStack([...campaignCursorStack, campaignCursor]);
+                setCampaignCursor(campaigns.data?.next_cursor ?? "");
+              }}>Next campaigns</Button>
+            ) : null}
+          </div>
+        ) : null}
+        {ops.data && (cursorStack.length > 0 || ops.data.next_cursor) ? (
+          <div className="flex flex-wrap gap-2">
+            {cursorStack.length > 0 ? (
+              <Button size="sm" variant="secondary" onClick={() => {
+                const prev = cursorStack[cursorStack.length - 1];
+                setCursorStack(cursorStack.slice(0, -1));
+                setOpCursor(prev);
+              }}>Previous page</Button>
+            ) : null}
+            {ops.data.next_cursor ? (
+              <Button size="sm" variant="secondary" onClick={() => {
+                setCursorStack([...cursorStack, opCursor]);
+                setOpCursor(ops.data?.next_cursor ?? "");
+              }}>Next page</Button>
+            ) : null}
           </div>
         ) : null}
       </CardBody>

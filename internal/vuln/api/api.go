@@ -493,6 +493,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("PUT /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("GET /api/patch/operations", s.handlePatchListOperations)
+	s.mux.HandleFunc("GET /api/patch/operations/export", s.handlePatchOperationsExport)
 	s.mux.HandleFunc("GET /api/patch/operations/{id}", s.handlePatchGetOperation)
 	s.mux.HandleFunc("GET /api/patch/operations/{id}/attempts", s.handlePatchListAttempts)
 	s.mux.HandleFunc("POST /api/patch/operations/{id}/approve", s.handlePatchApprove)

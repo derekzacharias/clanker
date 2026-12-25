@@ -106,7 +106,7 @@ const RECEIPT = {
 
 type Call = { url: string; method: string; body?: string };
 
-function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean; managedNoop?: boolean } = {}) {
+function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean; managedNoop?: boolean; opsOverride?: Array<Record<string, unknown>> } = {}) {
   const calls: Call[] = [];
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   vi.stubGlobal(
@@ -123,11 +123,27 @@ function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean; ma
       if (url.startsWith("/api/patch/operations/") && url.endsWith("/approve")) {
         return json({ operation: { id: "POP-1", action_id: "ACT-ready1", asset: "web01", state: "queued", reboot_policy: "manual", target_version: "3.0.13", kind: "package_upgrade" } });
       }
+      if (url.startsWith("/api/patch/operations/export")) return new Response("id\nPOP-1\n", { status: 200, headers: { "Content-Type": "text/csv" } });
       if (url.startsWith("/api/patch/operations")) {
-        const ops = options.managedEnabled ? [options.managedNoop ? {
+        const allOps: Array<Record<string, unknown>> = options.opsOverride ?? (options.managedEnabled ? [options.managedNoop ? {
           id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "applied", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, attempt_no: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", result: { status: "done", healthy: true, already_applied: true, before_version: "2.0", after_version: "2.0" },
-        } : { id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "queued", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] : [];
-        return json({ items: ops, total: ops.length });
+        } : { id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "queued", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] : []);
+        const terminal = new Set(["verified", "still_present", "rolled_back", "canceled", "missed_window", "failed"]);
+        const stateCounts: Record<string, number> = {};
+        for (const op of allOps) stateCounts[String(op.state)] = (stateCounts[String(op.state)] ?? 0) + 1;
+        const active = allOps.filter((op) => !terminal.has(String(op.state))).length;
+        const parsed = new URL(url, "http://localhost");
+        const status = parsed.searchParams.get("status") ?? "";
+        const asset = (parsed.searchParams.get("asset") ?? "").toLowerCase();
+        const q = (parsed.searchParams.get("q") ?? "").toLowerCase();
+        const items = allOps.filter((op) => {
+          if (status === "active" && terminal.has(String(op.state))) return false;
+          if (status && status !== "active" && String(op.state) !== status) return false;
+          if (asset && String(op.asset ?? "").toLowerCase() !== asset) return false;
+          if (q && !`${op.asset} ${op.action_label} ${op.id}`.toLowerCase().includes(q)) return false;
+          return true;
+        });
+        return json({ items, total: items.length, state_counts: stateCounts, active, endpoints: 1, limit: 200 });
       }
       if (url.startsWith("/api/patch/campaigns/from-actions") && method === "POST") {
         return json({ campaign: { id: "CAMP-1", name: "Patch selected fixes", state: "queued", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", window_start: "2026-01-01T00:00:00Z", window_end: "2026-01-01T01:00:00Z", max_concurrency: 1, canary_count: 1, reboot_policy: "manual", stop_on_failure: true, items: [] }, created: 1 });
@@ -296,6 +312,36 @@ describe("Remediation workspace", () => {
       const post = calls.find((c) => c.url === "/api/remediation/REM-9/verify" && c.method === "POST");
       expect(post).toBeDefined();
     });
+  });
+
+  it("keeps managed operation filters and selection across refresh and drills into status counts", async () => {
+    const calls = mockApi({
+      managedEnabled: true,
+      opsOverride: [
+        { id: "POP-live", action_id: "ACT-1", action_label: "Update openssl", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", state: "awaiting_approval", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, attempt_no: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" },
+        { id: "POP-old-failed", action_id: "ACT-0", action_label: "Update openssl", asset: "web02", agent_id: "AGT-2", platform: "debian", kind: "package_upgrade", manager: "apt", state: "failed", requested_at: "2025-12-31T00:00:00Z", reboot_policy: "manual", attempts: 1, attempt_no: 1, created_at: "2025-12-31T00:00:00Z", updated_at: "2025-12-31T00:00:00Z" },
+      ],
+    });
+    window.history.replaceState({}, "", "/fix-verify?tab=verification&patch_status=awaiting_approval&patch_q=web&patch_selected=POP-live");
+    const first = renderPage();
+    const active = await screen.findByTestId("patch-active-count");
+    expect(active).toHaveTextContent("Active 1");
+    expect(await screen.findByRole("checkbox", { name: "Select operation POP-live" })).toBeChecked();
+    expect(calls.some((c) => c.url.includes("/api/patch/operations?") && c.url.includes("status=awaiting_approval") && c.url.includes("q=web"))).toBe(true);
+    first.unmount();
+
+    renderPage();
+    expect(await screen.findByRole("checkbox", { name: "Select operation POP-live" })).toBeChecked();
+    expect(window.location.search).toContain("patch_selected=POP-live");
+    expect(window.location.search).toContain("patch_q=web");
+
+    await userEvent.click(screen.getByRole("button", { name: /failed \(1\)/i }));
+    await waitFor(() => {
+      expect(window.location.search).toContain("patch_status=failed");
+      expect(calls.some((c) => c.url.includes("/api/patch/operations?") && c.url.includes("status=failed") && c.url.includes("q=web"))).toBe(true);
+    });
+    expect(window.location.search).toContain("patch_selected=POP-live");
+    expect(screen.getByTestId("patch-active-count")).toHaveTextContent("Active 1");
   });
 
   it("disables rollback with an explanation for a no-op observed patch", async () => {

@@ -1444,7 +1444,10 @@ export const api = {
   patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
   savePatchPolicy: (policy: PatchPolicy) =>
     request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
-  patchOperations: (asset?: string) => request<{ items: PatchOperation[]; total: number }>(`/api/patch/operations${qs({ asset })}`),
+  patchOperations: (params?: { asset?: string; campaign_id?: string; agent_id?: string; status?: string; q?: string; limit?: number; cursor?: string }) =>
+    request<PatchOperationListResponse>(`/api/patch/operations${qs(params ?? {})}`),
+  exportPatchOperations: async (params: { asset?: string; campaign_id?: string; agent_id?: string; status?: string; q?: string; format?: "csv" | "json" }) =>
+    downloadFile(`/api/patch/operations/export${qs({ ...params, format: params.format ?? "csv" })}`, `clanker-guard-patch-operations.${params.format ?? "csv"}`),
   patchOperation: (id: string) => request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}`),
   patchOperationAttempts: (id: string) =>
     request<{ items: PatchAttempt[]; total: number }>(`/api/patch/operations/${encodeURIComponent(id)}/attempts`),
@@ -1467,7 +1470,8 @@ export const api = {
     }),
   rollbackPatchOperation: (id: string) =>
     request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/rollback`, { method: "POST", body: "{}" }),
-  patchCampaigns: () => request<{ items: PatchCampaign[]; total: number }>("/api/patch/campaigns"),
+  patchCampaigns: (params?: { state?: string; q?: string; limit?: number; cursor?: string }) =>
+    request<PatchCampaignListResponse>(`/api/patch/campaigns${qs(params ?? {})}`),
   createPatchCampaign: (body: {
     name: string;
     operation_ids: string[];
@@ -2351,6 +2355,24 @@ export interface PatchResult {
   rollback_succeeded?: boolean;
   output?: string;
   completed_at?: string;
+}
+
+export interface PatchOperationListResponse {
+  items: PatchOperation[];
+  total: number;
+  state_counts?: Record<string, number>;
+  active?: number;
+  endpoints?: number;
+  next_cursor?: string;
+  limit?: number;
+}
+
+export interface PatchCampaignListResponse {
+  items: PatchCampaign[];
+  total: number;
+  state_counts?: Record<string, number>;
+  next_cursor?: string;
+  limit?: number;
 }
 
 export interface PatchAttempt {

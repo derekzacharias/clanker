@@ -113,6 +113,11 @@ CREATE INDEX IF NOT EXISTS idx_patch_ops_state ON patch_operations(state, update
 CREATE INDEX IF NOT EXISTS idx_patch_ops_action ON patch_operations(action_id, state);
 CREATE INDEX IF NOT EXISTS idx_patch_ops_task ON patch_operations(task_id);
 CREATE INDEX IF NOT EXISTS idx_patch_ops_campaign ON patch_operations(campaign_id, state);
+CREATE INDEX IF NOT EXISTS idx_patch_ops_page ON patch_operations(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_patch_ops_campaign_page ON patch_operations(campaign_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_patch_ops_asset_page ON patch_operations(asset COLLATE NOCASE, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_patch_ops_agent_page ON patch_operations(agent_id COLLATE NOCASE, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_patch_ops_state_page ON patch_operations(state, created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS patch_campaigns (
   id              TEXT PRIMARY KEY,
   name            TEXT NOT NULL,
@@ -137,6 +142,8 @@ CREATE TABLE IF NOT EXISTS patch_campaign_items (
   PRIMARY KEY (campaign_id, operation_id)
 );
 CREATE INDEX IF NOT EXISTS idx_patch_campaign_items_batch ON patch_campaign_items(campaign_id, batch, position);
+CREATE INDEX IF NOT EXISTS idx_patch_campaigns_page ON patch_campaigns(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_patch_campaigns_state_page ON patch_campaigns(state, created_at DESC, id DESC);
 CREATE TABLE IF NOT EXISTS patch_attempts (
   id                     TEXT PRIMARY KEY,
   operation_id           TEXT NOT NULL,

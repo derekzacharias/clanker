@@ -212,8 +212,31 @@ paths:
         "400": { description: Invalid policy value }
   /api/patch/operations:
     get:
-      summary: Recent managed patch operations
-      responses: { "200": { description: PatchOperationList } }
+      summary: Cursor-paginated managed patch operations with full filtered totals, state counts and endpoint count
+      parameters:
+        - { name: campaign_id, in: query, schema: { type: string } }
+        - { name: asset, in: query, schema: { type: string } }
+        - { name: agent_id, in: query, schema: { type: string } }
+        - { name: status, in: query, description: "Comma-separated states, or active for explicit nonterminal states", schema: { type: string } }
+        - { name: q, in: query, description: "Whitespace-separated substring tokens matched across asset, action, ID, KB, package and target", schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+      responses:
+        "200": { description: "PatchOperationPage: items, total, state_counts, active, endpoints, next_cursor, limit" }
+        "400": { description: Invalid limit or cursor }
+  /api/patch/operations/export:
+    get:
+      summary: Export the complete filtered operation set across pages (CSV default, JSON with format=json)
+      parameters:
+        - { name: campaign_id, in: query, schema: { type: string } }
+        - { name: asset, in: query, schema: { type: string } }
+        - { name: agent_id, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [csv, json], default: csv } }
+      responses:
+        "200": { description: Full filtered CSV or JSON download; page cursor/limit do not truncate export }
+        "400": { description: Invalid filters or format }
   /api/patch/operations/{id}:
     get:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
@@ -240,8 +263,15 @@ paths:
       responses: { "201": { description: Rollback/PatchOperation } }
   /api/patch/campaigns:
     get:
-      summary: Deployment campaigns with ordered batches
-      responses: { "200": { description: CampaignList } }
+      summary: Cursor-paginated deployment campaigns with ordered batches, filtered totals and state counts
+      parameters:
+        - { name: state, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        "200": { description: "CampaignPage: items, total, state_counts, next_cursor, limit" }
+        "400": { description: Invalid limit or cursor }
     post:
       summary: Administrator bulk approval and ordered/canary campaign creation
       responses: { "201": { description: Campaign } }

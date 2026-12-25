@@ -23,6 +23,7 @@ type attemptTestOperation struct {
 	AttemptID string `json:"attempt_id"`
 	ActionID  string `json:"action_id"`
 	State     string `json:"state"`
+	CreatedAt string `json:"created_at"`
 }
 
 type attemptTestAttempt struct {

@@ -2,12 +2,14 @@ package api
 
 import (
 	"context"
+	"encoding/csv"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -637,13 +639,159 @@ func (s *Server) handlePatchCampaignFromActions(w http.ResponseWriter, r *http.R
 	writeJSON(w, http.StatusCreated, resp)
 }
 
+func parsePatchPageQuery(r *http.Request, op bool) (patchops.OperationListFilter, patchops.CampaignListFilter, error) {
+	q := r.URL.Query()
+	limit := 0
+	if raw := strings.TrimSpace(q.Get("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			return patchops.OperationListFilter{}, patchops.CampaignListFilter{}, patchops.ErrInvalidLimit
+		}
+		limit = n
+	}
+	if op {
+		endpoint := strings.TrimSpace(q.Get("agent_id"))
+		if endpoint == "" {
+			endpoint = strings.TrimSpace(q.Get("endpoint"))
+		}
+		return patchops.OperationListFilter{
+			CampaignID: strings.TrimSpace(q.Get("campaign_id")),
+			Asset:      strings.TrimSpace(q.Get("asset")),
+			AgentID:    endpoint,
+			Status:     strings.TrimSpace(q.Get("status")),
+			Query:      strings.TrimSpace(q.Get("q")),
+			Cursor:     strings.TrimSpace(q.Get("cursor")),
+			Limit:      limit,
+		}, patchops.CampaignListFilter{}, nil
+	}
+	return patchops.OperationListFilter{}, patchops.CampaignListFilter{
+		State:  strings.TrimSpace(q.Get("state")),
+		Query:  strings.TrimSpace(q.Get("q")),
+		Cursor: strings.TrimSpace(q.Get("cursor")),
+		Limit:  limit,
+	}, nil
+}
+
+func writePatchPageError(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, patchops.ErrInvalidLimit):
+		writeError(w, http.StatusBadRequest, "invalid_limit", err.Error())
+		return true
+	case errors.Is(err, patchops.ErrInvalidCursor):
+		writeError(w, http.StatusBadRequest, "invalid_cursor", err.Error())
+		return true
+	}
+	return false
+}
+
 func (s *Server) handlePatchListOperations(w http.ResponseWriter, r *http.Request) {
-	ops, err := s.patchops.ListOperations(r.Context(), strings.TrimSpace(r.URL.Query().Get("asset")), 200)
+	f, _, err := parsePatchPageQuery(r, true)
 	if err != nil {
-		patchError(w, err)
+		writePatchPageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": ops, "total": len(ops)})
+	page, err := s.patchops.ListOperationsPage(r.Context(), f)
+	if err != nil {
+		if !writePatchPageError(w, err) {
+			patchError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
+}
+
+func patchOperationCSV(ops []patchops.Operation) ([]byte, error) {
+	var b strings.Builder
+	w := csv.NewWriter(&b)
+	header := []string{"id", "attempt_id", "attempt_no", "action_id", "action_label", "asset", "agent_id", "platform", "kind", "manager", "package_name", "installed_version", "target_version", "target_build", "kb", "state", "change_outcome", "approved_by", "approved_at", "window_start", "window_end", "campaign_id", "task_id", "scan_task_id", "requested_at", "updated_at"}
+	if err := w.Write(header); err != nil {
+		return nil, err
+	}
+	fmtTime := func(t *time.Time) string {
+		if t == nil || t.IsZero() {
+			return ""
+		}
+		return t.UTC().Format(time.RFC3339)
+	}
+	for _, op := range ops {
+		changeOutcome := ""
+		if op.AttemptID != "" {
+			// Change outcome is exposed on the attempt; lookups for export are
+			// avoided by leaving it blank when not projected on the operation.
+			if op.Result != nil {
+				changeOutcome = observeExportChange(op)
+			}
+		}
+		row := []string{op.ID, op.AttemptID, strconv.Itoa(op.AttemptNo), op.ActionID, op.ActionLabel, op.Asset, op.AgentID, op.Platform, op.Kind, op.Manager, op.PackageName, op.InstalledVersion, op.TargetVersion, op.TargetBuild, op.KB, op.State, changeOutcome, op.ApprovedBy, fmtTime(op.ApprovedAt), fmtTime(op.WindowStart), fmtTime(op.WindowEnd), op.CampaignID, op.TaskID, op.ScanTaskID, op.RequestedAt.UTC().Format(time.RFC3339), op.UpdatedAt.UTC().Format(time.RFC3339)}
+		if err := w.Write(row); err != nil {
+			return nil, err
+		}
+	}
+	w.Flush()
+	return []byte(b.String()), w.Error()
+}
+
+func observeExportChange(op patchops.Operation) string {
+	if op.Result == nil {
+		return ""
+	}
+	if op.Result.AlreadyApplied {
+		return "noop"
+	}
+	if op.Result.Status != "done" || !op.Result.Healthy {
+		return "uncertain"
+	}
+	before, after := op.Result.BeforeVersion, op.Result.AfterVersion
+	if op.Manager == "windows_update" || op.Manager == "wusa" {
+		before, after = op.Result.BeforeBuild, op.Result.AfterBuild
+	}
+	if strings.TrimSpace(before) == "" || strings.TrimSpace(after) == "" {
+		return "uncertain"
+	}
+	if strings.EqualFold(strings.TrimSpace(before), strings.TrimSpace(after)) {
+		return "noop"
+	}
+	return "changed"
+}
+
+func (s *Server) handlePatchOperationsExport(w http.ResponseWriter, r *http.Request) {
+	f, _, err := parsePatchPageQuery(r, true)
+	if err != nil {
+		writePatchPageError(w, err)
+		return
+	}
+	f.Cursor = ""
+	ops, err := s.patchops.AllOperationsForExport(r.Context(), f)
+	if err != nil {
+		if errors.Is(err, patchops.ErrExportTooLarge) {
+			writeError(w, http.StatusBadRequest, "export_too_large", err.Error())
+			return
+		}
+		if !writePatchPageError(w, err) {
+			patchError(w, err)
+		}
+		return
+	}
+	format := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("format")))
+	if format == "" {
+		format = "csv"
+	}
+	switch format {
+	case "csv":
+		blob, cerr := patchOperationCSV(ops)
+		if cerr != nil {
+			patchError(w, cerr)
+			return
+		}
+		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
+		w.Header().Set("Content-Disposition", `attachment; filename="clanker-guard-patch-operations.csv"`)
+		_, _ = w.Write(blob)
+	case "json":
+		w.Header().Set("Content-Disposition", `attachment; filename="clanker-guard-patch-operations.json"`)
+		writeJSON(w, http.StatusOK, map[string]any{"items": ops, "total": len(ops)})
+	default:
+		writeError(w, http.StatusBadRequest, "invalid_format", "format must be csv or json")
+	}
 }
 
 // handlePatchListAttempts returns the immutable attempt history of an operation.
@@ -666,12 +814,19 @@ func (s *Server) handlePatchGetOperation(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handlePatchListCampaigns(w http.ResponseWriter, r *http.Request) {
-	cs, err := s.patchops.ListCampaigns(r.Context(), 100)
+	_, f, err := parsePatchPageQuery(r, false)
 	if err != nil {
-		patchError(w, err)
+		writePatchPageError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"items": cs, "total": len(cs)})
+	page, err := s.patchops.ListCampaignsPage(r.Context(), f)
+	if err != nil {
+		if !writePatchPageError(w, err) {
+			patchError(w, err)
+		}
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func (s *Server) handlePatchGetCampaign(w http.ResponseWriter, r *http.Request) {
