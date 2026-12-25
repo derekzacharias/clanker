@@ -1875,11 +1875,13 @@ func (op Operation) Wire() patchwire.Operation {
 		OriginalID: op.OriginalOperationID,
 	}
 	var planMeta struct {
-		UpdateID       string `json:"update_id"`
-		UpdateRevision string `json:"update_revision"`
+		UpdateID            string `json:"update_id"`
+		UpdateRevision      string `json:"update_revision"`
+		PackageArchitecture string `json:"package_architecture"`
 	}
 	if raw := strings.TrimSpace(op.PlanJSON); raw != "" && raw != "{}" && json.Unmarshal([]byte(raw), &planMeta) == nil {
 		w.UpdateID = strings.TrimSpace(planMeta.UpdateID)
+		w.PackageArchitecture = strings.TrimSpace(planMeta.PackageArchitecture)
 		if rev, err := strconv.Atoi(strings.TrimSpace(planMeta.UpdateRevision)); err == nil && rev > 0 {
 			w.RevisionNumber = rev
 		}

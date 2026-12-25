@@ -151,72 +151,74 @@ type FindingInput struct {
 // Input is everything the planning engine examines. It is deliberately plain
 // data so every platform rule can be tested without a server or an endpoint.
 type Input struct {
-	ActionKey        string
-	Asset            string
-	OS               string
-	OSVersion        string
-	Arch             string
-	Product          string
-	InstalledVersion string
-	FixedVersion     string
-	Ecosystem        string
-	Category         string
-	Source           string
-	UpdateID         string
-	UpdateRevision   string
-	EvidenceScope    string
-	RequiredBuild    string
-	PackageRef       string
-	Remediation      string
-	EvidenceText     string
-	Applicability    string
-	Confidence       string
-	Supersedes       []string
-	Findings         []FindingInput
-	Evidence         []Evidence
-	Access           Access
+	ActionKey           string
+	Asset               string
+	OS                  string
+	OSVersion           string
+	Arch                string
+	Product             string
+	InstalledVersion    string
+	FixedVersion        string
+	Ecosystem           string
+	Category            string
+	Source              string
+	UpdateID            string
+	UpdateRevision      string
+	EvidenceScope       string
+	RequiredBuild       string
+	PackageRef          string
+	PackageArchitecture string
+	Remediation         string
+	EvidenceText        string
+	Applicability       string
+	Confidence          string
+	Supersedes          []string
+	Findings            []FindingInput
+	Evidence            []Evidence
+	Access              Access
 }
 
 // Plan is the deterministic, human-reviewable work order for one compatible
 // corrective action on one asset.
 type Plan struct {
-	ActionID       string             `json:"action_id"`
-	ActionKey      string             `json:"-"`
-	Asset          string             `json:"asset"`
-	Product        string             `json:"product"`
-	Installed      string             `json:"installed_version"`
-	Target         string             `json:"target_version,omitempty"`
-	TargetBuild    string             `json:"target_build,omitempty"`
-	KB             string             `json:"kb,omitempty"`
-	UpdateID       string             `json:"update_id,omitempty"`
-	UpdateRevision string             `json:"update_revision,omitempty"`
-	Source         string             `json:"source,omitempty"`
-	PackageName    string             `json:"package_name,omitempty"`
-	Kind           string             `json:"kind"`
-	Platform       string             `json:"platform"`
-	Manager        string             `json:"manager,omitempty"`
-	Status         Status             `json:"status"`
-	Readiness      Readiness          `json:"readiness"`
-	StatusLabel    string             `json:"status_label"`
-	Confidence     string             `json:"confidence"`
-	Reason         string             `json:"reason,omitempty"`
-	Title          string             `json:"title"`
-	Summary        string             `json:"summary"`
-	Impact         Impact             `json:"impact"`
-	Restart        RestartRequirement `json:"restart"`
-	Operational    []string           `json:"operational_considerations"`
-	Prerequisites  []string           `json:"prerequisites"`
-	Warnings       []string           `json:"warnings"`
-	Guidance       []Step             `json:"guidance"`
-	Preflight      []Command          `json:"preflight"`
-	DryRun         []Command          `json:"dry_run"`
-	Verify         []Command          `json:"verify"`
-	Rollback       []Command          `json:"rollback"`
-	RecoveryNote   string             `json:"recovery_note,omitempty"`
-	Disruptive     bool               `json:"disruptive"`
-	Evidence       []Evidence         `json:"evidence"`
-	References     []Reference        `json:"references"`
-	FindingIDs     []string           `json:"finding_ids"`
+	ActionID            string             `json:"action_id"`
+	ActionKey           string             `json:"-"`
+	Asset               string             `json:"asset"`
+	Product             string             `json:"product"`
+	Installed           string             `json:"installed_version"`
+	Target              string             `json:"target_version,omitempty"`
+	TargetBuild         string             `json:"target_build,omitempty"`
+	KB                  string             `json:"kb,omitempty"`
+	UpdateID            string             `json:"update_id,omitempty"`
+	UpdateRevision      string             `json:"update_revision,omitempty"`
+	Source              string             `json:"source,omitempty"`
+	PackageName         string             `json:"package_name,omitempty"`
+	PackageArchitecture string             `json:"package_architecture,omitempty"`
+	Kind                string             `json:"kind"`
+	Platform            string             `json:"platform"`
+	Manager             string             `json:"manager,omitempty"`
+	Status              Status             `json:"status"`
+	Readiness           Readiness          `json:"readiness"`
+	StatusLabel         string             `json:"status_label"`
+	Confidence          string             `json:"confidence"`
+	Reason              string             `json:"reason,omitempty"`
+	Title               string             `json:"title"`
+	Summary             string             `json:"summary"`
+	Impact              Impact             `json:"impact"`
+	Restart             RestartRequirement `json:"restart"`
+	Operational         []string           `json:"operational_considerations"`
+	Prerequisites       []string           `json:"prerequisites"`
+	Warnings            []string           `json:"warnings"`
+	Guidance            []Step             `json:"guidance"`
+	Preflight           []Command          `json:"preflight"`
+	DryRun              []Command          `json:"dry_run"`
+	Verify              []Command          `json:"verify"`
+	Rollback            []Command          `json:"rollback"`
+	RecoveryNote        string             `json:"recovery_note,omitempty"`
+	Disruptive          bool               `json:"disruptive"`
+	Evidence            []Evidence         `json:"evidence"`
+	References          []Reference        `json:"references"`
+	FindingIDs          []string           `json:"finding_ids"`
 }
 
 // Certainty reports whether an applicability value is strong enough to support a
@@ -770,6 +772,9 @@ func buildPlan(in Input, stage bool) Plan {
 }
 
 func settlePlan(plan Plan, in Input) Plan {
+	if plan.PackageArchitecture == "" {
+		plan.PackageArchitecture = strings.TrimSpace(in.PackageArchitecture)
+	}
 	if plan.UpdateID == "" {
 		plan.UpdateID = strings.TrimSpace(in.UpdateID)
 	}

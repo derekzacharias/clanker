@@ -13,7 +13,7 @@ func TestUpdateCandidateInputPlansNoCVEUpdates(t *testing.T) {
 	if plan.Kind != KindDebian || plan.Status != StatusVerified || plan.Readiness != ReadinessReady {
 		t.Fatalf("no-CVE debian plan = %+v", plan)
 	}
-	if plan.PackageName != "openssl" || plan.Target != "1:3.0.13-1ubuntu3.9" || plan.Manager != "apt" {
+	if plan.PackageName != "openssl" || plan.Target != "1:3.0.13-1ubuntu3.9" || plan.Manager != "apt" || plan.PackageArchitecture != "amd64" {
 		t.Fatalf("debian plan target = %+v", plan)
 	}
 

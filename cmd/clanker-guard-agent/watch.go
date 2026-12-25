@@ -376,8 +376,8 @@ func runTaskWithIdentity(ctx context.Context, cfg agent.Config, task *agent.Task
 }
 
 // collectUpdateSnapshots is an injection seam for the read-only update refresh
-// task. Production uses the existing native Windows collector seam; Linux
-// source adapters arrive in Prompts 17-18 and report unsupported honestly.
+// task. Production uses native read-only Windows WUA, Debian/Ubuntu APT or
+// Rocky/RHEL DNF discovery; other platforms report unsupported honestly.
 var collectUpdateSnapshots = productionCollectUpdateSnapshots
 
 func productionCollectUpdateSnapshots(ctx context.Context, cfg agent.Config) ([]model.UpdateSnapshot, error) {
@@ -386,13 +386,12 @@ func productionCollectUpdateSnapshots(ctx context.Context, cfg agent.Config) ([]
 		return collector.CollectUpdateSnapshots(ctx, inventory.Options{Root: "/"})
 	}
 	if runtime.GOOS == "linux" {
-		collector := &inventory.APTUpdateCollector{}
-		return collector.CollectUpdateSnapshots(ctx)
+		return inventory.CollectLinuxUpdateSnapshots(ctx)
 	}
 	return []model.UpdateSnapshot{{
 		Provider: "agent", Platform: runtime.GOOS, Source: "agent-refresh",
 		SourceKind: "unavailable", Status: model.UpdateSourceUnsupported,
-		Reason:      "native available-update discovery for " + runtime.GOOS + " is not implemented yet (Prompts 17-18)",
+		Reason:      "native available-update discovery for " + runtime.GOOS + " is not implemented (macOS application updates are outside APT/DNF/WUA scope)",
 		CollectedAt: time.Now().UTC(),
 	}}, nil
 }
