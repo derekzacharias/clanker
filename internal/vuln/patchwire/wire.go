@@ -50,34 +50,47 @@ type Operation struct {
 	TargetVersion    string         `json:"target_version,omitempty"`
 	TargetBuild      string         `json:"target_build,omitempty"`
 	KB               string         `json:"kb,omitempty"`
-	PreviousVersion  string         `json:"previous_version,omitempty"`
-	RestartRequired  bool           `json:"restart_required,omitempty"`
-	AllowReboot      bool           `json:"allow_reboot,omitempty"`
-	Rollback         bool           `json:"rollback,omitempty"`
-	OriginalID       string         `json:"original_operation_id,omitempty"`
+	// UpdateID and RevisionNumber bind Windows Update execution to the exact
+	// approved update identity when discovery supplied it. Older plans fall back
+	// to a validated KB plus target build; ambiguity is rejected.
+	UpdateID        string `json:"update_id,omitempty"`
+	RevisionNumber  int    `json:"revision_number,omitempty"`
+	PreviousVersion string `json:"previous_version,omitempty"`
+	RestartRequired bool   `json:"restart_required,omitempty"`
+	AllowReboot     bool   `json:"allow_reboot,omitempty"`
+	Rollback        bool   `json:"rollback,omitempty"`
+	OriginalID      string `json:"original_operation_id,omitempty"`
 }
 
 // Result is what the endpoint reports after attempting an operation.
 type Result struct {
-	OperationID       string    `json:"operation_id,omitempty"`
-	AttemptID         string    `json:"attempt_id,omitempty"`
-	TaskID            string    `json:"task_id,omitempty"`
-	Attempt           int       `json:"attempt,omitempty"`
-	Status            string    `json:"status"` // done | failed
-	Stage             string    `json:"stage,omitempty"`
-	StartedAt         time.Time `json:"started_at,omitempty"`
-	BootID            string    `json:"boot_id,omitempty"`
-	Note              string    `json:"note,omitempty"`
-	Healthy           bool      `json:"healthy"`
-	BeforeVersion     string    `json:"before_version,omitempty"`
-	AfterVersion      string    `json:"after_version,omitempty"`
-	BeforeBuild       string    `json:"before_build,omitempty"`
-	AfterBuild        string    `json:"after_build,omitempty"`
-	RestartPending    bool      `json:"restart_pending,omitempty"`
-	WindowOverrun     bool      `json:"window_overrun,omitempty"`
-	AlreadyApplied    bool      `json:"already_applied,omitempty"`
-	RollbackAttempted bool      `json:"rollback_attempted,omitempty"`
-	RollbackSucceeded bool      `json:"rollback_succeeded,omitempty"`
-	Output            string    `json:"output,omitempty"`
-	CompletedAt       time.Time `json:"completed_at,omitempty"`
+	OperationID        string    `json:"operation_id,omitempty"`
+	AttemptID          string    `json:"attempt_id,omitempty"`
+	TaskID             string    `json:"task_id,omitempty"`
+	Attempt            int       `json:"attempt,omitempty"`
+	Status             string    `json:"status"` // done | failed
+	Stage              string    `json:"stage,omitempty"`
+	StartedAt          time.Time `json:"started_at,omitempty"`
+	BootID             string    `json:"boot_id,omitempty"`
+	Note               string    `json:"note,omitempty"`
+	Healthy            bool      `json:"healthy"`
+	BeforeVersion      string    `json:"before_version,omitempty"`
+	AfterVersion       string    `json:"after_version,omitempty"`
+	BeforeBuild        string    `json:"before_build,omitempty"`
+	AfterBuild         string    `json:"after_build,omitempty"`
+	RestartPending     bool      `json:"restart_pending,omitempty"`
+	RebootRequired     bool      `json:"reboot_required,omitempty"`
+	PriorPendingReboot bool      `json:"prior_pending_reboot,omitempty"`
+	UpdateID           string    `json:"update_id,omitempty"`
+	RevisionNumber     int       `json:"revision_number,omitempty"`
+	DownloadResultCode int       `json:"download_result_code,omitempty"`
+	DownloadHRESULT    string    `json:"download_hresult,omitempty"`
+	InstallResultCode  int       `json:"install_result_code,omitempty"`
+	InstallHRESULT     string    `json:"install_hresult,omitempty"`
+	WindowOverrun      bool      `json:"window_overrun,omitempty"`
+	AlreadyApplied     bool      `json:"already_applied,omitempty"`
+	RollbackAttempted  bool      `json:"rollback_attempted,omitempty"`
+	RollbackSucceeded  bool      `json:"rollback_succeeded,omitempty"`
+	Output             string    `json:"output,omitempty"`
+	CompletedAt        time.Time `json:"completed_at,omitempty"`
 }

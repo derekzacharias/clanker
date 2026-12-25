@@ -150,7 +150,7 @@ func TestWindowsMachineTaskReportsCapabilityBeforePatching(t *testing.T) {
 		case strings.Contains(script, "Microsoft.Update.Session"):
 			installedKB = true
 			build = "10.0.22631.6199"
-			return "installed\n", "", nil
+			return `{"status":"installed","stage":"installed","message":"update installed","download_result":2,"update_download_result":2,"install_result":2,"install_hresult":"0x00000000","reboot_required":false}` + "\n", "", nil
 		case strings.Contains(script, "RebootPending"):
 			return "false\n", "", nil
 		}

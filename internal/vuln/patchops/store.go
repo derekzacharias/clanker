@@ -1218,8 +1218,11 @@ func observeChangeOutcome(manager string, result *patchwire.Result) string {
 	}
 	var before, after string
 	switch manager {
-	case "apt", "dnf":
+	case "apt", "dnf", "windows_update", "wusa":
 		before, after = result.BeforeVersion, result.AfterVersion
+		if manager == "windows_update" || manager == "wusa" {
+			before, after = result.BeforeBuild, result.AfterBuild
+		}
 	default:
 		before, after = result.BeforeBuild, result.AfterBuild
 	}
@@ -1228,6 +1231,12 @@ func observeChangeOutcome(manager string, result *patchwire.Result) string {
 		return "uncertain"
 	}
 	if strings.EqualFold(before, after) {
+		// A staged cumulative update may report success and a required reboot
+		// before the build changes. That is deliberately not a verified change
+		// (nor a no-op): post-boot evidence decides the final outcome.
+		if result.RestartPending || result.RebootRequired {
+			return "uncertain"
+		}
 		return "noop"
 	}
 	return "changed"

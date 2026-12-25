@@ -203,7 +203,7 @@ func TestWindowsPatchValidatesKBAndUsesFixedUpdateAgentScript(t *testing.T) {
 		case strings.Contains(script, "Microsoft.Update.Session"):
 			installedKB = true
 			build = "10.0.22631.6199"
-			return "installed\n", "", nil
+			return `{"status":"installed","stage":"installed","message":"update installed","download_result":2,"update_download_result":2,"install_result":2,"install_hresult":"0x00000000","reboot_required":true}` + "\n", "", nil
 		case strings.Contains(script, "RebootPending"):
 			return "true\n", "", nil
 		}
@@ -217,8 +217,11 @@ func TestWindowsPatchValidatesKBAndUsesFixedUpdateAgentScript(t *testing.T) {
 	for _, c := range f.calls {
 		if c.Name == "powershell.exe" {
 			script := c.Args[len(c.Args)-1]
-			if strings.Contains(script, "Microsoft.Update.Session") && strings.Contains(script, "KB5068865") {
+			if strings.Contains(script, "Microsoft.Update.Session") && strings.Contains(strings.Join(c.Env, "\n"), "CLANKER_GUARD_WUA_KB=KB5068865") {
 				foundInstall = true
+				if strings.Contains(script, "RebootRequiredBehavior") {
+					t.Fatalf("unsupported IUpdateInstaller.RebootRequiredBehavior assignment leaked into script")
+				}
 			}
 		}
 	}
@@ -259,10 +262,6 @@ func TestWindowsRollbackRemovesKB(t *testing.T) {
 	op := withTestAuthorization(patchwire.Operation{ID: "POP-WR", Manager: "windows_update", KB: "KB5068865", Rollback: true, OriginalID: "POP-ORIG"})
 	installedKB := true
 	f := &fakeRunner{handler: func(cmd Command) (string, string, error) {
-		if cmd.Name == "wusa.exe" {
-			installedKB = false
-			return "", "", nil
-		}
 		if cmd.Name != "powershell.exe" {
 			return "", "", nil
 		}
@@ -275,23 +274,25 @@ func TestWindowsRollbackRemovesKB(t *testing.T) {
 				return "true\n", "", nil
 			}
 			return "false\n", "", nil
+		case strings.Contains(script, "Microsoft.Update.Session"):
+			if !strings.Contains(strings.Join(cmd.Env, "\n"), "CLANKER_GUARD_WUA_ACTION=uninstall") {
+				t.Fatalf("uninstall action not passed: %v", cmd.Env)
+			}
+			installedKB = false
+			return `{"status":"uninstalled","stage":"uninstalled","message":"update uninstalled","uninstallable":true,"install_result":2,"install_hresult":"0x00000000","reboot_required":false}` + "\n", "", nil
 		case strings.Contains(script, "RebootPending"):
 			return "false\n", "", nil
 		}
 		return "", "", nil
 	}}
 	res := RunPatchOperation(context.Background(), op, PatchOptions{Runner: f.run})
-	if res.Status != "done" || !res.Healthy || !res.RollbackSucceeded {
+	if res.Status != "done" || !res.Healthy || !res.RollbackAttempted || !res.RollbackSucceeded {
 		t.Fatalf("windows rollback = %+v", res)
 	}
-	found := false
 	for _, c := range f.calls {
-		if c.Name == "wusa.exe" && strings.Join(c.Args, " ") == "/uninstall /kb:5068865 /quiet /norestart" {
-			found = true
+		if c.Name == "wusa.exe" {
+			t.Fatalf("rollback must not promise WUSA uninstall: %+v", f.calls)
 		}
-	}
-	if !found {
-		t.Fatalf("wusa rollback not invoked: %+v", f.calls)
 	}
 }
 

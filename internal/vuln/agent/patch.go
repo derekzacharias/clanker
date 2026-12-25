@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -394,99 +395,457 @@ func versionAtLeastRPM(installed, target string) bool {
 }
 
 const psVersionScript = `$p = Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; $v = (Get-CimInstance Win32_OperatingSystem).Version; Write-Output ($v + '.' + $p.UBR)`
-const psKBInstalledTemplate = `if (Get-HotFix -Id '%s' -ErrorAction SilentlyContinue) { 'true' } else { 'false' }`
+const psKBInstalledScript = `$kb = [string]$env:CLANKER_GUARD_WUA_KB; if (Get-HotFix -Id $kb -ErrorAction SilentlyContinue) { 'true' } else { 'false' }`
 const psPendingRebootScript = `if ((Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\RebootPending') -or (Test-Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate\\Auto Update\\RebootRequired')) { 'true' } else { 'false' }`
-const psInstallKBTemplate = `$kb = '%s'; $kbNum = $kb -replace '^KB',''; $s = New-Object -ComObject Microsoft.Update.Session; $searcher = $s.CreateUpdateSearcher(); $r = $searcher.Search("IsInstalled=0 and Type='Software'"); $u = $null; foreach ($x in $r.Updates) { if ($x.KBArticleIDs -contains $kbNum) { $u = $x; break } }; if (-not $u) { Write-Error "KB $kb is not offered by Windows Update"; exit 3 }; if (-not $u.EulaAccepted) { $u.AcceptEula() }; $d = New-Object -ComObject Microsoft.Update.Downloader; $d.Updates = New-Object -ComObject Microsoft.Update.UpdateColl; $d.Updates.Add($u) | Out-Null; $dr = $d.Download(); if ($dr.ResultCode -ne 2) { Write-Error "download failed with result $($dr.ResultCode)"; exit 4 }; $i = New-Object -ComObject Microsoft.Update.Installer; $i.Updates = New-Object -ComObject Microsoft.Update.UpdateColl; $i.Updates.Add($u) | Out-Null; $i.RebootRequiredBehavior = 0; $ir = $i.Install(); if ($ir.ResultCode -ne 2 -and $ir.ResultCode -ne 3) { Write-Error "install failed with result $($ir.ResultCode)"; exit 5 }; Write-Output 'installed'`
+
+// psWUAScript is a fixed, allowlisted Windows Update Agent script. Operation
+// identity and action are passed through environment variables and validated
+// before invocation: no KB, UpdateID or other operation content is interpolated
+// into the PowerShell source. It uses the documented WUA search/download/install
+// interfaces, inspects DownloadResult/GetUpdateResult and IInstallationResult
+// ResultCode/HResult, reads IUpdateInstaller.RebootRequired and
+// IInstallationResult.RebootRequired, and never assigns the undocumented
+// RebootRequiredBehavior property. It returns one compact JSON object.
+const psWUAScript = `$ErrorActionPreference='Stop'
+function HexHr($value) {
+  try {
+    $n = [int64]$value
+    if ($n -lt 0) { $n += 4294967296 }
+    return ('0x{0:X8}' -f $n)
+  } catch { return [string]$value }
+}
+function Test-UpdateMatch($u, [string]$wantID, [int]$wantRev, [string]$kb) {
+  $uid = [string]$u.Identity.UpdateID
+  $rev = [int]$u.Identity.RevisionNumber
+  if ($wantID) {
+    if ($uid -ieq $wantID) { if ($wantRev -le 0 -or $rev -eq $wantRev) { return $true } }
+    return $false
+  }
+  if (-not $kb) { return $false }
+  foreach ($k in $u.KBArticleIDs) {
+    if (('KB' + [string]$k) -ieq $kb) { return $true }
+  }
+  return $false
+}
+function Get-UpdateKBList($u) {
+  $list = @()
+  foreach ($k in $u.KBArticleIDs) { $list += ('KB' + [string]$k) }
+  return $list
+}
+function Invoke-WuaOperation {
+  param([string]$Action, [string]$KB, [string]$WantID, [int]$WantRev)
+  $out = @{
+    action=$Action; stage='preflight'; status='error'; message=''; update_id=''; revision=0;
+    kbs=@(); candidate_count=0; hidden=$false; superseded=$false; already_installed=$false;
+    uninstallable=$false; download_result=-1; download_hresult=''; update_download_result=-1;
+    update_download_hresult=''; install_result=-1; install_hresult=''; reboot_required=$false;
+    installed=$false
+  }
+  try {
+    if ($Action -ne 'install' -and $Action -ne 'uninstall') {
+      $out.status='invalid_action'; $out.message='unsupported WUA action'; return $out
+    }
+    if (-not $WantID -and -not $KB) {
+      $out.status='invalid_identity'; $out.message='validated KB or exact UpdateID is required'; return $out
+    }
+    if ($KB -and ($KB -notmatch '^KB[0-9]{6,}$')) {
+      $out.status='invalid_identity'; $out.message='invalid KB identifier'; return $out
+    }
+    $session = New-Object -ComObject Microsoft.Update.Session
+    $searcher = $session.CreateUpdateSearcher()
+    if ($Action -eq 'uninstall') { $criteria = "IsInstalled=1 and Type='Software'" }
+    else { $criteria = "IsInstalled=0 and Type='Software'" }
+    $result = $searcher.Search($criteria)
+    $matches = @()
+    foreach ($u in $result.Updates) {
+      if (Test-UpdateMatch $u $WantID $WantRev $KB) {
+        $matches += [pscustomobject]@{
+          Update=$u; UID=[string]$u.Identity.UpdateID; Rev=[int]$u.Identity.RevisionNumber;
+          KBs=(Get-UpdateKBList $u); Hidden=[bool]$u.IsHidden; Superseded=[bool]$u.IsSuperseded;
+          Uninstallable=[bool]$u.IsUninstallable
+        }
+      }
+    }
+    $out.candidate_count = $matches.Count
+    if ($matches.Count -eq 0) {
+      $installedResult = $searcher.Search("IsInstalled=1 and Type='Software'")
+      $already = $false
+      foreach ($u in $installedResult.Updates) {
+        if (Test-UpdateMatch $u $WantID $WantRev $KB) { $already = $true; break }
+      }
+      $out.stage='eligibility'
+      if ($already -and $Action -eq 'install') {
+        $out.status='already_installed'; $out.already_installed=$true; $out.message='update is already installed'; return $out
+      }
+      if ($Action -eq 'uninstall') {
+        $out.status='not_installed'; $out.message='update is not installed in Windows Update'; return $out
+      }
+      $out.status='not_offered'; $out.message='no offered update matches the approved identity'; return $out
+    }
+    if ($matches.Count -gt 1) {
+      $out.stage='eligibility'; $out.status='ambiguous'; $out.message='multiple offered Windows Update entries match the approved identity; supply exact UpdateID and RevisionNumber'; return $out
+    }
+    $sel = $matches[0]
+    $out.update_id=$sel.UID; $out.revision=$sel.Rev; $out.kbs=$sel.KBs
+    $out.hidden=$sel.Hidden; $out.superseded=$sel.Superseded; $out.uninstallable=$sel.Uninstallable
+    if ($Action -eq 'install') {
+      $out.stage='eligibility'
+      if ($sel.Hidden) { $out.status='hidden'; $out.message='matching update is hidden in Windows Update'; return $out }
+      if ($sel.Superseded) { $out.status='superseded'; $out.message='matching update is superseded'; return $out }
+      if ([bool]$sel.Update.IsInstalled) {
+        $out.status='already_installed'; $out.already_installed=$true; $out.message='update is already installed'; return $out
+      }
+      if (-not [bool]$sel.Update.EulaAccepted) { $sel.Update.AcceptEula() }
+      $downloader = $session.CreateUpdateDownloader()
+      $downloadColl = New-Object -ComObject Microsoft.Update.UpdateColl
+      [void]$downloadColl.Add($sel.Update)
+      $downloader.Updates = $downloadColl
+      $out.stage='download'
+      try { $dr = $downloader.Download() } catch {
+        $out.status='download_failed'; $out.message=$_.Exception.Message
+        try { $out.download_hresult=HexHr $_.Exception.HResult } catch { }
+        return $out
+      }
+      if ($dr) {
+        $out.download_result=[int]$dr.ResultCode; $out.download_hresult=HexHr $dr.HResult
+        try {
+          $ur = $dr.GetUpdateResult(0)
+          $out.update_download_result=[int]$ur.ResultCode
+          $out.update_download_hresult=HexHr $ur.HResult
+        } catch { }
+      }
+      if ($out.download_result -ne 2 -or $out.update_download_result -ne 2) {
+        if ($out.download_result -eq 3 -or $out.update_download_result -eq 3) { $out.status='partial_download' }
+        else { $out.status='download_failed' }
+        if (-not $out.message) { $out.message=('download failed or incomplete (result=' + $out.download_result + ', update_result=' + $out.update_download_result + ')') }
+        return $out
+      }
+      if (-not ($out.download_hresult -in @('', '0x00000000')) -or -not ($out.update_download_hresult -in @('', '0x00000000'))) {
+        $out.status='download_error'; $out.message='downloader reported an error HRESULT'; return $out
+      }
+      $installer = $session.CreateUpdateInstaller()
+      $installColl = New-Object -ComObject Microsoft.Update.UpdateColl
+      [void]$installColl.Add($sel.Update)
+      $installer.Updates = $installColl
+      $out.stage='install'
+      try { $ir = $installer.Install() } catch {
+        $out.status='install_failed'; $out.message=$_.Exception.Message
+        try { $out.install_hresult=HexHr $_.Exception.HResult } catch { }
+        return $out
+      }
+      if ($ir) {
+        $out.install_result=[int]$ir.ResultCode; $out.install_hresult=HexHr $ir.HResult
+        $out.reboot_required=[bool]$ir.RebootRequired
+        try { if ([bool]$installer.RebootRequired) { $out.reboot_required=$true } } catch { }
+      }
+      if ($out.install_result -ne 2) {
+        switch ($out.install_result) {
+          3 { $out.status='partial' }
+          4 { $out.status='install_failed' }
+          5 { $out.status='aborted' }
+          default { $out.status='install_failed' }
+        }
+        if (-not $out.message) { $out.message=('Windows Update installer result code ' + $out.install_result) }
+        return $out
+      }
+      if (-not ($out.install_hresult -in @('', '0x00000000'))) {
+        $out.status='install_error'; $out.message='installer reported success with an error HRESULT'; return $out
+      }
+      $out.stage='installed'; $out.status='installed'; $out.message='update installed'
+      return $out
+    }
+    $out.stage='eligibility'
+    if (-not [bool]$sel.Update.IsInstalled) { $out.status='not_installed'; $out.message='update is not installed'; return $out }
+    if (-not $sel.Uninstallable) {
+      $out.status='not_uninstallable'; $out.message='Windows Update reports this update is not uninstallable; no WUSA fallback is promised'; return $out
+    }
+    $installer = $session.CreateUpdateInstaller()
+    $installColl = New-Object -ComObject Microsoft.Update.UpdateColl
+    [void]$installColl.Add($sel.Update)
+    $installer.Updates = $installColl
+    $out.stage='uninstall'
+    try { $ir = $installer.Uninstall() } catch {
+      $out.status='uninstall_failed'; $out.message=$_.Exception.Message
+      try { $out.install_hresult=HexHr $_.Exception.HResult } catch { }
+      return $out
+    }
+    if ($ir) {
+      $out.install_result=[int]$ir.ResultCode; $out.install_hresult=HexHr $ir.HResult
+      $out.reboot_required=[bool]$ir.RebootRequired
+      try { if ([bool]$installer.RebootRequired) { $out.reboot_required=$true } } catch { }
+    }
+    if ($out.install_result -ne 2) {
+      switch ($out.install_result) {
+        3 { $out.status='partial' }
+        4 { $out.status='uninstall_failed' }
+        5 { $out.status='aborted' }
+        default { $out.status='uninstall_failed' }
+      }
+      if (-not $out.message) { $out.message=('Windows Update uninstaller result code ' + $out.install_result) }
+      return $out
+    }
+    if (-not ($out.install_hresult -in @('', '0x00000000'))) {
+      $out.status='uninstall_error'; $out.message='uninstaller reported success with an error HRESULT'; return $out
+    }
+    $out.stage='uninstalled'; $out.status='uninstalled'; $out.message='update uninstalled'; return $out
+  } catch {
+    $out.status='error'; $out.message=$_.Exception.Message
+    if ($out.stage -eq 'preflight') { $out.stage='wua' }
+    try { $out.install_hresult=HexHr $_.Exception.HResult } catch { }
+    return $out
+  }
+}
+$action = [string]$env:CLANKER_GUARD_WUA_ACTION
+$kb = [string]$env:CLANKER_GUARD_WUA_KB
+$wantID = [string]$env:CLANKER_GUARD_WUA_UPDATE_ID
+$revisionRaw = [string]$env:CLANKER_GUARD_WUA_REVISION
+$wantRev = 0
+if ($revisionRaw) { $wantRev = [int]$revisionRaw }
+$result = Invoke-WuaOperation -Action $action -KB $kb -WantID $wantID -WantRev $wantRev
+$result | ConvertTo-Json -Compress -Depth 6`
+
+var windowsBuildRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$`)
+var windowsUpdateIDRe = regexp.MustCompile(`^\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}?$`)
+
+type wuaOutcome struct {
+	Action                string   `json:"action"`
+	Stage                 string   `json:"stage"`
+	Status                string   `json:"status"`
+	Message               string   `json:"message"`
+	UpdateID              string   `json:"update_id"`
+	Revision              int      `json:"revision"`
+	KBs                   []string `json:"kbs"`
+	CandidateCount        int      `json:"candidate_count"`
+	Hidden                bool     `json:"hidden"`
+	Superseded            bool     `json:"superseded"`
+	AlreadyInstalled      bool     `json:"already_installed"`
+	Uninstallable         bool     `json:"uninstallable"`
+	DownloadResult        int      `json:"download_result"`
+	DownloadHResult       string   `json:"download_hresult"`
+	UpdateDownloadResult  int      `json:"update_download_result"`
+	UpdateDownloadHResult string   `json:"update_download_hresult"`
+	InstallResult         int      `json:"install_result"`
+	InstallHResult        string   `json:"install_hresult"`
+	RebootRequired        bool     `json:"reboot_required"`
+	Installed             bool     `json:"installed"`
+}
+
+func windowsBuildLine(s string) string {
+	parts := strings.Split(strings.TrimSpace(s), ".")
+	if len(parts) < 3 {
+		return ""
+	}
+	return parts[0] + "." + parts[1] + "." + parts[2]
+}
+
+func envArgs(pairs ...string) []string {
+	out := make([]string, 0, len(pairs))
+	for i := 0; i+1 < len(pairs); i += 2 {
+		out = append(out, pairs[i]+"="+pairs[i+1])
+	}
+	return out
+}
 
 func runWindows(ctx context.Context, run CommandRunner, op patchwire.Operation, res patchwire.Result) patchwire.Result {
-	fail := func(note string) patchwire.Result {
-		res.Status, res.Healthy, res.Note = "failed", false, note
+	fail := func(stage, note string) patchwire.Result {
+		res.Status, res.Healthy, res.Stage, res.Note = "failed", false, stage, note
 		return res
 	}
 	kb := strings.ToUpper(strings.TrimSpace(op.KB))
-	if !kbRe.MatchString(kb) {
-		return fail("Microsoft update identifier (KB) is missing or invalid")
+	updateID := strings.TrimSpace(op.UpdateID)
+	if kb != "" && !kbRe.MatchString(kb) {
+		return fail("eligibility", "Microsoft update identifier (KB) is missing or invalid")
 	}
-	ps := func(script string) (string, string, error) {
-		return run(ctx, Command{Name: "powershell.exe", Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script}})
+	if updateID != "" && !windowsUpdateIDRe.MatchString(updateID) {
+		return fail("eligibility", "Windows Update identity is missing or invalid")
+	}
+	if updateID == "" && kb == "" {
+		return fail("eligibility", "Microsoft update identifier (KB) or exact UpdateID is required")
+	}
+	if op.RevisionNumber < 0 {
+		return fail("eligibility", "Windows Update revision number is invalid")
+	}
+	targetBuild := strings.TrimSpace(op.TargetBuild)
+	if targetBuild != "" && !windowsBuildRe.MatchString(targetBuild) {
+		return fail("eligibility", "target Windows build is missing or invalid")
+	}
+	ps := func(script string, env ...string) (string, string, error) {
+		return run(ctx, Command{Name: "powershell.exe", Args: []string{"-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script}, Env: env})
 	}
 	buildOut, buildErr, err := ps(psVersionScript)
 	appendOutput(&res, buildOut, buildErr)
 	if err != nil {
-		return fail("cannot read Windows build: " + err.Error())
+		return fail("preflight", "cannot read Windows build: "+err.Error())
 	}
 	res.BeforeBuild = strings.TrimSpace(buildOut)
-	kbOut, errb, kerr := ps(fmt.Sprintf(psKBInstalledTemplate, kb))
-	appendOutput(&res, kbOut, errb)
-	if kerr != nil {
-		return fail("cannot check whether " + kb + " is installed: " + kerr.Error())
+	if !windowsBuildRe.MatchString(res.BeforeBuild) {
+		return fail("preflight", "cannot read a valid Windows build")
 	}
-	kbPresent := strings.EqualFold(strings.TrimSpace(kbOut), "true")
+	if targetBuild != "" {
+		beforeLine, targetLine := windowsBuildLine(res.BeforeBuild), windowsBuildLine(targetBuild)
+		if beforeLine == "" || targetLine == "" || beforeLine != targetLine {
+			return fail("eligibility", fmt.Sprintf("target build %s belongs to a different Windows build line than installed build %s", targetBuild, res.BeforeBuild))
+		}
+	}
+	kbPresent := false
+	if kb != "" {
+		kbOut, kbErr, kerr := ps(psKBInstalledScript, envArgs("CLANKER_GUARD_WUA_KB", kb)...)
+		appendOutput(&res, kbOut, kbErr)
+		if kerr != nil {
+			return fail("preflight", "cannot check whether "+kb+" is installed: "+kerr.Error())
+		}
+		kbPresent = strings.EqualFold(strings.TrimSpace(kbOut), "true")
+	}
+	priorPending := pendingReboot(ctx, func(script string) (string, string, error) { return ps(script) })
+	res.PriorPendingReboot = priorPending
 	if op.Rollback {
-		if !kbPresent && (op.TargetBuild == "" || compareBuilds(res.BeforeBuild, op.TargetBuild) <= 0) {
+		if kb != "" && !kbPresent && (targetBuild == "" || compareBuilds(res.BeforeBuild, targetBuild) <= 0) {
 			res.AfterBuild, res.Status, res.Healthy, res.AlreadyApplied = res.BeforeBuild, "done", true, true
-			res.Note = kb + " is not installed; rollback already satisfied"
+			res.Note = "KB or target build is not present; rollback already satisfied"
 			return res
 		}
-		out, errOut, uerr := run(ctx, Command{Name: "wusa.exe", Args: []string{"/uninstall", "/kb:" + strings.TrimPrefix(kb, "KB"), "/quiet", "/norestart"}})
-		appendOutput(&res, out, errOut)
-		if uerr != nil {
-			return fail("wusa uninstall failed: " + uerr.Error())
-		}
-		afterOut, _, aerr := ps(psVersionScript)
-		if aerr == nil {
-			res.AfterBuild = strings.TrimSpace(afterOut)
-		}
-		stillOut, _, serr := ps(fmt.Sprintf(psKBInstalledTemplate, kb))
-		if serr != nil {
-			return fail("cannot verify Windows update removal: " + serr.Error())
-		}
-		if strings.EqualFold(strings.TrimSpace(stillOut), "true") {
-			return fail(kb + " is still reported installed after rollback")
-		}
-		res.Status, res.Healthy = "done", true
-		res.RollbackAttempted, res.RollbackSucceeded = true, true
-		res.Note = kb + " removed; restart may be required"
-		if op.RestartRequired || pendingReboot(ctx, ps) {
-			res.RestartPending = true
-		}
-		return res
-	}
-	// Idempotency: the update is already present.
-	if kbPresent || (op.TargetBuild != "" && compareBuilds(res.BeforeBuild, op.TargetBuild) >= 0) {
-		res.AfterBuild, res.Status, res.Healthy, res.AlreadyApplied = res.BeforeBuild, "done", true, true
-		res.Note = kb + " or its fixed build is already present"
-		return res
-	}
-	// Fixed Windows Update Agent script for this validated KB. No arbitrary
-	// script or URL is accepted; Microsoft Update is the trusted source.
-	out, errOut, ierr := ps(fmt.Sprintf(psInstallKBTemplate, kb))
-	appendOutput(&res, out, errOut)
-	if ierr != nil {
-		return fail("Windows Update Agent install failed: " + ierr.Error())
-	}
-	afterOut, _, berr := ps(psVersionScript)
-	if berr != nil {
-		return fail("cannot verify Windows build after install: " + berr.Error())
-	}
-	res.AfterBuild = strings.TrimSpace(afterOut)
-	kbOut2, _, kerr2 := ps(fmt.Sprintf(psKBInstalledTemplate, kb))
-	if kerr2 != nil {
-		return fail("cannot verify Windows update after install: " + kerr2.Error())
-	}
-	installed := strings.EqualFold(strings.TrimSpace(kbOut2), "true") ||
-		(op.TargetBuild != "" && compareBuilds(res.AfterBuild, op.TargetBuild) >= 0)
-	if !installed {
-		return fail(fmt.Sprintf("Windows build %s does not satisfy %s or fixed build %s after applying", res.AfterBuild, kb, op.TargetBuild))
-	}
-	res.Status, res.Healthy = "done", true
-	res.RestartPending = pendingReboot(ctx, ps) || op.RestartRequired
-	if res.RestartPending {
-		res.Note = "update installed; restart required to finish"
 	} else {
-		res.Note = "update installed and verified"
+		if kbPresent || (targetBuild != "" && compareBuilds(res.BeforeBuild, targetBuild) >= 0) {
+			res.AfterBuild, res.Status, res.Healthy, res.AlreadyApplied = res.BeforeBuild, "done", true, true
+			res.Note = "update is already present"
+			return res
+		}
 	}
-	return res
+	action := "install"
+	if op.Rollback {
+		action = "uninstall"
+	}
+	wuaOut, wuaErr, runErr := ps(psWUAScript,
+		envArgs("CLANKER_GUARD_WUA_ACTION", action, "CLANKER_GUARD_WUA_KB", kb,
+			"CLANKER_GUARD_WUA_UPDATE_ID", updateID, "CLANKER_GUARD_WUA_REVISION", fmt.Sprintf("%d", op.RevisionNumber))...)
+	appendOutput(&res, wuaOut, wuaErr)
+	var wua wuaOutcome
+	trimmed := strings.TrimSpace(wuaOut)
+	if trimmed == "" || json.Unmarshal([]byte(trimmed), &wua) != nil {
+		if runErr != nil {
+			return fail("wua", "Windows Update Agent invocation failed: "+runErr.Error())
+		}
+		return fail("wua", "Windows Update Agent returned unreadable output")
+	}
+	res.UpdateID = wua.UpdateID
+	res.RevisionNumber = wua.Revision
+	res.Stage = wua.Stage
+	res.RebootRequired = wua.RebootRequired
+	res.DownloadResultCode = wua.DownloadResult
+	res.DownloadHRESULT = wua.DownloadHResult
+	res.InstallResultCode = wua.InstallResult
+	res.InstallHRESULT = wua.InstallHResult
+	if runErr != nil && wua.Status == "error" {
+		return fail(wua.Stage, "Windows Update Agent error: "+wua.Message)
+	}
+	readAfter := func() (string, bool, bool, error) {
+		afterOut, afterErr, aerr := ps(psVersionScript)
+		appendOutput(&res, afterOut, afterErr)
+		if aerr != nil {
+			return "", false, false, aerr
+		}
+		afterBuild := strings.TrimSpace(afterOut)
+		afterKB := false
+		if kb != "" {
+			kbOut, kbErr, kerr := ps(psKBInstalledScript, envArgs("CLANKER_GUARD_WUA_KB", kb)...)
+			appendOutput(&res, kbOut, kbErr)
+			if kerr != nil {
+				return afterBuild, false, false, kerr
+			}
+			afterKB = strings.EqualFold(strings.TrimSpace(kbOut), "true")
+		}
+		pending := pendingReboot(ctx, func(script string) (string, string, error) { return ps(script) })
+		return afterBuild, afterKB, pending, nil
+	}
+	switch wua.Status {
+	case "already_installed":
+		res.AfterBuild, res.Status, res.Healthy, res.AlreadyApplied = res.BeforeBuild, "done", true, true
+		res.Note = "update is already installed in Windows Update"
+		return res
+	case "not_installed":
+		if op.Rollback {
+			res.AfterBuild, res.Status, res.Healthy, res.AlreadyApplied = res.BeforeBuild, "done", true, true
+			res.Note = "update is not installed in Windows Update; rollback already satisfied"
+			return res
+		}
+		return fail("eligibility", "Windows Update reports the update is not installed")
+	case "not_offered":
+		return fail("eligibility", "the approved update is not offered by the configured Windows Update source")
+	case "hidden":
+		return fail("eligibility", "the matching update is hidden in Windows Update")
+	case "superseded":
+		return fail("eligibility", "the matching update is superseded; select the currently offered update identity")
+	case "ambiguous":
+		return fail("eligibility", "multiple offered Windows Update entries match the approved identity; supply exact UpdateID and RevisionNumber")
+	case "not_uninstallable":
+		return fail("eligibility", "Windows Update reports this update is not uninstallable; no WUSA uninstall fallback is promised")
+	case "invalid_identity", "invalid_action":
+		return fail("eligibility", wua.Message)
+	case "partial_download":
+		return fail("download", fmt.Sprintf("Windows Update download partially succeeded (result=%d update_result=%d hresult=%s)", wua.DownloadResult, wua.UpdateDownloadResult, wua.DownloadHResult))
+	case "download_failed", "download_error":
+		return fail("download", fmt.Sprintf("Windows Update download failed (result=%d update_result=%d hresult=%s): %s", wua.DownloadResult, wua.UpdateDownloadResult, wua.DownloadHResult, wua.Message))
+	case "partial":
+		return fail("install", fmt.Sprintf("Windows Update reported partial success (result=%d hresult=%s): %s", wua.InstallResult, wua.InstallHResult, wua.Message))
+	case "install_failed", "uninstall_failed":
+		return fail("install", fmt.Sprintf("Windows Update operation failed (result=%d hresult=%s): %s", wua.InstallResult, wua.InstallHResult, wua.Message))
+	case "aborted":
+		return fail("install", fmt.Sprintf("Windows Update operation was aborted (result=%d hresult=%s)", wua.InstallResult, wua.InstallHResult))
+	case "install_error", "uninstall_error":
+		return fail("install", fmt.Sprintf("Windows Update returned an error HRESULT (%s): %s", wua.InstallHResult, wua.Message))
+	case "error":
+		return fail(wua.Stage, "Windows Update Agent error: "+wua.Message)
+	case "installed":
+		afterBuild, afterKB, pending, aerr := readAfter()
+		if aerr != nil {
+			return fail("verify", "cannot verify Windows state after install: "+aerr.Error())
+		}
+		res.AfterBuild = afterBuild
+		rebootNeeded := wua.RebootRequired || pending
+		res.RestartPending = rebootNeeded
+		targetSatisfied := (targetBuild != "" && compareBuilds(afterBuild, targetBuild) >= 0) || (kb != "" && afterKB)
+		if targetSatisfied {
+			res.Status, res.Healthy = "done", true
+			if rebootNeeded {
+				res.Note = "update installed and observed; restart required to finish"
+			} else {
+				res.Note = "update installed and verified"
+			}
+			return res
+		}
+		if rebootNeeded {
+			// A staged cumulative update may report success and a required restart
+			// before the build/KB changes. Record staged success, not verification.
+			res.Status, res.Healthy = "done", true
+			res.Note = "update staged; restart required before the new build or KB can be observed"
+			return res
+		}
+		return fail("verify", fmt.Sprintf("Windows Update reported success but installed build %s does not satisfy target %s and no restart is pending", afterBuild, targetBuild))
+	case "uninstalled":
+		afterBuild, afterKB, pending, aerr := readAfter()
+		if aerr != nil {
+			return fail("verify", "cannot verify Windows state after rollback: "+aerr.Error())
+		}
+		res.AfterBuild = afterBuild
+		rebootNeeded := wua.RebootRequired || pending
+		res.RestartPending = rebootNeeded
+		res.RollbackAttempted = true
+		removed := (kb != "" && !afterKB) || (targetBuild != "" && compareBuilds(afterBuild, res.BeforeBuild) < 0)
+		if removed || rebootNeeded {
+			res.Status, res.Healthy, res.RollbackSucceeded = "done", true, true
+			if rebootNeeded && !removed {
+				res.Note = "uninstall staged; restart required before removal is observed"
+			} else if rebootNeeded {
+				res.Note = "update removed; restart required to finish"
+			} else {
+				res.Note = "update removed and verified"
+			}
+			return res
+		}
+		return fail("verify", fmt.Sprintf("Windows Update reported successful removal but removal could not be observed for %s and no restart is pending", strings.TrimSpace(kb+" "+updateID)))
+	default:
+		return fail("wua", fmt.Sprintf("unexpected Windows Update Agent status %q", wua.Status))
+	}
 }
 
 func pendingReboot(ctx context.Context, ps func(string) (string, string, error)) bool {
