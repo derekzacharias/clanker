@@ -77,11 +77,7 @@ type PatchOptions struct {
 
 // HostBootID returns the current boot session marker when the OS exposes one.
 func HostBootID() string {
-	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
+	return platformBootID()
 }
 
 // ValidatePatchAuthorization enforces the attempt-scoped, start-inclusive and
