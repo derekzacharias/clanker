@@ -30,6 +30,15 @@ type Authorization struct {
 	WindowEnd    time.Time `json:"window_end"`
 	RebootPolicy string    `json:"reboot_policy,omitempty"`
 	AllowReboot  bool      `json:"allow_reboot"`
+	// Deployment manifest binding: the immutable preview digest and expiry are
+	// bound into the protected payload for update-centric deployments. Legacy
+	// finding-derived operations leave these empty.
+	ManifestID        string     `json:"manifest_id,omitempty"`
+	ManifestDigest    string     `json:"manifest_digest,omitempty"`
+	ManifestExpiresAt *time.Time `json:"manifest_expires_at,omitempty"`
+	// PayloadDigest is the SHA-256 digest of the canonical operation and
+	// authorization fields below. Agents verify it whenever present.
+	PayloadDigest string `json:"payload_digest,omitempty"`
 }
 
 // Operation is one authorized, deterministic change for one endpoint.

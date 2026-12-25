@@ -181,44 +181,50 @@ type Input struct {
 // Plan is the deterministic, human-reviewable work order for one compatible
 // corrective action on one asset.
 type Plan struct {
-	ActionID            string             `json:"action_id"`
-	ActionKey           string             `json:"-"`
-	Asset               string             `json:"asset"`
-	Product             string             `json:"product"`
-	Installed           string             `json:"installed_version"`
-	Target              string             `json:"target_version,omitempty"`
-	TargetBuild         string             `json:"target_build,omitempty"`
-	KB                  string             `json:"kb,omitempty"`
-	UpdateID            string             `json:"update_id,omitempty"`
-	UpdateRevision      string             `json:"update_revision,omitempty"`
-	Source              string             `json:"source,omitempty"`
-	PackageName         string             `json:"package_name,omitempty"`
-	PackageArchitecture string             `json:"package_architecture,omitempty"`
-	Kind                string             `json:"kind"`
-	Platform            string             `json:"platform"`
-	Manager             string             `json:"manager,omitempty"`
-	Status              Status             `json:"status"`
-	Readiness           Readiness          `json:"readiness"`
-	StatusLabel         string             `json:"status_label"`
-	Confidence          string             `json:"confidence"`
-	Reason              string             `json:"reason,omitempty"`
-	Title               string             `json:"title"`
-	Summary             string             `json:"summary"`
-	Impact              Impact             `json:"impact"`
-	Restart             RestartRequirement `json:"restart"`
-	Operational         []string           `json:"operational_considerations"`
-	Prerequisites       []string           `json:"prerequisites"`
-	Warnings            []string           `json:"warnings"`
-	Guidance            []Step             `json:"guidance"`
-	Preflight           []Command          `json:"preflight"`
-	DryRun              []Command          `json:"dry_run"`
-	Verify              []Command          `json:"verify"`
-	Rollback            []Command          `json:"rollback"`
-	RecoveryNote        string             `json:"recovery_note,omitempty"`
-	Disruptive          bool               `json:"disruptive"`
-	Evidence            []Evidence         `json:"evidence"`
-	References          []Reference        `json:"references"`
-	FindingIDs          []string           `json:"finding_ids"`
+	ActionID       string `json:"action_id"`
+	ActionKey      string `json:"-"`
+	Asset          string `json:"asset"`
+	Product        string `json:"product"`
+	Installed      string `json:"installed_version"`
+	Target         string `json:"target_version,omitempty"`
+	TargetBuild    string `json:"target_build,omitempty"`
+	KB             string `json:"kb,omitempty"`
+	UpdateID       string `json:"update_id,omitempty"`
+	UpdateRevision string `json:"update_revision,omitempty"`
+	Source         string `json:"source,omitempty"`
+	// DeploymentManifest* bind a frozen deployment preview manifest and its
+	// expiry into the plan carried by authorized patch operations. Legacy
+	// finding-derived plans leave these empty.
+	DeploymentManifestID        string             `json:"deployment_manifest_id,omitempty"`
+	DeploymentManifestDigest    string             `json:"deployment_manifest_digest,omitempty"`
+	DeploymentManifestExpiresAt string             `json:"deployment_manifest_expires_at,omitempty"`
+	PackageName                 string             `json:"package_name,omitempty"`
+	PackageArchitecture         string             `json:"package_architecture,omitempty"`
+	Kind                        string             `json:"kind"`
+	Platform                    string             `json:"platform"`
+	Manager                     string             `json:"manager,omitempty"`
+	Status                      Status             `json:"status"`
+	Readiness                   Readiness          `json:"readiness"`
+	StatusLabel                 string             `json:"status_label"`
+	Confidence                  string             `json:"confidence"`
+	Reason                      string             `json:"reason,omitempty"`
+	Title                       string             `json:"title"`
+	Summary                     string             `json:"summary"`
+	Impact                      Impact             `json:"impact"`
+	Restart                     RestartRequirement `json:"restart"`
+	Operational                 []string           `json:"operational_considerations"`
+	Prerequisites               []string           `json:"prerequisites"`
+	Warnings                    []string           `json:"warnings"`
+	Guidance                    []Step             `json:"guidance"`
+	Preflight                   []Command          `json:"preflight"`
+	DryRun                      []Command          `json:"dry_run"`
+	Verify                      []Command          `json:"verify"`
+	Rollback                    []Command          `json:"rollback"`
+	RecoveryNote                string             `json:"recovery_note,omitempty"`
+	Disruptive                  bool               `json:"disruptive"`
+	Evidence                    []Evidence         `json:"evidence"`
+	References                  []Reference        `json:"references"`
+	FindingIDs                  []string           `json:"finding_ids"`
 }
 
 // Certainty reports whether an applicability value is strong enough to support a

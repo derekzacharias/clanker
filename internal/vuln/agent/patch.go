@@ -116,6 +116,20 @@ func ValidatePatchAuthorization(op patchwire.Operation, expectedAgentID string, 
 	if !now.Before(end) {
 		return fmt.Errorf("authorization window ended at %s", end.Format(time.RFC3339))
 	}
+	if auth.ManifestID != "" {
+		if strings.TrimSpace(auth.ManifestDigest) == "" || strings.TrimSpace(auth.PayloadDigest) == "" ||
+			auth.ManifestExpiresAt == nil || auth.ManifestExpiresAt.IsZero() {
+			return errors.New("deployment manifest authorization is missing digest or expiry")
+		}
+		if !now.Before(auth.ManifestExpiresAt.UTC()) {
+			return fmt.Errorf("deployment manifest expired at %s", auth.ManifestExpiresAt.UTC().Format(time.RFC3339))
+		}
+	}
+	if auth.PayloadDigest != "" {
+		if got := patchwire.ComputePayloadDigest(op); got != auth.PayloadDigest {
+			return errors.New("operation payload digest does not match authorization (tampered or wrong-target payload)")
+		}
+	}
 	return nil
 }
 

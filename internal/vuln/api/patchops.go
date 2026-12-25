@@ -50,6 +50,8 @@ func patchError(w http.ResponseWriter, err error) {
 	case errors.Is(err, patchops.ErrOperationNotApproved), errors.Is(err, patchops.ErrNotCancelable),
 		errors.Is(err, patchops.ErrNotRetryable), errors.Is(err, patchops.ErrNotRollbackable):
 		writeError(w, http.StatusConflict, "invalid_patch_state", err.Error())
+	case errors.Is(err, patchops.ErrManifestConfirmationRequired):
+		writeError(w, http.StatusConflict, "manifest_confirmation_required", err.Error())
 	case errors.Is(err, patchops.ErrInvalidApproval):
 		writeError(w, http.StatusBadRequest, "invalid_patch_request", err.Error())
 	case errors.Is(err, patchops.ErrCannotCancelRunning):

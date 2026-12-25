@@ -26,6 +26,8 @@ type DetailedObservation struct {
 	Freshness            string     `json:"freshness,omitempty"`
 	ObservedAt           time.Time  `json:"observed_at"`
 	MetadataTime         *time.Time `json:"metadata_time,omitempty"`
+	InstalledVersion     string     `json:"installed_version,omitempty"`
+	OfferedVersion       string     `json:"offered_version,omitempty"`
 	ExpectedRestart      bool       `json:"expected_restart,omitempty"`
 	UpdateID             string     `json:"update_id"`
 	Revision             string     `json:"revision,omitempty"`
@@ -80,7 +82,7 @@ func (s *Store) AllObservations(ctx context.Context) ([]DetailedObservation, err
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT o.catalog_id, uc.identity_key, o.endpoint_id, o.host, o.agent_id,
 		o.provider, uc.platform, o.source, o.state, o.source_status, o.freshness, o.observed_at,
-		o.metadata_time, o.expected_restart, o.cves_json,
+		o.metadata_time, o.installed_version, o.offered_version, o.expected_restart, o.cves_json,
 		uc.update_id, uc.revision, uc.package_name, uc.architecture, uc.kb, uc.target_version,
 		uc.target_build, uc.title, uc.vendor, uc.severity, uc.classifications_json, uc.cves_json
 		FROM update_endpoint_observations o
@@ -96,7 +98,8 @@ func (s *Store) AllObservations(ctx context.Context) ([]DetailedObservation, err
 		var observed, metaS, obsCVEs, classJSON, catCVEs string
 		var expected int
 		if err := rows.Scan(&d.CatalogID, &d.IdentityKey, &d.EndpointID, &d.Host, &d.AgentID, &d.Provider, &d.Platform,
-			&d.Source, &d.State, &d.SourceStatus, &d.Freshness, &observed, &metaS, &expected, &obsCVEs,
+			&d.Source, &d.State, &d.SourceStatus, &d.Freshness, &observed, &metaS,
+			&d.InstalledVersion, &d.OfferedVersion, &expected, &obsCVEs,
 			&d.UpdateID, &d.Revision, &d.PackageName, &d.Architecture, &d.KB, &d.TargetVersion,
 			&d.TargetBuild, &d.Title, &d.Vendor, &d.Severity, &classJSON, &catCVEs); err != nil {
 			return nil, err

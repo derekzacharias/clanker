@@ -26,17 +26,22 @@ import (
 )
 
 var (
-	ErrNotFound             = errors.New("patch operation not found")
-	ErrCampaignNotFound     = errors.New("patch campaign not found")
-	ErrOperationExists      = errors.New("an active managed operation already exists for this action")
-	ErrOperationNotApproved = errors.New("operation is not awaiting approval")
-	ErrCannotCancelRunning  = errors.New("a running patch operation cannot be cancelled safely")
-	ErrTaskStale            = errors.New("patch task attempt is stale or no longer running")
-	ErrInvalidApproval      = errors.New("invalid approval or maintenance window")
-	ErrNotCancelable        = errors.New("operation cannot be cancelled in its current state")
-	ErrNotRetryable         = errors.New("operation cannot be retried in its current state")
-	ErrNotRollbackable      = errors.New("operation cannot be rolled back in its current state")
-	ErrAuthorizationInvalid = errors.New("managed patch authorization is missing or no longer valid")
+	ErrNotFound                     = errors.New("patch operation not found")
+	ErrCampaignNotFound             = errors.New("patch campaign not found")
+	ErrOperationExists              = errors.New("an active managed operation already exists for this action")
+	ErrOperationNotApproved         = errors.New("operation is not awaiting approval")
+	ErrCannotCancelRunning          = errors.New("a running patch operation cannot be cancelled safely")
+	ErrTaskStale                    = errors.New("patch task attempt is stale or no longer running")
+	ErrInvalidApproval              = errors.New("invalid approval or maintenance window")
+	ErrNotCancelable                = errors.New("operation cannot be cancelled in its current state")
+	ErrNotRetryable                 = errors.New("operation cannot be retried in its current state")
+	ErrNotRollbackable              = errors.New("operation cannot be rolled back in its current state")
+	ErrAuthorizationInvalid         = errors.New("managed patch authorization is missing or no longer valid")
+	ErrManifestConfirmationRequired = errors.New("deployment-preview operations require manifest-confirmed creation")
+	ErrPreviewNotFound              = errors.New("deployment preview not found")
+	ErrPreviewConflict              = errors.New("deployment preview confirmation conflict")
+	ErrPreviewInProgress            = errors.New("deployment preview confirmation is in progress")
+	ErrPreviewStale                 = errors.New("deployment preview confirmation lease expired")
 )
 
 // Operation states.
@@ -203,6 +208,24 @@ CREATE INDEX IF NOT EXISTS idx_patch_attempts_operation ON patch_attempts(operat
 CREATE INDEX IF NOT EXISTS idx_patch_attempts_action ON patch_attempts(action_id, attempt_no);
 CREATE INDEX IF NOT EXISTS idx_patch_attempts_task ON patch_attempts(task_id);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_patch_attempts_operation_no ON patch_attempts(operation_id, attempt_no);
+CREATE TABLE IF NOT EXISTS deployment_previews (
+  id                   TEXT PRIMARY KEY,
+  digest               TEXT NOT NULL,
+  manifest_json        TEXT NOT NULL,
+  request_json         TEXT NOT NULL,
+  requester            TEXT NOT NULL,
+  requester_role       TEXT NOT NULL DEFAULT '',
+  created_at           TEXT NOT NULL,
+  expires_at           TEXT NOT NULL,
+  state                TEXT NOT NULL DEFAULT 'ready',
+  confirmation_digest  TEXT NOT NULL DEFAULT '',
+  confirm_actor        TEXT NOT NULL DEFAULT '',
+  operation_ids_json   TEXT NOT NULL DEFAULT '[]',
+  campaign_id          TEXT NOT NULL DEFAULT '',
+  confirmed_at         TEXT NOT NULL DEFAULT '',
+  updated_at           TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_deployment_previews_expiry ON deployment_previews(expires_at);
 `
 
 // Store is the durable patch operations store.
@@ -427,6 +450,10 @@ type CampaignRequest struct {
 	RebootPolicy   string
 	StopOnFailure  bool
 	CreatedBy      string
+	// AllowManifestBound is set only by the deployment-preview confirmation
+	// path after it has atomically reserved the preview. Legacy campaign
+	// entry points leave it false and cannot approve preview-bound operations.
+	AllowManifestBound bool
 }
 
 // Campaign is one ordered deployment campaign.
@@ -845,6 +872,9 @@ func (s *Store) ApproveOperation(ctx context.Context, id string, approval Approv
 	if op.State != StateAwaitingApproval {
 		return Operation{}, ErrOperationNotApproved
 	}
+	if operationHasDeploymentManifest(op.PlanJSON) {
+		return Operation{}, ErrManifestConfirmationRequired
+	}
 	nowS := now.Format(time.RFC3339)
 	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET
 		state = ?, approved_by = ?, approved_at = ?, window_start = ?, window_end = ?,
@@ -930,6 +960,9 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 		}
 		if op.State != StateAwaitingApproval {
 			return Campaign{}, fmt.Errorf("%w: operation %s is %s", ErrOperationNotApproved, id, op.State)
+		}
+		if operationHasDeploymentManifest(op.PlanJSON) && !req.AllowManifestBound {
+			return Campaign{}, fmt.Errorf("%w: operation %s is bound to an immutable deployment preview", ErrManifestConfirmationRequired, id)
 		}
 		capReason, aerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager)
 		if aerr != nil {
@@ -1474,9 +1507,10 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 			return nil, nil
 		}
 	}
-	// Re-check the action still has open findings. A queued patch whose
-	// findings were resolved/accepted manually must not run stale work.
-	if op.ActionID != "" {
+	// Finding-derived operations must still have open remediation work. A
+	// manifest-bound update-centric operation is authorized by its frozen
+	// offered-update target and must not require a CVE finding.
+	if op.ActionID != "" && !operationHasDeploymentManifest(op.PlanJSON) {
 		var open int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM remediation_items
 			WHERE action_id = ? AND state NOT IN (?,?,?,?,?)`,
@@ -1487,6 +1521,9 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 		if open == 0 {
 			return nil, markOperationFailedTx(ctx, tx, op.ID, "no open findings remain for this action", now)
 		}
+	}
+	if expiry, bound := operationManifestExpiry(op.PlanJSON); bound && (expiry.IsZero() || !now.Before(expiry)) {
+		return nil, markOperationFailedTx(ctx, tx, op.ID, "deployment manifest authorization expired before dispatch", now)
 	}
 	ok, reason, err := s.agentCanReceivePatchTx(ctx, tx, op.AgentID, op.Platform, op.Manager, now)
 	if err != nil {
@@ -1875,9 +1912,12 @@ func (op Operation) Wire() patchwire.Operation {
 		OriginalID: op.OriginalOperationID,
 	}
 	var planMeta struct {
-		UpdateID            string `json:"update_id"`
-		UpdateRevision      string `json:"update_revision"`
-		PackageArchitecture string `json:"package_architecture"`
+		UpdateID                    string `json:"update_id"`
+		UpdateRevision              string `json:"update_revision"`
+		PackageArchitecture         string `json:"package_architecture"`
+		DeploymentManifestID        string `json:"deployment_manifest_id"`
+		DeploymentManifestDigest    string `json:"deployment_manifest_digest"`
+		DeploymentManifestExpiresAt string `json:"deployment_manifest_expires_at"`
 	}
 	if raw := strings.TrimSpace(op.PlanJSON); raw != "" && raw != "{}" && json.Unmarshal([]byte(raw), &planMeta) == nil {
 		w.UpdateID = strings.TrimSpace(planMeta.UpdateID)
@@ -1897,9 +1937,67 @@ func (op Operation) Wire() patchwire.Operation {
 			AttemptID: op.AttemptID, OperationID: op.ID, AgentID: op.AgentID, Asset: op.Asset,
 			Status: status, WindowStart: op.WindowStart.UTC(), WindowEnd: op.WindowEnd.UTC(),
 			RebootPolicy: op.RebootPolicy, AllowReboot: op.AllowReboot,
+			ManifestID:     strings.TrimSpace(planMeta.DeploymentManifestID),
+			ManifestDigest: strings.TrimSpace(planMeta.DeploymentManifestDigest),
+		}
+		if rawExpiry := strings.TrimSpace(planMeta.DeploymentManifestExpiresAt); rawExpiry != "" {
+			if t, err := time.Parse(time.RFC3339, rawExpiry); err == nil {
+				u := t.UTC()
+				w.Authorization.ManifestExpiresAt = &u
+			}
 		}
 	}
+	if w.Authorization != nil {
+		w.Authorization.PayloadDigest = patchwire.ComputePayloadDigest(w)
+	}
 	return w
+}
+
+// operationHasDeploymentManifest reports whether a plan was frozen from a
+// deployment preview manifest. Such operations can only be approved through
+// the manifest confirmation path.
+func operationHasDeploymentManifest(planJSON string) bool {
+	raw := strings.TrimSpace(planJSON)
+	if raw == "" || raw == "{}" {
+		return false
+	}
+	var meta struct {
+		ID     string `json:"deployment_manifest_id"`
+		Digest string `json:"deployment_manifest_digest"`
+	}
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return false
+	}
+	return strings.TrimSpace(meta.ID) != "" || strings.TrimSpace(meta.Digest) != ""
+}
+
+// operationManifestExpiry returns the frozen deployment-manifest expiry when
+// the operation plan carries a manifest binding.
+func operationManifestExpiry(planJSON string) (time.Time, bool) {
+	raw := strings.TrimSpace(planJSON)
+	if raw == "" || raw == "{}" {
+		return time.Time{}, false
+	}
+	var meta struct {
+		ID      string `json:"deployment_manifest_id"`
+		Digest  string `json:"deployment_manifest_digest"`
+		Expires string `json:"deployment_manifest_expires_at"`
+	}
+	if json.Unmarshal([]byte(raw), &meta) != nil {
+		return time.Time{}, false
+	}
+	if strings.TrimSpace(meta.ID) == "" && strings.TrimSpace(meta.Digest) == "" {
+		return time.Time{}, false
+	}
+	rawExpiry := strings.TrimSpace(meta.Expires)
+	if rawExpiry == "" {
+		return time.Time{}, true
+	}
+	t, err := time.Parse(time.RFC3339, rawExpiry)
+	if err != nil {
+		return time.Time{}, true
+	}
+	return t.UTC(), true
 }
 
 // AuthorizeClaim revalidates the attempt's authoritative window and campaign
@@ -1960,6 +2058,9 @@ func (s *Store) AuthorizeClaim(ctx context.Context, taskID string, now time.Time
 	}
 	if !ok {
 		return deny(state, reason)
+	}
+	if expiry, bound := operationManifestExpiry(op.PlanJSON); bound && (expiry.IsZero() || !now.Before(expiry)) {
+		return deny(StateFailed, "deployment manifest authorization expired before claim")
 	}
 	if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager); cerr != nil {
 		return Operation{}, cerr
@@ -2508,8 +2609,15 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	if capReason != "" {
 		return Operation{}, fmt.Errorf("%w: %s", ErrNotRetryable, capReason)
 	}
-	// Only retry when there is still open remediation work for this action.
-	if op.ActionID != "" {
+	// Finding-derived operations require remaining open remediation work.
+	// Manifest-bound update-centric operations are authorized by their frozen
+	// target and may not be retried after the manifest expires.
+	if expiry, bound := operationManifestExpiry(op.PlanJSON); bound {
+		if expiry.IsZero() || !now.Before(expiry) {
+			return Operation{}, fmt.Errorf("%w: deployment manifest authorization expired", ErrNotRetryable)
+		}
+	}
+	if op.ActionID != "" && !operationHasDeploymentManifest(op.PlanJSON) {
 		var open int
 		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM remediation_items
 			WHERE action_id = ? AND state NOT IN (?,?,?,?,?)`,

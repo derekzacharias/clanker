@@ -383,6 +383,67 @@ paths:
       responses:
         "200": { description: PatchPolicy }
         "400": { description: Invalid policy value }
+  /api/patch/deployments/preview:
+    post:
+      summary: Create a read-only, immutable, expiring deployment preview manifest (read permission; no operations, tasks or disposition changes)
+      description: >
+        Select updates with update_ids or update_filter and endpoints with
+        endpoint_ids or endpoint_filter. Resolves exact offered update revisions,
+        installed baselines, eligibility/exclusions, dispositions, capability,
+        restart impact, dependency/removal warnings, deterministic canaries and
+        batches, policy revision, snapshots and SHA-256 manifest digest. The
+        preview is non-executable and expires.
+      responses:
+        "201": { description: "DeploymentPreviewResponse (preview_id, manifest, manifest_digest, expires_at, confirmable, blockers)" }
+        "400": { description: "invalid_selection, update_selection_required, endpoint_selection_required, unknown_update_id, unknown_endpoint_id, invalid_schedule or invalid_expiry" }
+        "409": { description: "snapshot_drift" }
+  /api/patch/deployments/previews/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Read a stored immutable deployment preview manifest, digest, expiry and confirmation/deployment state
+      responses:
+        "200": { description: DeploymentPreviewResponse }
+        "404": { description: preview_not_found }
+        "409": { description: preview_integrity_failed }
+  /api/patch/deployments/previews/{id}/confirm:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Administrator confirmation of a frozen preview manifest into the existing patchops operation/campaign queue
+      description: >
+        Requires manifest_digest and explicit window_start/window_end matching the
+        manifest; optional scheduled_for/reboot_policy must also match. Revalidates
+        requester role, snapshots, policy revision, candidates, membership and
+        dispositions. Rejects stale/tampered/expired/changed previews with
+        preview_stale + diff or precise codes. Repeated identical confirmation is
+        idempotent and returns the existing deployment; no duplicate operations or
+        tasks are created. Admin only; cookie mutations remain CSRF protected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [manifest_digest, window_start, window_end]
+              properties:
+                manifest_digest: { type: string }
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+                scheduled_for: { type: string, format: date-time }
+                reboot_policy: { type: string, enum: [manual, defer, automatic] }
+      responses:
+        "201": { description: "DeploymentConfirmResponse (deployment_id, campaign_id, campaign_state, operation_ids, confirmed, idempotent=false)" }
+        "200": { description: "Existing deployment returned with idempotent=true" }
+        "400": { description: "manifest_reference_required, maintenance_window_required, invalid_schedule or preview_id_mismatch" }
+        "403": { description: approver_role_required or cross_site_request }
+        "404": { description: preview_not_found }
+        "409": { description: "preview_stale (+diff), manifest_digest_mismatch, preview_expired, schedule_expired, window_exceeds_manifest_expiry, managed_execution_disabled, preview_already_confirmed, preview_confirmation_in_progress, manifest_integrity_failed or operation_exists" }
+  /api/patch/deployments/confirm:
+    post:
+      summary: Same authorized confirmation with preview_id in the body
+      responses:
+        "201": { description: DeploymentConfirmResponse }
+        "200": { description: Existing deployment returned with idempotent=true }
+        "409": { description: Same fail-closed/diff errors as confirm-by-id }
   /api/patch/operations:
     get:
       summary: Cursor-paginated managed patch operations with full filtered totals, state counts and endpoint count
@@ -417,8 +478,10 @@ paths:
   /api/patch/operations/{id}/approve:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Administrator approval with maintenance window and reboot policy
-      responses: { "200": { description: Approved/PatchOperation } }
+      summary: Administrator approval with maintenance window and reboot policy (manifest-bound preview operations are rejected with 409 manifest_confirmation_required)
+      responses:
+        "200": { description: Approved/PatchOperation }
+        "409": { description: manifest_confirmation_required for preview-bound operations }
   /api/patch/operations/{id}/cancel:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
@@ -446,8 +509,10 @@ paths:
         "200": { description: "CampaignPage: items, total, state_counts, next_cursor, limit" }
         "400": { description: Invalid limit or cursor }
     post:
-      summary: Administrator bulk approval and ordered/canary campaign creation
-      responses: { "201": { description: Campaign } }
+      summary: Administrator bulk approval and ordered/canary campaign creation (finding-derived compatibility; manifest-bound operations rejected with 409 manifest_confirmation_required)
+      responses:
+        "201": { description: Campaign }
+        "409": { description: manifest_confirmation_required for preview-bound operations }
   /api/patch/campaigns/from-actions:
     post:
       summary: Approve ready Fix Plan actions (action_ids or current scope) into one automated canary campaign
