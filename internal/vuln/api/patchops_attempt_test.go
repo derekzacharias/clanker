@@ -35,6 +35,7 @@ type attemptTestAttempt struct {
 	ScanTaskID      string `json:"scan_task_id"`
 	Legacy          bool   `json:"legacy"`
 	LegacyAmbiguous bool   `json:"legacy_ambiguous"`
+	WindowOverrun   bool   `json:"window_overrun"`
 }
 
 func attemptPlanItems(t *testing.T, srv *Server) []attemptTestPlanItem {

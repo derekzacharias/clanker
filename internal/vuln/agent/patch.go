@@ -50,6 +50,70 @@ func validVersion(s string) bool { return verRe.MatchString(strings.TrimSpace(s)
 // platform adapter can be tested independently without changing a host.
 type PatchOptions struct {
 	Runner CommandRunner
+	// Now injects the clock for authorization checks and testability.
+	Now func() time.Time
+	// ExpectedAgentID binds the agent to the authorization endpoint when known.
+	ExpectedAgentID string
+}
+
+// ValidatePatchAuthorization enforces the attempt-scoped, start-inclusive and
+// end-exclusive UTC maintenance bounds. Missing, malformed, mismatched or
+// expired authorization fails closed before any installer or reboot runs.
+func ValidatePatchAuthorization(op patchwire.Operation, expectedAgentID string, now time.Time) error {
+	if strings.TrimSpace(op.ID) == "" || strings.TrimSpace(op.AttemptID) == "" {
+		return errors.New("operation and attempt identity are required")
+	}
+	auth := op.Authorization
+	if auth == nil {
+		return errors.New("missing attempt authorization")
+	}
+	if auth.Status != patchwire.AuthorizationStatusAuthorized {
+		return fmt.Errorf("authorization status %q is not authorized", auth.Status)
+	}
+	if auth.AttemptID != op.AttemptID || auth.OperationID != op.ID {
+		return errors.New("authorization is not bound to this operation attempt")
+	}
+	if strings.TrimSpace(auth.AgentID) == "" || strings.TrimSpace(auth.Asset) == "" ||
+		strings.TrimSpace(op.AgentID) == "" || strings.TrimSpace(op.Asset) == "" ||
+		!strings.EqualFold(auth.AgentID, op.AgentID) || !strings.EqualFold(auth.Asset, op.Asset) {
+		return errors.New("authorization is not bound to this endpoint and asset")
+	}
+	if expectedAgentID != "" && !strings.EqualFold(strings.TrimSpace(expectedAgentID), auth.AgentID) {
+		return errors.New("authorization belongs to a different endpoint")
+	}
+	if auth.WindowStart.IsZero() || auth.WindowEnd.IsZero() || !auth.WindowEnd.After(auth.WindowStart) {
+		return errors.New("authorization maintenance bounds are missing or malformed")
+	}
+	now = now.UTC()
+	start, end := auth.WindowStart.UTC(), auth.WindowEnd.UTC()
+	if now.Before(start) {
+		return fmt.Errorf("authorization window has not started (opens %s)", start.Format(time.RFC3339))
+	}
+	if !now.Before(end) {
+		return fmt.Errorf("authorization window ended at %s", end.Format(time.RFC3339))
+	}
+	return nil
+}
+
+// PatchResultWindowOverrun reports whether an installer that started inside
+// its authorization completed at or after the end bound.
+func PatchResultWindowOverrun(op patchwire.Operation, completedAt time.Time) bool {
+	if op.Authorization == nil || op.Authorization.WindowEnd.IsZero() {
+		return false
+	}
+	if completedAt.IsZero() {
+		return false
+	}
+	return !completedAt.UTC().Before(op.Authorization.WindowEnd.UTC())
+}
+
+// CanAutoReboot requires a successful install, explicit reboot authorization
+// and valid window bounds at the moment the restart would be issued.
+func CanAutoReboot(op patchwire.Operation, res patchwire.Result, expectedAgentID string, now time.Time) bool {
+	if res.Status != "done" || !res.RestartPending || !op.AllowReboot || res.WindowOverrun {
+		return false
+	}
+	return ValidatePatchAuthorization(op, expectedAgentID, now) == nil
 }
 
 // RunPatchOperation executes one structured, authorized operation using fixed
@@ -61,7 +125,12 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 	if runner == nil {
 		runner = execRunner
 	}
-	res := patchwire.Result{OperationID: op.ID, AttemptID: op.AttemptID, Status: "failed", CompletedAt: time.Now().UTC()}
+	nowFn := opts.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	started := nowFn().UTC()
+	res := patchwire.Result{OperationID: op.ID, AttemptID: op.AttemptID, Status: "failed", CompletedAt: started}
 	fail := func(note string) patchwire.Result {
 		res.Note = note
 		res.Healthy = false
@@ -70,16 +139,24 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 	if strings.TrimSpace(op.ID) == "" {
 		return fail("operation id is required")
 	}
+	if err := ValidatePatchAuthorization(op, opts.ExpectedAgentID, started); err != nil {
+		return fail("patch authorization rejected: " + err.Error())
+	}
 	switch op.Manager {
 	case "apt":
-		return runDebian(ctx, runner, op, res)
+		res = runDebian(ctx, runner, op, res)
 	case "dnf":
-		return runRPM(ctx, runner, op, res)
+		res = runRPM(ctx, runner, op, res)
 	case "windows_update", "wusa":
-		return runWindows(ctx, runner, op, res)
+		res = runWindows(ctx, runner, op, res)
 	default:
 		return fail(fmt.Sprintf("unsupported managed patch manager %q", op.Manager))
 	}
+	res.CompletedAt = nowFn().UTC()
+	if PatchResultWindowOverrun(op, res.CompletedAt) {
+		res.WindowOverrun = true
+	}
+	return res
 }
 
 func appendOutput(res *patchwire.Result, parts ...string) {

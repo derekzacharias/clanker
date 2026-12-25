@@ -13,28 +13,48 @@ const (
 	KindRollback          = "rollback"
 )
 
+// AuthorizationStatusAuthorized is the only authorization status an agent
+// accepts for a managed patch operation.
+const AuthorizationStatusAuthorized = "authorized"
+
+// Authorization is the server-issued, attempt-scoped execution authority. It
+// binds the attempt, operation and endpoint to start-inclusive/end-exclusive
+// UTC maintenance bounds. Missing or malformed authorization fails closed.
+type Authorization struct {
+	AttemptID    string    `json:"attempt_id"`
+	OperationID  string    `json:"operation_id"`
+	AgentID      string    `json:"agent_id"`
+	Asset        string    `json:"asset"`
+	Status       string    `json:"status"`
+	WindowStart  time.Time `json:"window_start"`
+	WindowEnd    time.Time `json:"window_end"`
+	RebootPolicy string    `json:"reboot_policy,omitempty"`
+	AllowReboot  bool      `json:"allow_reboot"`
+}
+
 // Operation is one authorized, deterministic change for one endpoint.
 // AttemptID identifies the immutable execution attempt; Operation.ID remains
 // the stable operation identifier for API compatibility.
 type Operation struct {
-	ID               string `json:"id"`
-	AttemptID        string `json:"attempt_id,omitempty"`
-	AgentID          string `json:"agent_id"`
-	ActionID         string `json:"action_id,omitempty"`
-	Asset            string `json:"asset"`
-	Platform         string `json:"platform"` // debian | rhel | windows
-	Kind             string `json:"kind"`
-	Manager          string `json:"manager"` // apt | dnf | windows_update | wusa
-	PackageName      string `json:"package_name,omitempty"`
-	InstalledVersion string `json:"installed_version,omitempty"`
-	TargetVersion    string `json:"target_version,omitempty"`
-	TargetBuild      string `json:"target_build,omitempty"`
-	KB               string `json:"kb,omitempty"`
-	PreviousVersion  string `json:"previous_version,omitempty"`
-	RestartRequired  bool   `json:"restart_required,omitempty"`
-	AllowReboot      bool   `json:"allow_reboot,omitempty"`
-	Rollback         bool   `json:"rollback,omitempty"`
-	OriginalID       string `json:"original_operation_id,omitempty"`
+	ID               string         `json:"id"`
+	AttemptID        string         `json:"attempt_id,omitempty"`
+	Authorization    *Authorization `json:"authorization,omitempty"`
+	AgentID          string         `json:"agent_id"`
+	ActionID         string         `json:"action_id,omitempty"`
+	Asset            string         `json:"asset"`
+	Platform         string         `json:"platform"` // debian | rhel | windows
+	Kind             string         `json:"kind"`
+	Manager          string         `json:"manager"` // apt | dnf | windows_update | wusa
+	PackageName      string         `json:"package_name,omitempty"`
+	InstalledVersion string         `json:"installed_version,omitempty"`
+	TargetVersion    string         `json:"target_version,omitempty"`
+	TargetBuild      string         `json:"target_build,omitempty"`
+	KB               string         `json:"kb,omitempty"`
+	PreviousVersion  string         `json:"previous_version,omitempty"`
+	RestartRequired  bool           `json:"restart_required,omitempty"`
+	AllowReboot      bool           `json:"allow_reboot,omitempty"`
+	Rollback         bool           `json:"rollback,omitempty"`
+	OriginalID       string         `json:"original_operation_id,omitempty"`
 }
 
 // Result is what the endpoint reports after attempting an operation.
@@ -52,6 +72,7 @@ type Result struct {
 	BeforeBuild       string    `json:"before_build,omitempty"`
 	AfterBuild        string    `json:"after_build,omitempty"`
 	RestartPending    bool      `json:"restart_pending,omitempty"`
+	WindowOverrun     bool      `json:"window_overrun,omitempty"`
 	AlreadyApplied    bool      `json:"already_applied,omitempty"`
 	RollbackAttempted bool      `json:"rollback_attempted,omitempty"`
 	RollbackSucceeded bool      `json:"rollback_succeeded,omitempty"`

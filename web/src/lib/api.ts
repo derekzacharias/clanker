@@ -2338,6 +2338,7 @@ export interface PatchResult {
   before_build?: string;
   after_build?: string;
   restart_pending?: boolean;
+  window_overrun?: boolean;
   already_applied?: boolean;
   rollback_attempted?: boolean;
   rollback_succeeded?: boolean;
@@ -2381,6 +2382,7 @@ export interface PatchAttempt {
   after_build?: string;
   already_applied?: boolean;
   restart_pending?: boolean;
+  window_overrun?: boolean;
   outcome_at?: string;
   original_attempt_id?: string;
   legacy?: boolean;

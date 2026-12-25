@@ -74,6 +74,7 @@ function stateTone(state: string): string {
     case "verified":
       return "border-low/30 bg-low-soft text-low";
     case "failed":
+    case "missed_window":
     case "still_present":
       return "border-critical/30 bg-critical-soft text-critical";
     case "partially_verified":
@@ -384,7 +385,7 @@ export function PatchAutomationPanel({
   const campaignList = campaigns.data?.items ?? [];
   const visible = Boolean(managed?.enabled) || operations.length > 0 || campaignList.length > 0;
   if (!visible) return null;
-  const activeOps = operations.filter((o) => !["verified", "still_present", "rolled_back", "canceled"].includes(o.state));
+  const activeOps = operations.filter((o) => !["verified", "still_present", "rolled_back", "canceled", "missed_window", "failed"].includes(o.state));
   const recentCampaigns = campaignList.slice(0, 3);
   const policyText = managed?.enabled
     ? `Default window ${managed.policy?.window_minutes ?? 60} min · concurrency ${managed.policy?.max_concurrency ?? 1} · canary ${managed.policy?.canary_count ?? 1} · reboot ${managed.policy?.reboot_policy ?? "manual"}`

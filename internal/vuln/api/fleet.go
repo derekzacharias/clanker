@@ -17,6 +17,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 )
 
@@ -716,15 +717,22 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusServiceUnavailable, "patch_unavailable", "managed patch store is unavailable")
 					return
 				}
-				op, oerr := s.patchops.OperationForTask(ctx, task.ID)
+				op, oerr := s.patchops.AuthorizeClaim(ctx, task.ID, s.opts.Now())
 				if oerr != nil {
-					s.log.Warn("patch task operation lookup failed", "task", task.ID, "err", oerr)
-					writeError(w, http.StatusInternalServerError, "patch_payload_missing", "managed patch task has no operation")
+					if errors.Is(oerr, patchops.ErrAuthorizationInvalid) {
+						s.log.Warn("managed patch claim refused", "agent", ag.ID, "task", task.ID, "err", oerr)
+						continue
+					}
+					if errors.Is(oerr, patchops.ErrTaskStale) || errors.Is(oerr, patchops.ErrNotFound) {
+						s.log.Warn("managed patch claim stale", "agent", ag.ID, "task", task.ID, "err", oerr)
+						continue
+					}
+					s.log.Warn("patch task authorization failed", "task", task.ID, "err", oerr)
+					writeError(w, http.StatusInternalServerError, "patch_payload_missing", "managed patch task has no valid authorization")
 					return
 				}
 				wire := op.Wire()
 				task.Patch = &wire
-				_ = s.patchops.MarkRunning(ctx, task.ID)
 				s.log.Info("agent claimed managed patch task", "agent", ag.ID, "task", task.ID, "operation", op.ID)
 				writeJSON(w, http.StatusOK, map[string]any{"task": task})
 				return

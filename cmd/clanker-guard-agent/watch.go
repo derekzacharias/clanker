@@ -399,7 +399,7 @@ func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, confi
 			}
 		}
 	}()
-	res := agent.RunPatchOperation(ctx, op, agent.PatchOptions{})
+	res := agent.RunPatchOperation(ctx, op, agent.PatchOptions{ExpectedAgentID: cfg.AgentID})
 	res.OperationID, res.AttemptID, res.TaskID, res.Attempt = op.ID, op.AttemptID, task.ID, task.Attempts
 	if res.CompletedAt.IsZero() {
 		res.CompletedAt = time.Now().UTC()
@@ -424,9 +424,13 @@ func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, confi
 	agent.AppendLog("task %s: managed operation %s %s: %s", task.ID, op.ID, res.Status, res.Note)
 	fmt.Fprintf(os.Stderr, "task %s: managed operation %s %s\n", task.ID, op.ID, res.Status)
 	// Automatic reboot is off by default and only possible when the approved
-	// operation explicitly allowed it. The result is delivered before restarting.
-	if res.Status == "done" && res.RestartPending && op.AllowReboot {
+	// operation explicitly allowed it, the installer completed inside its window
+	// and the authorization is still valid at restart time. The result is always
+	// delivered before any restart decision.
+	if agent.CanAutoReboot(op, res, cfg.AgentID, time.Now().UTC()) {
 		rebootWithFixedCommand(ctx)
+	} else if res.Status == "done" && res.RestartPending && op.AllowReboot {
+		agent.AppendLog("task %s: automatic reboot withheld: approved window ended or authorization is invalid", task.ID)
 	}
 }
 
