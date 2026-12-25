@@ -108,6 +108,15 @@ type UpdateObservation struct {
 	CVEs                  []string  `json:"cves,omitempty"`
 	EligibleForDeployment bool      `json:"eligible_for_deployment"`
 	BlockedReason         string    `json:"blocked_reason,omitempty"`
+	// Effective disposition for this endpoint (pending when no decision applies
+	// or when the matching decision is expired/review-due).
+	DispositionState         string `json:"disposition_state,omitempty"`
+	DispositionRawState      string `json:"disposition_raw_state,omitempty"`
+	DispositionScopeType     string `json:"disposition_scope_type,omitempty"`
+	DispositionScopeValue    string `json:"disposition_scope_value,omitempty"`
+	DispositionReason        string `json:"disposition_reason,omitempty"`
+	DispositionExpired       bool   `json:"disposition_expired,omitempty"`
+	DispositionExpiredReason string `json:"disposition_expired_reason,omitempty"`
 }
 
 // UpdateSourceState is the latest per-endpoint/provider/source collection
@@ -173,6 +182,42 @@ type UpdateCatalogItem struct {
 	OperatingSystems        []string            `json:"operating_systems,omitempty"`
 	Deployable              bool                `json:"deployable"`
 	Observations            []UpdateObservation `json:"observations,omitempty"`
+	// Risk/workbench fields derived server-side from validated data. KEV comes
+	// from the synced KEV catalog, Deadline from open remediation due dates for
+	// matching CVEs/endpoints, ExpectedRestart from observed candidates, and
+	// Disposition from the persisted update disposition records. Absent data is
+	// omitted/false, never fabricated.
+	Kev             bool                     `json:"kev,omitempty"`
+	KevCVEs         []string                 `json:"kev_cves,omitempty"`
+	Deadline        *time.Time               `json:"deadline,omitempty"`
+	Overdue         bool                     `json:"overdue,omitempty"`
+	ExpectedRestart bool                     `json:"expected_restart,omitempty"`
+	Kind            string                   `json:"kind,omitempty"`
+	Disposition     UpdateDispositionSummary `json:"disposition"`
+}
+
+// UpdateDispositionSummary is the effective disposition shown for an update.
+// State is the effective state (pending when no record exists or when a
+// recorded decision is expired/review-due). RawState retains the stored state
+// so an expired approval remains distinguishable. Mixed marks endpoint-scoped
+// records that do not resolve to one state across affected endpoints.
+type UpdateDispositionSummary struct {
+	State          string     `json:"state"`
+	RawState       string     `json:"raw_state,omitempty"`
+	ScopeType      string     `json:"scope_type,omitempty"`
+	ScopeValue     string     `json:"scope_value,omitempty"`
+	Reason         string     `json:"reason,omitempty"`
+	Actor          string     `json:"actor,omitempty"`
+	PolicyRevision string     `json:"policy_revision,omitempty"`
+	ReviewAt       *time.Time `json:"review_at,omitempty"`
+	ExpiresAt      *time.Time `json:"expires_at,omitempty"`
+	UpdatedAt      *time.Time `json:"updated_at,omitempty"`
+	Version        int        `json:"version,omitempty"`
+	Explicit       bool       `json:"explicit"`
+	Expired        bool       `json:"expired,omitempty"`
+	ExpiredReason  string     `json:"expired_reason,omitempty"`
+	Mixed          bool       `json:"mixed,omitempty"`
+	EndpointScoped int        `json:"endpoint_scoped,omitempty"`
 }
 
 // NormalizeUpdateRevision returns the effective revision text from either the

@@ -18,12 +18,14 @@ const Settings = lazy(() => import("./pages/Settings"));
 const Account = lazy(() => import("./pages/Account"));
 const FixVerify = lazy(() => import("./pages/FixVerify"));
 const Fleet = lazy(() => import("./pages/Fleet"));
+const Updates = lazy(() => import("./pages/Updates"));
 
 function Routes() {
   const pathname = usePathname();
 
   if (pathname === "/" || pathname === "") return <Overview />;
   if (pathname === "/assets") return <Assets />;
+  if (pathname === "/updates") return <Updates />;
   const asset = matchRoute("/assets/:host", pathname);
   if (asset) return <AssetDetail host={asset.host} />;
   if (pathname === "/vulnerabilities") return <Vulnerabilities />;

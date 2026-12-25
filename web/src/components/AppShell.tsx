@@ -4,6 +4,7 @@ import {
   Menu,
   Moon,
   Network,
+  Package,
   Plus,
   Radar,
   Search,
@@ -34,6 +35,7 @@ import { useAppVersion } from "../lib/version";
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
   { to: "/assets", label: "Assets", icon: Server },
+  { to: "/updates", label: "Updates", icon: Package },
   { to: "/scans", label: "Scans", icon: Radar },
   { to: "/vulnerabilities", label: "Findings", icon: ShieldAlert },
   { to: "/remediation", label: "Remediation", icon: Wrench },

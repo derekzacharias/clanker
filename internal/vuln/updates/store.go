@@ -164,6 +164,29 @@ CREATE TABLE IF NOT EXISTS update_observation_history (
   UNIQUE(catalog_id, endpoint_id, report_id, source)
 );
 CREATE INDEX IF NOT EXISTS idx_update_obs_history_endpoint ON update_observation_history(endpoint_id, observed_at DESC);
+CREATE TABLE IF NOT EXISTS update_dispositions (
+  id TEXT PRIMARY KEY,
+  catalog_id TEXT NOT NULL,
+  identity_key TEXT NOT NULL,
+  provider TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  update_id TEXT NOT NULL DEFAULT '',
+  revision TEXT NOT NULL DEFAULT '',
+  scope_type TEXT NOT NULL,
+  scope_value TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,
+  reason TEXT NOT NULL DEFAULT '',
+  actor TEXT NOT NULL DEFAULT '',
+  policy_revision TEXT NOT NULL DEFAULT '',
+  review_at TEXT NOT NULL DEFAULT '',
+  expires_at TEXT NOT NULL DEFAULT '',
+  version INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(identity_key, scope_type, scope_value)
+);
+CREATE INDEX IF NOT EXISTS idx_update_dispositions_identity ON update_dispositions(identity_key, scope_type);
+CREATE INDEX IF NOT EXISTS idx_update_dispositions_catalog ON update_dispositions(catalog_id);
 `
 
 type Store struct {
@@ -1012,8 +1035,9 @@ func buildCatalogQuery(f CatalogFilter) (where string, args []any, obsWhere stri
 	}
 	for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(f.Query))) {
 		pat := "%" + tok + "%"
-		catClauses = append(catClauses, `lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.kbs_json || ' ' || uc.product || ' ' || uc.build || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?`)
-		args = append(args, pat)
+		catClauses = append(catClauses, `(lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.kbs_json || ' ' || uc.product || ' ' || uc.build || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?
+			OR EXISTS (SELECT 1 FROM update_endpoint_observations oh WHERE oh.catalog_id = uc.id AND (lower(oh.host) LIKE ? OR lower(oh.agent_id) LIKE ?)))`)
+		args = append(args, pat, pat, pat)
 	}
 	if v := strings.TrimSpace(f.OS); v != "" {
 		pat := "%" + strings.ToLower(v) + "%"
@@ -1224,8 +1248,9 @@ func buildJoinedCatalogWhere(f CatalogFilter) (string, []any) {
 	}
 	for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(f.Query))) {
 		pat := "%" + tok + "%"
-		clauses = append(clauses, `lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.kbs_json || ' ' || uc.product || ' ' || uc.build || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?`)
-		args = append(args, pat)
+		clauses = append(clauses, `(lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.kbs_json || ' ' || uc.product || ' ' || uc.build || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?
+			OR lower(o.host) LIKE ? OR lower(o.agent_id) LIKE ?)`)
+		args = append(args, pat, pat, pat)
 	}
 	if v := strings.TrimSpace(f.OS); v != "" {
 		pat := "%" + strings.ToLower(v) + "%"

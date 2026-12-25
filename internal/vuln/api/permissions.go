@@ -47,6 +47,11 @@ func requiredPermission(r *http.Request) auth.Permission {
 		// Approval, cancellation, retry, rollback and campaign creation are
 		// administrator actions. Read routes are handled above.
 		return auth.PermAdmin
+	case strings.HasPrefix(path, "/api/updates/") && (strings.HasSuffix(path, "/disposition") || path == "/api/updates/dispositions/bulk"):
+		// Persisting an update disposition (approve/hold/decline/pending) uses
+		// the existing administrator write baseline. It is not execution
+		// authorization and never creates patch tasks; read routes are handled above.
+		return auth.PermAdmin
 	case path == "/api/remediation/policy":
 		// SLA and routing policy changes affect the whole fleet.
 		return auth.PermAdmin

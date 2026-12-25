@@ -829,6 +829,13 @@ export interface UpdateObservation {
   cves?: string[];
   eligible_for_deployment: boolean;
   blocked_reason?: string;
+  disposition_state?: string;
+  disposition_raw_state?: string;
+  disposition_scope_type?: string;
+  disposition_scope_value?: string;
+  disposition_reason?: string;
+  disposition_expired?: boolean;
+  disposition_expired_reason?: string;
 }
 
 export interface UpdateCatalogItem {
@@ -867,6 +874,104 @@ export interface UpdateCatalogItem {
   operating_systems?: string[];
   deployable: boolean;
   observations?: UpdateObservation[];
+  kev?: boolean;
+  kev_cves?: string[];
+  deadline?: string;
+  overdue?: boolean;
+  expected_restart?: boolean;
+  kind?: string;
+  disposition: UpdateDispositionSummary;
+}
+
+export interface UpdateDispositionSummary {
+  state: string;
+  raw_state?: string;
+  scope_type?: string;
+  scope_value?: string;
+  reason?: string;
+  actor?: string;
+  policy_revision?: string;
+  review_at?: string;
+  expires_at?: string;
+  updated_at?: string;
+  version?: number;
+  explicit?: boolean;
+  expired?: boolean;
+  expired_reason?: string;
+  mixed?: boolean;
+  endpoint_scoped?: number;
+}
+
+export interface UpdateDisposition {
+  id: string;
+  catalog_id: string;
+  identity_key: string;
+  provider?: string;
+  platform?: string;
+  update_id?: string;
+  revision?: string;
+  scope_type: string;
+  scope_value?: string;
+  state: string;
+  reason?: string;
+  actor?: string;
+  policy_revision: string;
+  review_at?: string;
+  expires_at?: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  effective_state: string;
+  expired?: boolean;
+  expired_reason?: string;
+}
+
+export interface UpdateDispositionResponse {
+  disposition: UpdateDisposition;
+  created: boolean;
+  unchanged: boolean;
+  tasks_created: number;
+  approval_is_not_deployment_authorization: boolean;
+}
+
+export interface UpdateDispositionBulkResponse {
+  total: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  tasks_created: number;
+  results: { update_id: string; disposition?: UpdateDisposition; created: boolean; unchanged: boolean; error?: string }[];
+}
+
+export interface UpdateDetailResponse extends UpdateCatalogItem {
+  item: UpdateCatalogItem;
+  dispositions?: UpdateDisposition[];
+  sources?: UpdateSourceState[];
+}
+
+export interface UpdateDispositionInput {
+  state: "pending" | "approved" | "held" | "declined";
+  scope: { type: "global" | "platform" | "endpoint"; value?: string };
+  reason?: string;
+  review_at?: string;
+  expires_at?: string;
+  expected_version?: number;
+}
+
+export interface UpdateDispositionBulkInput extends UpdateDispositionInput {
+  mode: "explicit_ids" | "all_matching";
+  update_ids?: string[];
+  exclude_ids?: string[];
+  criteria?: Record<string, string | number | boolean | undefined>;
+}
+
+export interface EndpointOption {
+  id: string;
+  host: string;
+  lifecycle: string;
+  type: string;
+  connectivity?: string;
+  patch_status?: string;
 }
 
 export interface UpdateCatalogListResponse {
@@ -883,8 +988,27 @@ export interface UpdateCatalogListResponse {
     by_severity: Record<string, number>;
     by_state: Record<string, number>;
     by_source_status: Record<string, number>;
+    kev?: number;
+    critical?: number;
+    overdue?: number;
+    reboot_required?: number;
+    with_cves?: number;
+    non_security?: number;
+    pending_approval?: number;
+    approved?: number;
+    held?: number;
+    declined?: number;
+    mixed?: number;
+    critical_or_kev?: number;
+    by_disposition?: Record<string, number>;
+    by_platform?: Record<string, number>;
+    by_vendor?: Record<string, number>;
+    by_classification?: Record<string, number>;
+    by_kind?: Record<string, number>;
   };
+  filters?: Record<string, unknown>;
   generated: string;
+  generated_at?: string;
 }
 
 export interface EndpointUpdatesResponse {
@@ -1596,7 +1720,23 @@ export const api = {
 
   updates: (params?: Record<string, string | number | boolean | undefined>) =>
     request<UpdateCatalogListResponse>(`/api/updates${qs(params ?? {})}`),
-  update: (id: string) => request<UpdateCatalogItem & { item: UpdateCatalogItem }>(`/api/updates/${encodeURIComponent(id)}`),
+  update: (id: string) => request<UpdateDetailResponse>(`/api/updates/${encodeURIComponent(id)}`),
+  updateDispositions: (id: string) =>
+    request<{ update_id: string; disposition: UpdateDispositionSummary; items: UpdateDisposition[] }>(
+      `/api/update-dispositions/${encodeURIComponent(id)}`,
+    ),
+  setUpdateDisposition: (id: string, body: UpdateDispositionInput) =>
+    request<UpdateDispositionResponse>(`/api/updates/${encodeURIComponent(id)}/disposition`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  bulkUpdateDispositions: (body: UpdateDispositionBulkInput) =>
+    request<UpdateDispositionBulkResponse>("/api/updates/dispositions/bulk", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  endpoints: (params?: Record<string, string | number | boolean | undefined>) =>
+    request<{ items: EndpointOption[]; total: number }>(`/api/endpoints${qs(params ?? {})}`),
   endpointUpdates: (asset: string, params?: Record<string, string | number | boolean | undefined>) =>
     request<EndpointUpdatesResponse>(`/api/updates/endpoints/${encodeURIComponent(asset)}${qs(params ?? {})}`),
   requestAgentUpdateRefresh: (agentId: string, force = false) =>

@@ -248,10 +248,33 @@ paths:
         "409": { description: Managed execution disabled/unsupported or endpoint not opted in }
   /api/updates:
     get:
-      summary: Deduplicated offered updates across endpoints with accurate paginated totals, aggregate counts and filters (q, os, platform, vendor, classification, severity, source, group, state, source_status, page, page_size)
+      summary: Updates workbench list grouped by stable update identity (offered by default) with server-side search/filter/counts/sort and disposition summaries
+      description: >
+        Supported query parameters: q (KB, package, vendor, CVE, host, title),
+        os, platform, vendor, classification, severity, source, group, state
+        (offered default, all, hidden, excluded, installed, superseded), source_status,
+        disposition (pending/pending_approval, approved, held, declined, mixed, any),
+        kind (os/app), critical_kev, kev, overdue, reboot_required, has_cves,
+        sort (risk default, severity, endpoints, published, title, updated,
+        update_id), order (asc/desc), page, page_size (max 100). Each item
+        includes server-enriched kev/kev_cves, deadline/overdue from open
+        remediation due dates, expected_restart, kind and disposition summary.
+        Counts cover the full filtered set independent of pagination.
       responses:
-        "200": { description: "UpdateCatalogListResponse (items, total, page, page_size, pages, counts, generated); default state=offered" }
-        "400": { description: Invalid pagination }
+        "200": { description: "UpdateWorkbenchListResponse (items, total, page, page_size, pages, counts including KEV/overdue/disposition/kind maps, filters, generated); default state=offered" }
+        "400": { description: Invalid pagination or filter }
+  /api/updates/dispositions/bulk:
+    post:
+      summary: Record one update disposition (pending/approved/held/declined) for explicit unique update IDs or all matching workbench criteria/exclusions (admin only)
+      description: >
+        Read-only approval disposition baseline. Approval never creates a patch
+        task, campaign or endpoint operation and is not deployment authorization.
+        Validation is performed for every target before mutation; group scope is
+        unavailable until Prompt 26. Duplicate identical mutations are idempotent.
+      responses:
+        "200": { description: "UpdateDispositionBulkResponse (total, created, updated, unchanged, results, tasks_created=0)" }
+        "400": { description: "invalid_request, invalid_selection_mode, empty_selection, duplicate_update_id, invalid_update_id, invalid_scope, scope_mismatch, group_scope_unavailable, endpoint_not_found, endpoint_not_affected, reason_required, invalid_disposition or bulk_validation_failed" }
+        "404": { description: update_not_found with unknown_ids for explicit IDs }
   /api/updates/refresh:
     post:
       summary: Request read-only update refresh tasks for capable active agents (agent_ids, asset, group, force); never creates install/patch tasks
@@ -277,8 +300,41 @@ paths:
   /api/updates/{id}:
     get:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Update catalog item with all endpoint observations, CVE linkage, source statuses and supersedence evidence
-      responses: { "200": { description: "UpdateCatalogItem plus nested item alias" }, "404": { description: Update not found } }
+      summary: Update detail with endpoint observations (including per-endpoint eligibility and effective disposition), sources, dispositions, CVE/KEV/deadline, reboot impact and technical metadata
+      responses: { "200": { description: "UpdateDetailResponse (UpdateCatalogItem plus nested item alias, dispositions and sources)" }, "404": { description: Update not found } }
+  /api/update-dispositions/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Stored disposition records and effective summary for one exact update revision (read permission)
+      responses: { "200": { description: UpdateDispositionsListResponse }, "404": { description: Update not found } }
+  /api/updates/{id}/disposition:
+    put:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Persist one pending/approved/held/declined update disposition scoped to global, platform or endpoint (administrator only; never creates tasks)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state, scope]
+              properties:
+                state: { type: string, enum: [pending, approved, held, declined] }
+                scope:
+                  type: object
+                  required: [type]
+                  properties:
+                    type: { type: string, enum: [global, platform, endpoint] }
+                    value: { type: string }
+                reason: { type: string, maxLength: 500 }
+                review_at: { type: string, format: date-time }
+                expires_at: { type: string, format: date-time }
+                expected_version: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: "UpdateDispositionResponse (disposition, created, unchanged, tasks_created=0, approval_is_not_deployment_authorization=true)" }
+        "400": { description: "invalid_request, invalid_disposition, invalid_disposition_time, invalid_scope, scope_mismatch, group_scope_unavailable, endpoint_not_found, endpoint_not_affected or reason_required" }
+        "404": { description: update_not_found }
+        "409": { description: disposition_conflict (expected_version mismatch) }
   /api/agents/{id}/update-refresh:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]

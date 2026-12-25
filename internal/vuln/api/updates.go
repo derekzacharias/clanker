@@ -37,34 +37,14 @@ func parseUpdatePagination(r *http.Request, defSize, maxSize int) (int, int, err
 }
 
 func (s *Server) handleUpdatesList(w http.ResponseWriter, r *http.Request) {
-	if s.updates == nil {
-		writeError(w, http.StatusServiceUnavailable, "updates_unavailable", "update domain store is unavailable")
-		return
-	}
-	page, size, err := parseUpdatePagination(r, 20, 100)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_pagination", err.Error())
-		return
-	}
-	q := r.URL.Query()
-	result, err := s.updates.ListCatalog(r.Context(), updates.CatalogFilter{
-		Query: strings.TrimSpace(q.Get("q")), OS: strings.TrimSpace(q.Get("os")),
-		Platform: strings.TrimSpace(q.Get("platform")), Vendor: strings.TrimSpace(q.Get("vendor")),
-		Classification: strings.TrimSpace(q.Get("classification")), Severity: strings.TrimSpace(q.Get("severity")),
-		Source: strings.TrimSpace(q.Get("source")), Group: strings.TrimSpace(q.Get("group")),
-		State: strings.TrimSpace(q.Get("state")), SourceStatus: strings.TrimSpace(q.Get("source_status")),
-		Page: page, PageSize: size,
-	})
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "updates_error", err.Error())
-		return
-	}
-	writeJSON(w, http.StatusOK, result)
+	s.handleUpdatesWorkbenchList(w, r)
 }
 
 type updateDetailResponse struct {
 	model.UpdateCatalogItem
-	Item model.UpdateCatalogItem `json:"item"`
+	Item         model.UpdateCatalogItem   `json:"item"`
+	Dispositions []updates.Disposition     `json:"dispositions,omitempty"`
+	Sources      []model.UpdateSourceState `json:"sources,omitempty"`
 }
 
 func (s *Server) handleUpdateDetail(w http.ResponseWriter, r *http.Request) {
@@ -81,7 +61,12 @@ func (s *Server) handleUpdateDetail(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "updates_error", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, updateDetailResponse{UpdateCatalogItem: item, Item: item})
+	dispositions, sources, derr := s.enrichUpdateDetailData(r.Context(), &item)
+	if derr != nil {
+		writeError(w, http.StatusInternalServerError, "updates_error", derr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, updateDetailResponse{UpdateCatalogItem: item, Item: item, Dispositions: dispositions, Sources: sources})
 }
 
 func (s *Server) handleEndpointUpdates(w http.ResponseWriter, r *http.Request) {

@@ -501,8 +501,11 @@ func (s *Server) routes() {
 
 	// Normalized available-update domain and read-only refresh requests.
 	s.mux.HandleFunc("GET /api/updates", s.handleUpdatesList)
+	s.mux.HandleFunc("POST /api/updates/dispositions/bulk", s.handleUpdateDispositionBulk)
 	s.mux.HandleFunc("GET /api/updates/endpoints/{asset}", s.handleEndpointUpdates)
 	s.mux.HandleFunc("GET /api/updates/{id}", s.handleUpdateDetail)
+	s.mux.HandleFunc("GET /api/update-dispositions/{id}", s.handleUpdateDispositionsGet)
+	s.mux.HandleFunc("PUT /api/updates/{id}/disposition", s.handleUpdateDispositionSet)
 	s.mux.HandleFunc("POST /api/updates/refresh", s.handleUpdatesRefresh)
 	s.mux.HandleFunc("POST /api/agents/{id}/update-refresh", s.handleAgentUpdateRefresh)
 	s.mux.HandleFunc("GET /api/assets/{host}/updates", s.handleEndpointUpdates)

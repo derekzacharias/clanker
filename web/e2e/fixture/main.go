@@ -20,7 +20,9 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
+	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
+	"github.com/bgdnvk/clanker/internal/vuln/updates"
 )
 
 func main() {
@@ -219,6 +221,130 @@ func build(path string) error {
 		if _, err := trendStore.Record(ctx, in); err != nil {
 			return fmt.Errorf("fixture trend %s: %w", rep.ReportID, err)
 		}
+	}
+	if err := seedFixtureUpdates(ctx, store, now); err != nil {
+		return fmt.Errorf("fixture updates: %w", err)
+	}
+	return nil
+}
+
+// fixtureUpdateCandidate builds one deterministic offered-update candidate.
+func fixtureUpdateCandidate(updateID, version, severity string, restart bool, cves []string, classifications []string) model.UpdateCandidate {
+	if len(classifications) == 0 {
+		classifications = []string{"Security Updates"}
+	}
+	return model.UpdateCandidate{
+		UpdateID: updateID, Revision: version, PackageName: updateID, Architecture: "amd64",
+		TargetVersion: version, OfferedVersion: version, InstalledVersion: "1.0",
+		Title: "Update " + updateID + " to " + version, Vendor: "Ubuntu",
+		Classifications: classifications, Severity: severity, CVEs: cves, Source: "ubuntu-main",
+		State: model.UpdateStateOffered, Applicability: "eligible", ExpectedRestart: restart,
+	}
+}
+
+func fixtureApplyUpdate(store *updates.Store, host, reportID, source, status string, at time.Time, candidates ...model.UpdateCandidate) error {
+	freshness := "fresh"
+	switch status {
+	case model.UpdateSourceStale:
+		freshness = "stale"
+	case model.UpdateSourcePartial:
+		freshness = "partial"
+	case model.UpdateSourceUnknown:
+		freshness = "unknown"
+	}
+	snap := model.UpdateSnapshot{
+		Provider: "apt", Platform: "debian", Source: source, SourceKind: "native",
+		Status: status, Freshness: freshness, CollectedAt: at,
+		Product: "Ubuntu 24.04 LTS", Build: "24.04", Architecture: "amd64", Candidates: candidates,
+	}
+	rep := model.Report{
+		SchemaVersion: "1", ReportID: reportID,
+		Metadata: model.ScanMetadata{
+			ToolVersion: "fixture", StartedAt: at.Add(-time.Minute), FinishedAt: &at,
+			Mode: "update_refresh", Host: host,
+		},
+		UpdateObservations: []model.UpdateSnapshot{snap},
+	}
+	rec := model.RunRecord{
+		ID: reportID, Host: host, StartedAt: at.Add(-time.Minute), FinishedAt: at,
+		Mode: "update_refresh", ToolVersion: "fixture",
+	}
+	return store.ApplyReport(context.Background(), rep, rec)
+}
+
+func seedFixtureUpdates(ctx context.Context, store *intel.Store, now time.Time) error {
+	updateStore, err := updates.New(store.DB())
+	if err != nil {
+		return err
+	}
+	if _, err := remediate.New(store.DB()); err != nil {
+		return err
+	}
+	at := now.Add(-2 * time.Hour)
+	// One critical KEV update affecting 300 endpoints, with two mapped CVEs grouped
+	// under the stable update identity.
+	openssl := fixtureUpdateCandidate("openssl", "1:3.0.13-1ubuntu3.9", "critical", true,
+		[]string{"CVE-2026-0001", "CVE-2026-0002"}, []string{"Security Updates"})
+	for i := 0; i < 300; i++ {
+		host := fmt.Sprintf("fixture-bulk-%03d", i)
+		if err := fixtureApplyUpdate(updateStore, host, fmt.Sprintf("FIX-UPD-BULK-%03d", i), "ubuntu-main",
+			model.UpdateSourceFreshComplete, at, openssl); err != nil {
+			return err
+		}
+	}
+	// CVE-less non-security update with one stale endpoint observation.
+	curl := fixtureUpdateCandidate("curl", "8.5.0-2ubuntu10.6", "unknown", false, nil, []string{"Updates"})
+	if err := fixtureApplyUpdate(updateStore, "openclaw", "FIX-UPD-CURL-OPENCLAW", "ubuntu-updates",
+		model.UpdateSourceFreshComplete, at, curl); err != nil {
+		return err
+	}
+	if err := fixtureApplyUpdate(updateStore, "guard-desktop", "FIX-UPD-CURL-DESKTOP", "ubuntu-updates",
+		model.UpdateSourceFreshComplete, at, curl); err != nil {
+		return err
+	}
+	if err := fixtureApplyUpdate(updateStore, "fixture-bulk-001", "FIX-UPD-CURL-STALE", "ubuntu-updates",
+		model.UpdateSourceStale, at, curl); err != nil {
+		return err
+	}
+	// High update with an overdue open remediation deadline for CVE-2026-0003.
+	bash := fixtureUpdateCandidate("bash", "5.2-2ubuntu1.1", "high", false,
+		[]string{"CVE-2026-0003"}, []string{"Security Updates"})
+	for i, host := range []string{"openclaw", "guard-desktop"} {
+		if err := fixtureApplyUpdate(updateStore, host, fmt.Sprintf("FIX-UPD-BASH-%d", i), "ubuntu-main",
+			model.UpdateSourceFreshComplete, at, bash); err != nil {
+			return err
+		}
+	}
+	if _, err := store.DB().ExecContext(ctx, `INSERT INTO remediation_items
+		(id, asset, finding_key, vulnerability_id, product, installed_version, ecosystem, severity, state,
+		 priority, due_at, fixed_version, remediation, report_id, first_seen, last_seen, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		"REM-FIXTURE-BASH", "openclaw", "FIX-CVE-2026-0003", "CVE-2026-0003", "bash", "5.2-1",
+		"Ubuntu:24.04:LTS", "high", "in_progress", "high", now.Add(-24*time.Hour).UTC().Format(time.RFC3339),
+		"5.2-2ubuntu1.1", "Upgrade bash to 5.2-2ubuntu1.1", "FIX-UPD-BASH-0",
+		now.Add(-48*time.Hour).UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339), now.UTC().Format(time.RFC3339)); err != nil {
+		return err
+	}
+	// Unknown-evidence update: an observation with source status unknown remains
+	// visible and is never shown as eligible.
+	unknown := fixtureUpdateCandidate("unknown-evidence-pkg", "4.0-1", "unknown", false, nil,
+		[]string{"Updates"})
+	if err := fixtureApplyUpdate(updateStore, "guard-desktop", "FIX-UPD-UNKNOWN-EVIDENCE", "fixture-unknown",
+		model.UpdateSourceUnknown, at, unknown); err != nil {
+		return err
+	}
+	// 26 additional security updates so the default 25-row page has a second page
+	// for select-all-matching across pages tests.
+	extras := make([]model.UpdateCandidate, 0, 26)
+	for i := 0; i < 26; i++ {
+		sev := []string{"high", "medium", "low"}[i%3]
+		extras = append(extras, fixtureUpdateCandidate(
+			fmt.Sprintf("fixture-pkg-%02d", i), fmt.Sprintf("1.0.%d-1", i), sev, i%4 == 0,
+			[]string{fmt.Sprintf("CVE-2026-1%03d", i)}, []string{"Security Updates"}))
+	}
+	if err := fixtureApplyUpdate(updateStore, "openclaw", "FIX-UPD-EXTRAS", "fixture-extra",
+		model.UpdateSourceFreshComplete, at, extras...); err != nil {
+		return err
 	}
 	return nil
 }
