@@ -238,6 +238,7 @@ type Status struct {
 	Version         string `json:"version,omitempty"`
 	OS              string `json:"os,omitempty"`
 	ManagedPatching bool   `json:"managed_patching,omitempty"`
+	BootID          string `json:"boot_id,omitempty"`
 }
 
 // Ack is the server's answer to an ingested report.
@@ -295,6 +296,9 @@ func (c *Client) Enroll(ctx context.Context, enrollToken, host, osName, version 
 
 // Checkin records what the agent is doing.
 func (c *Client) Checkin(ctx context.Context, st Status) error {
+	if strings.TrimSpace(st.BootID) == "" {
+		st.BootID = HostBootID()
+	}
 	return c.post(ctx, "/api/agents/checkin", st, nil, nil)
 }
 

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
@@ -41,7 +42,7 @@ func (s *Server) processReportDerivationLocked(ctx context.Context, reportID, sn
 	} else if status == "done" {
 		return nil
 	}
-	_, rep, err := s.store.AssessmentByID(ctx, reportID)
+	rec, rep, err := s.store.AssessmentByID(ctx, reportID)
 	if errors.Is(err, intel.ErrNoAssessment) {
 		// Retention pruned the report: there is nothing left to derive.
 		_ = s.store.MarkReportDerivationDone(ctx, reportID)
@@ -49,6 +50,16 @@ func (s *Server) processReportDerivationLocked(ctx context.Context, reportID, sn
 	}
 	if err != nil {
 		return s.failDerivation(ctx, reportID, err)
+	}
+	// Trusted task provenance comes from the authenticated receipt, not report body.
+	if strings.TrimSpace(rep.Metadata.TaskID) == "" {
+		rep.Metadata.TaskID = rec.TaskID
+	}
+	if rep.Metadata.TaskAttempt == 0 {
+		rep.Metadata.TaskAttempt = rec.Attempt
+	}
+	if rep.Metadata.Sequence == 0 {
+		rep.Metadata.Sequence = rec.Sequence
 	}
 	// Refresh host in the outbox if it was created from a legacy row.
 	if rep.Metadata.Host != "" {

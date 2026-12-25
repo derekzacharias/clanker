@@ -631,21 +631,51 @@ func (s *Server) handleRemediationVerify(w http.ResponseWriter, r *http.Request)
 	// depends on. A scoped report may be incomplete as a whole and still
 	// support this item's conclusion (or be complete overall and miss this
 	// scope); choose the item's scope and ask the report for its verdict.
-	if _, vrep, verr := s.store.AssessmentByID(r.Context(), rec.ID); verr != nil {
+	vrepRec, vrep, verr := s.store.AssessmentByID(r.Context(), rec.ID)
+	if verr != nil {
 		writeError(w, http.StatusConflict, "verification_report_unreadable", verr.Error())
 		return
-	} else {
-		scope := model.EvidenceScope(item.EvidenceScope)
-		if scope == "" || scope == model.EvidenceScopeUnknown {
-			scope = model.EvidenceScopeFromItem(item.Ecosystem, item.Category)
+	}
+	scope := model.EvidenceScope(item.EvidenceScope)
+	if scope == "" || scope == model.EvidenceScopeUnknown {
+		scope = model.EvidenceScopeFromItem(item.Ecosystem, item.Category)
+	}
+	if ok, reasons := vrep.Metadata.ScopeVerdict(scope); !ok {
+		detail := "the assessment that would verify this fix does not declare complete " + string(scope) + " evidence; run a complete scan"
+		if len(reasons) > 0 {
+			detail += " (" + strings.Join(reasons, "; ") + ")"
 		}
-		if ok, reasons := vrep.Metadata.ScopeVerdict(scope); !ok {
-			detail := "the assessment that would verify this fix does not declare complete " + string(scope) + " evidence; run a complete scan"
-			if len(reasons) > 0 {
-				detail += " (" + strings.Join(reasons, "; ") + ")"
+		writeError(w, http.StatusConflict, "verification_report_incomplete", detail)
+		return
+	}
+	// Enforce the same causal freshness/attempt/boot rules as automated
+	// verification when this item belongs to an action.
+	if actionID := strings.TrimSpace(item.VerificationActionID); actionID != "" {
+		action, aerr := s.remediate.GetAction(r.Context(), actionID)
+		if aerr == nil {
+			if action.LegacyAmbiguous {
+				writeError(w, http.StatusConflict, "verification_evidence_invalid", "legacy ambiguous action association requires reconciliation")
+				return
 			}
-			writeError(w, http.StatusConflict, "verification_report_incomplete", detail)
-			return
+			if action.BootRequired {
+				if strings.TrimSpace(vrep.Metadata.BootID) == "" || strings.TrimSpace(action.BootMarker) == "" ||
+					strings.EqualFold(strings.TrimSpace(vrep.Metadata.BootID), strings.TrimSpace(action.BootMarker)) {
+					writeError(w, http.StatusConflict, "verification_boot_required", "a changed boot marker and post-boot assessment are required before this fix can be verified")
+					return
+				}
+			}
+			if strings.TrimSpace(action.VerificationTaskID) != "" {
+				if strings.TrimSpace(vrepRec.TaskID) != strings.TrimSpace(action.VerificationTaskID) || vrepRec.Attempt <= 0 {
+					writeError(w, http.StatusConflict, "verification_task_mismatch", "assessment was not produced by the queued verification scan for this attempt")
+					return
+				}
+			} else if !action.BootRequired && !action.AppliedAt.IsZero() {
+				if vrep.Metadata.StartedAt.IsZero() || vrep.Metadata.StartedAt.Before(action.AppliedAt) ||
+					(vrep.Metadata.FinishedAt != nil && vrep.Metadata.FinishedAt.Before(action.AppliedAt)) {
+					writeError(w, http.StatusConflict, "verification_report_older", "assessment was collected before the fix was recorded; run a fresh scan")
+					return
+				}
+			}
 		}
 	}
 	updated, err := s.remediate.MarkVerifiedWithReceipt(r.Context(), item.ID, rec.ID, "manual", s.actorName(r))

@@ -56,6 +56,15 @@ type PatchOptions struct {
 	ExpectedAgentID string
 }
 
+// HostBootID returns the current boot session marker when the OS exposes one.
+func HostBootID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
 // ValidatePatchAuthorization enforces the attempt-scoped, start-inclusive and
 // end-exclusive UTC maintenance bounds. Missing, malformed, mismatched or
 // expired authorization fails closed before any installer or reboot runs.
@@ -130,7 +139,7 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 		nowFn = time.Now
 	}
 	started := nowFn().UTC()
-	res := patchwire.Result{OperationID: op.ID, AttemptID: op.AttemptID, Status: "failed", CompletedAt: started}
+	res := patchwire.Result{OperationID: op.ID, AttemptID: op.AttemptID, Status: "failed", StartedAt: started, CompletedAt: started, BootID: HostBootID()}
 	fail := func(note string) patchwire.Result {
 		res.Note = note
 		res.Healthy = false

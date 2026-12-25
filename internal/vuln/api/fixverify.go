@@ -662,6 +662,9 @@ func (s *Server) handleFixVerifyRescan(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if s.remediate != nil {
+		_, _ = s.remediate.BindPendingManualVerificationTask(r.Context(), asset, task.ID)
+	}
 	s.audit(r, "fixverify.rescan", asset, fmt.Sprintf("agent=%s task=%s created=%t", ag.ID, task.ID, created))
 	writeJSON(w, http.StatusOK, map[string]any{"asset": asset, "agent_id": ag.ID, "task": task, "created": created})
 }

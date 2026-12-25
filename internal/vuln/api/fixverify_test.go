@@ -265,9 +265,14 @@ func TestFixVerifyApplyRecordsExpectationThenAssessmentVerifies(t *testing.T) {
 		t.Fatalf("duplicate rescan created new work: %+v", rescan2)
 	}
 
-	// Next complete assessment no longer reports the findings: auto-verified.
+	// Next complete assessment, produced by the queued rescan task, no longer
+	// reports the findings: auto-verified.
 	later := time.Now().UTC().Add(-time.Hour)
-	postFixReport(t, srv, token, fixReport("SCAN-FV-3", "web01", later, []model.Finding{
+	scanTask := claimAgentTask(t, srv, token)
+	if scanTask.ID == "" || scanTask.Kind != "scan" {
+		t.Fatalf("rescan task claim = %+v", scanTask)
+	}
+	uploadTaskReport(t, srv, token, scanTask.ID, scanTask.Attempt, fixReport("SCAN-FV-3", "web01", later, []model.Finding{
 		packageFinding("web01", "curl", "8.0", "8.1", "CVE-2026-9999", "low"),
 	}, scopes))
 

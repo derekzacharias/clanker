@@ -65,6 +65,8 @@ type Result struct {
 	Attempt           int       `json:"attempt,omitempty"`
 	Status            string    `json:"status"` // done | failed
 	Stage             string    `json:"stage,omitempty"`
+	StartedAt         time.Time `json:"started_at,omitempty"`
+	BootID            string    `json:"boot_id,omitempty"`
 	Note              string    `json:"note,omitempty"`
 	Healthy           bool      `json:"healthy"`
 	BeforeVersion     string    `json:"before_version,omitempty"`

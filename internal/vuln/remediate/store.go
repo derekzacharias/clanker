@@ -101,6 +101,11 @@ CREATE TABLE IF NOT EXISTS remediation_actions (
   id                   TEXT PRIMARY KEY,
   attempt_id           TEXT NOT NULL DEFAULT '',
   legacy_ambiguous     INTEGER NOT NULL DEFAULT 0,
+  verification_task_id TEXT NOT NULL DEFAULT '',
+  boot_required        INTEGER NOT NULL DEFAULT 0,
+  boot_marker          TEXT NOT NULL DEFAULT '',
+  installer_started_at TEXT,
+  installer_finished_at TEXT,
   action_key           TEXT NOT NULL DEFAULT '',
   asset                TEXT NOT NULL,
   product              TEXT NOT NULL DEFAULT '',
@@ -138,6 +143,10 @@ CREATE TABLE IF NOT EXISTS verification_receipts (
   id                          TEXT PRIMARY KEY,
   action_id                   TEXT NOT NULL DEFAULT '',
   attempt_id                  TEXT NOT NULL DEFAULT '',
+  verification_task_id        TEXT NOT NULL DEFAULT '',
+  verification_task_attempt   INTEGER NOT NULL DEFAULT 0,
+  verification_sequence       INTEGER NOT NULL DEFAULT 0,
+  boot_id                     TEXT NOT NULL DEFAULT '',
   item_id                     TEXT NOT NULL DEFAULT '',
   asset                       TEXT NOT NULL,
   vulnerability_id            TEXT NOT NULL DEFAULT '',
@@ -176,8 +185,10 @@ const postMigrationSchema = `
 CREATE INDEX IF NOT EXISTS idx_rem_action ON remediation_items(action_id, state);
 CREATE INDEX IF NOT EXISTS idx_rem_action_key ON remediation_items(action_key, state);
 CREATE INDEX IF NOT EXISTS idx_remediation_actions_attempt ON remediation_actions(attempt_id);
+CREATE INDEX IF NOT EXISTS idx_remediation_actions_verify_task ON remediation_actions(verification_task_id);
 CREATE INDEX IF NOT EXISTS idx_verification_action_items_attempt ON verification_action_items(attempt_id);
 CREATE INDEX IF NOT EXISTS idx_verification_receipts_attempt ON verification_receipts(attempt_id);
+CREATE INDEX IF NOT EXISTS idx_verification_receipts_task ON verification_receipts(verification_task_id);
 DROP TRIGGER IF EXISTS trg_fix_plan_items_ins;
 DROP TRIGGER IF EXISTS trg_fix_plan_items_upd;
 DROP TRIGGER IF EXISTS trg_fix_plan_items_del;
@@ -249,12 +260,21 @@ func New(db *sql.DB) (*Store, error) {
 		"remediation_actions": {
 			{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
 			{"legacy_ambiguous", "INTEGER NOT NULL DEFAULT 0"},
+			{"verification_task_id", "TEXT NOT NULL DEFAULT ''"},
+			{"boot_required", "INTEGER NOT NULL DEFAULT 0"},
+			{"boot_marker", "TEXT NOT NULL DEFAULT ''"},
+			{"installer_started_at", "TEXT"},
+			{"installer_finished_at", "TEXT"},
 		},
 		"verification_action_items": {
 			{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
 		},
 		"verification_receipts": {
 			{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
+			{"verification_task_id", "TEXT NOT NULL DEFAULT ''"},
+			{"verification_task_attempt", "INTEGER NOT NULL DEFAULT 0"},
+			{"verification_sequence", "INTEGER NOT NULL DEFAULT 0"},
+			{"boot_id", "TEXT NOT NULL DEFAULT ''"},
 		},
 	}
 	for table, cols := range migrations {

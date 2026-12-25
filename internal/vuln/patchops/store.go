@@ -45,7 +45,9 @@ const (
 	StateQueued              = "queued"
 	StateRunning             = "running"
 	StateApplied             = "applied"
+	StateRebootRequired      = "reboot_required"
 	StateVerificationPending = "verification_pending"
+	StateNeedsReconciliation = "needs_reconciliation"
 	StateVerified            = "verified"
 	StatePartiallyVerified   = "partially_verified"
 	StateStillPresent        = "still_present"
@@ -175,6 +177,11 @@ CREATE TABLE IF NOT EXISTS patch_attempts (
   already_applied        INTEGER NOT NULL DEFAULT 0,
   restart_pending        INTEGER NOT NULL DEFAULT 0,
   window_overrun         INTEGER NOT NULL DEFAULT 0,
+  installer_started_at   TEXT,
+  installer_finished_at  TEXT,
+  result_phase           TEXT NOT NULL DEFAULT '',
+  boot_required          INTEGER NOT NULL DEFAULT 0,
+  boot_marker            TEXT NOT NULL DEFAULT '',
   outcome_at             TEXT,
   original_attempt_id    TEXT NOT NULL DEFAULT '',
   legacy                 INTEGER NOT NULL DEFAULT 0,
@@ -215,6 +222,17 @@ func New(db *sql.DB) (*Store, error) {
 	}
 	if err := ensureColumn(db, "patch_attempts", "window_overrun", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return nil, fmt.Errorf("migrate patch attempts schema: %w", err)
+	}
+	for _, col := range []struct{ name, ddl string }{
+		{"installer_started_at", "TEXT"},
+		{"installer_finished_at", "TEXT"},
+		{"result_phase", "TEXT NOT NULL DEFAULT ''"},
+		{"boot_required", "INTEGER NOT NULL DEFAULT 0"},
+		{"boot_marker", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		if err := ensureColumn(db, "patch_attempts", col.name, col.ddl); err != nil {
+			return nil, fmt.Errorf("migrate patch attempts schema: %w", err)
+		}
 	}
 	if err := migrateLegacyAttempts(context.Background(), db); err != nil {
 		return nil, fmt.Errorf("migrate legacy patch attempts: %w", err)
@@ -301,52 +319,57 @@ type Operation struct {
 // versions and outcome time) change during its lifecycle. A retry or rollback
 // creates a new attempt rather than rewriting history.
 type Attempt struct {
-	ID                string            `json:"id"`
-	OperationID       string            `json:"operation_id"`
-	AttemptNo         int               `json:"attempt_no"`
-	ActionID          string            `json:"action_id,omitempty"`
-	ActionKey         string            `json:"-"`
-	ActionLabel       string            `json:"action_label,omitempty"`
-	Asset             string            `json:"asset"`
-	AgentID           string            `json:"agent_id"`
-	Platform          string            `json:"platform"`
-	Kind              string            `json:"kind"`
-	Manager           string            `json:"manager"`
-	PackageName       string            `json:"package_name,omitempty"`
-	InstalledVersion  string            `json:"installed_version,omitempty"`
-	TargetVersion     string            `json:"target_version,omitempty"`
-	TargetBuild       string            `json:"target_build,omitempty"`
-	KB                string            `json:"kb,omitempty"`
-	PreviousVersion   string            `json:"previous_version,omitempty"`
-	RestartRequired   bool              `json:"restart_required"`
-	AllowReboot       bool              `json:"allow_reboot"`
-	ItemIDs           []string          `json:"item_ids,omitempty"`
-	PlanJSON          string            `json:"plan_json,omitempty"`
-	ApprovedBy        string            `json:"approved_by,omitempty"`
-	ApprovedAt        *time.Time        `json:"approved_at,omitempty"`
-	WindowStart       *time.Time        `json:"window_start,omitempty"`
-	WindowEnd         *time.Time        `json:"window_end,omitempty"`
-	ScheduledFor      *time.Time        `json:"scheduled_for,omitempty"`
-	RebootPolicy      string            `json:"reboot_policy"`
-	State             string            `json:"state"`
-	TaskID            string            `json:"task_id,omitempty"`
-	TaskAttempt       int               `json:"task_attempt,omitempty"`
-	ScanTaskID        string            `json:"scan_task_id,omitempty"`
-	Result            *patchwire.Result `json:"result,omitempty"`
-	BeforeVersion     string            `json:"before_version,omitempty"`
-	AfterVersion      string            `json:"after_version,omitempty"`
-	BeforeBuild       string            `json:"before_build,omitempty"`
-	AfterBuild        string            `json:"after_build,omitempty"`
-	AlreadyApplied    bool              `json:"already_applied,omitempty"`
-	RestartPending    bool              `json:"restart_pending,omitempty"`
-	WindowOverrun     bool              `json:"window_overrun,omitempty"`
-	OutcomeAt         *time.Time        `json:"outcome_at,omitempty"`
-	OriginalAttemptID string            `json:"original_attempt_id,omitempty"`
-	Legacy            bool              `json:"legacy,omitempty"`
-	LegacyAmbiguous   bool              `json:"legacy_ambiguous,omitempty"`
-	Note              string            `json:"note,omitempty"`
-	CreatedAt         time.Time         `json:"created_at"`
-	UpdatedAt         time.Time         `json:"updated_at"`
+	ID                  string            `json:"id"`
+	OperationID         string            `json:"operation_id"`
+	AttemptNo           int               `json:"attempt_no"`
+	ActionID            string            `json:"action_id,omitempty"`
+	ActionKey           string            `json:"-"`
+	ActionLabel         string            `json:"action_label,omitempty"`
+	Asset               string            `json:"asset"`
+	AgentID             string            `json:"agent_id"`
+	Platform            string            `json:"platform"`
+	Kind                string            `json:"kind"`
+	Manager             string            `json:"manager"`
+	PackageName         string            `json:"package_name,omitempty"`
+	InstalledVersion    string            `json:"installed_version,omitempty"`
+	TargetVersion       string            `json:"target_version,omitempty"`
+	TargetBuild         string            `json:"target_build,omitempty"`
+	KB                  string            `json:"kb,omitempty"`
+	PreviousVersion     string            `json:"previous_version,omitempty"`
+	RestartRequired     bool              `json:"restart_required"`
+	AllowReboot         bool              `json:"allow_reboot"`
+	ItemIDs             []string          `json:"item_ids,omitempty"`
+	PlanJSON            string            `json:"plan_json,omitempty"`
+	ApprovedBy          string            `json:"approved_by,omitempty"`
+	ApprovedAt          *time.Time        `json:"approved_at,omitempty"`
+	WindowStart         *time.Time        `json:"window_start,omitempty"`
+	WindowEnd           *time.Time        `json:"window_end,omitempty"`
+	ScheduledFor        *time.Time        `json:"scheduled_for,omitempty"`
+	RebootPolicy        string            `json:"reboot_policy"`
+	State               string            `json:"state"`
+	TaskID              string            `json:"task_id,omitempty"`
+	TaskAttempt         int               `json:"task_attempt,omitempty"`
+	ScanTaskID          string            `json:"scan_task_id,omitempty"`
+	Result              *patchwire.Result `json:"result,omitempty"`
+	BeforeVersion       string            `json:"before_version,omitempty"`
+	AfterVersion        string            `json:"after_version,omitempty"`
+	BeforeBuild         string            `json:"before_build,omitempty"`
+	AfterBuild          string            `json:"after_build,omitempty"`
+	AlreadyApplied      bool              `json:"already_applied,omitempty"`
+	RestartPending      bool              `json:"restart_pending,omitempty"`
+	WindowOverrun       bool              `json:"window_overrun,omitempty"`
+	InstallerStartedAt  *time.Time        `json:"installer_started_at,omitempty"`
+	InstallerFinishedAt *time.Time        `json:"installer_finished_at,omitempty"`
+	ResultPhase         string            `json:"result_phase,omitempty"`
+	BootRequired        bool              `json:"boot_required,omitempty"`
+	BootMarker          string            `json:"boot_marker,omitempty"`
+	OutcomeAt           *time.Time        `json:"outcome_at,omitempty"`
+	OriginalAttemptID   string            `json:"original_attempt_id,omitempty"`
+	Legacy              bool              `json:"legacy,omitempty"`
+	LegacyAmbiguous     bool              `json:"legacy_ambiguous,omitempty"`
+	Note                string            `json:"note,omitempty"`
+	CreatedAt           time.Time         `json:"created_at"`
+	UpdatedAt           time.Time         `json:"updated_at"`
 }
 
 // OperationRequest is the data required to request a managed operation.
@@ -534,22 +557,24 @@ const attemptColumns = `id, operation_id, attempt_no, action_id, action_key, act
 	previous_version, restart_required, allow_reboot, item_ids_json, plan_json, approved_by, approved_at,
 	window_start, window_end, scheduled_for, reboot_policy, state, task_id, task_attempt, scan_task_id,
 	result_json, before_version, after_version, before_build, after_build, already_applied,
-	restart_pending, window_overrun, outcome_at, original_attempt_id, legacy, legacy_ambiguous, note, created_at, updated_at`
+	restart_pending, window_overrun, installer_started_at, installer_finished_at, result_phase, boot_required, boot_marker, outcome_at, original_attempt_id, legacy, legacy_ambiguous, note, created_at, updated_at`
 
 func scanAttempt(r interface{ Scan(dest ...any) error }) (Attempt, error) {
 	var (
-		a                                                          Attempt
-		restart, allow, already, restartPending, overrun, leg, amb int
-		itemsJSON, resultJSON, note                                string
-		requested, created, updated, approved, winStart            sql.NullString
-		winEnd, sched, outcome                                     sql.NullString
+		a                                                                       Attempt
+		restart, allow, already, restartPending, overrun, bootReq, leg, amb     int
+		itemsJSON, resultJSON, note                                             string
+		resultPhase                                                             string
+		requested, created, updated, approved, winStart                         sql.NullString
+		winEnd, sched, outcome, installerStarted, installerFinished, bootMarker sql.NullString
 	)
 	if err := r.Scan(&a.ID, &a.OperationID, &a.AttemptNo, &a.ActionID, &a.ActionKey, &a.ActionLabel,
 		&a.Asset, &a.AgentID, &a.Platform, &a.Kind, &a.Manager, &a.PackageName, &a.InstalledVersion,
 		&a.TargetVersion, &a.TargetBuild, &a.KB, &a.PreviousVersion, &restart, &allow, &itemsJSON,
 		&a.PlanJSON, &a.ApprovedBy, &approved, &winStart, &winEnd, &sched, &a.RebootPolicy, &a.State,
 		&a.TaskID, &a.TaskAttempt, &a.ScanTaskID, &resultJSON, &a.BeforeVersion, &a.AfterVersion,
-		&a.BeforeBuild, &a.AfterBuild, &already, &restartPending, &overrun, &outcome, &a.OriginalAttemptID,
+		&a.BeforeBuild, &a.AfterBuild, &already, &restartPending, &overrun, &installerStarted, &installerFinished,
+		&resultPhase, &bootReq, &bootMarker, &outcome, &a.OriginalAttemptID,
 		&leg, &amb, &note, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Attempt{}, ErrNotFound
@@ -562,6 +587,15 @@ func scanAttempt(r interface{ Scan(dest ...any) error }) (Attempt, error) {
 	a.AlreadyApplied = already != 0
 	a.RestartPending = restartPending != 0
 	a.WindowOverrun = overrun != 0
+	a.BootRequired = bootReq != 0
+	a.BootMarker = strings.TrimSpace(bootMarker.String)
+	a.ResultPhase = resultPhase
+	if installerStarted.Valid {
+		a.InstallerStartedAt = parseTimePtr(installerStarted.String)
+	}
+	if installerFinished.Valid {
+		a.InstallerFinishedAt = parseTimePtr(installerFinished.String)
+	}
 	a.Legacy = leg != 0
 	a.LegacyAmbiguous = amb != 0
 	a.Note = note
@@ -1792,6 +1826,8 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 					return Operation{}, false, err
 				}
 			}
+		} else if result.RestartPending {
+			state = StateRebootRequired
 		} else {
 			state = StateApplied
 		}
@@ -1834,13 +1870,19 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if !result.CompletedAt.IsZero() {
 		outcomeS = result.CompletedAt.UTC().Format(time.RFC3339)
 	}
+	installerStartS := nowS
+	if !result.StartedAt.IsZero() {
+		installerStartS = result.StartedAt.UTC().Format(time.RFC3339)
+	}
 	if op.AttemptID != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, result_json = ?, task_attempt = ?,
 			before_version = ?, after_version = ?, before_build = ?, after_build = ?, already_applied = ?, restart_pending = ?,
-			window_overrun = ?, outcome_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?`,
+			window_overrun = ?, installer_started_at = ?, installer_finished_at = ?, result_phase = ?, boot_required = ?, boot_marker = ?,
+			outcome_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?`,
 			state, truncate(noteText, 500), string(resultJSON), taskAttempts, result.BeforeVersion, result.AfterVersion,
 			result.BeforeBuild, result.AfterBuild, boolInt(result.AlreadyApplied), boolInt(result.RestartPending),
-			boolInt(overrun), outcomeS, nowS, op.AttemptID, op.ID); err != nil {
+			boolInt(overrun), installerStartS, outcomeS, result.Stage, boolInt(result.RestartPending), result.BootID,
+			outcomeS, nowS, op.AttemptID, op.ID); err != nil {
 			return Operation{}, false, err
 		}
 	}
@@ -1865,8 +1907,8 @@ func (s *Store) MarkVerificationPending(ctx context.Context, id, scanTaskID stri
 	scanTaskID = strings.TrimSpace(scanTaskID)
 	nowS := s.now().Format(time.RFC3339)
 	res, err := s.db.ExecContext(ctx, `UPDATE patch_operations SET state = ?, scan_task_id = ?, updated_at = ?
-		WHERE id = ? AND state IN (?,?,?)`,
-		StateVerificationPending, scanTaskID, nowS, id, StateApplied, StateVerificationPending, StateVerified)
+		WHERE id = ? AND state IN (?,?,?,?)`,
+		StateVerificationPending, scanTaskID, nowS, id, StateApplied, StateRebootRequired, StateVerificationPending, StateVerified)
 	if err != nil {
 		return err
 	}
@@ -1908,8 +1950,8 @@ func (s *Store) SyncActionStates(ctx context.Context) (int, error) {
 		JOIN patch_attempts pa ON pa.id = o.attempt_id AND pa.operation_id = o.id
 		JOIN remediation_actions a ON a.attempt_id = o.attempt_id AND a.attempt_id <> ''
 		WHERE o.attempt_id <> '' AND pa.legacy_ambiguous = 0 AND a.legacy_ambiguous = 0
-		AND o.state IN (?,?,?,?,?,?)`,
-		StateApplied, StateVerificationPending, StateVerified, StatePartiallyVerified,
+		AND o.state IN (?,?,?,?,?,?,?)`,
+		StateApplied, StateRebootRequired, StateVerificationPending, StateVerified, StatePartiallyVerified,
 		StateStillPresent, StateInconclusive)
 	if err != nil {
 		return 0, err
@@ -1945,6 +1987,11 @@ func (s *Store) SyncActionStates(ctx context.Context) (int, error) {
 		case "awaiting_verification":
 			next = StateVerificationPending
 		}
+		if p.opState == StateRebootRequired && next == StateVerificationPending {
+			// A reboot-required attempt stays blocked until a changed boot marker and
+			// a bound post-boot verification scan are observed.
+			continue
+		}
 		if next == "" || next == p.opState {
 			continue
 		}
@@ -1966,6 +2013,44 @@ func (s *Store) SyncActionStates(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	return changed, nil
+}
+
+// OperationsAwaitingReboot returns reboot-required operations for this endpoint
+// whose recorded pre-change boot marker differs from the reconnected agent's
+// current boot marker.
+func (s *Store) OperationsAwaitingReboot(ctx context.Context, agentID, bootID string) ([]Operation, error) {
+	agentID = strings.TrimSpace(agentID)
+	bootID = strings.TrimSpace(bootID)
+	if agentID == "" || bootID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixedOpColumns("o")+` FROM patch_operations o
+		JOIN patch_attempts pa ON pa.id = o.attempt_id AND pa.operation_id = o.id
+		WHERE o.agent_id = ? AND o.state = ? AND pa.boot_required = 1
+		  AND pa.boot_marker <> '' AND lower(pa.boot_marker) <> lower(?)
+		ORDER BY o.created_at, o.id`, agentID, StateRebootRequired, bootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
+}
+
+func prefixedOpColumns(prefix string) string {
+	parts := strings.Split(opColumns, ",")
+	for i := range parts {
+		name := strings.TrimSpace(parts[i])
+		parts[i] = prefix + "." + name
+	}
+	return strings.Join(parts, ", ")
 }
 
 // CancelOperation safely cancels an approvable or queued operation. A running

@@ -80,6 +80,8 @@ function stateTone(state: string): string {
     case "partially_verified":
     case "inconclusive":
     case "awaiting_approval":
+    case "reboot_required":
+    case "needs_reconciliation":
       return "border-high/30 bg-high-soft text-high";
     case "approved":
     case "queued":

@@ -2252,6 +2252,10 @@ export interface VerificationReceipt {
   id: string;
   action_id?: string;
   attempt_id?: string;
+  verification_task_id?: string;
+  verification_task_attempt?: number;
+  verification_sequence?: number;
+  boot_id?: string;
   item_id?: string;
   asset: string;
   vulnerability_id: string;
@@ -2332,6 +2336,9 @@ export interface PatchStatus {
 export interface PatchResult {
   status: string;
   healthy: boolean;
+  stage?: string;
+  started_at?: string;
+  boot_id?: string;
   note?: string;
   before_version?: string;
   after_version?: string;
@@ -2383,6 +2390,11 @@ export interface PatchAttempt {
   already_applied?: boolean;
   restart_pending?: boolean;
   window_overrun?: boolean;
+  installer_started_at?: string;
+  installer_finished_at?: string;
+  result_phase?: string;
+  boot_required?: boolean;
+  boot_marker?: string;
   outcome_at?: string;
   original_attempt_id?: string;
   legacy?: boolean;

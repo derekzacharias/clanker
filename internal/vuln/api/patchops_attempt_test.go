@@ -36,6 +36,8 @@ type attemptTestAttempt struct {
 	Legacy          bool   `json:"legacy"`
 	LegacyAmbiguous bool   `json:"legacy_ambiguous"`
 	WindowOverrun   bool   `json:"window_overrun"`
+	BootRequired    bool   `json:"boot_required"`
+	BootMarker      string `json:"boot_marker"`
 }
 
 func attemptPlanItems(t *testing.T, srv *Server) []attemptTestPlanItem {

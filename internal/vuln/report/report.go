@@ -41,6 +41,8 @@ type BuildOptions struct {
 	WindowsDiagnostics *model.WindowsDiagnostics
 	// DetectionPolicy notes which non-default detection rules were in force.
 	DetectionPolicy []string
+	// BootID identifies the host boot session that produced the report.
+	BootID string
 	// EvidenceCompleteness is the per-scope verdict used to decide which
 	// resolutions the current report can support. Empty means the caller did
 	// not supply scoped evidence (legacy behaviour).
@@ -87,6 +89,7 @@ func Build(opts BuildOptions) model.Report {
 			Scope:                opts.Scope,
 			Policy:               opts.Policy,
 			DetectionPolicy:      opts.DetectionPolicy,
+			BootID:               opts.BootID,
 			EvidenceCompleteness: opts.EvidenceCompleteness,
 		},
 		Inventory:          opts.Inventory,

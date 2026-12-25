@@ -246,6 +246,7 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		Version         string `json:"version"`
 		OS              string `json:"os"`
 		ManagedPatching bool   `json:"managed_patching"`
+		BootID          string `json:"boot_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -271,6 +272,9 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 	}
 	if body.TaskID != "" && !body.Heartbeat {
 		s.syncAgentTaskJobs(r.Context(), ag.ID, body.TaskID)
+	}
+	if !body.Heartbeat && strings.TrimSpace(body.BootID) != "" {
+		s.handleAgentBoot(r.Context(), ag.ID, body.BootID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

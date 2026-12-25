@@ -491,16 +491,25 @@ type ScanMetadata struct {
 	ToolVersion          string                       `json:"tool_version"`
 	StartedAt            time.Time                    `json:"started_at"`
 	FinishedAt           *time.Time                   `json:"finished_at,omitempty"`
-	Mode                 string                       `json:"mode"` // local | network | sbom
-	Host                 string                       `json:"host"`
-	Offline              bool                         `json:"offline"`
-	FeedFreshness        []FeedState                  `json:"feed_freshness,omitempty"`
-	Permissions          string                       `json:"permissions,omitempty"`
-	Errors               []string                     `json:"errors,omitempty"`
-	SkippedChecks        []SkippedCheck               `json:"skipped_checks,omitempty"`
-	Coverage             Coverage                     `json:"coverage"`
-	Scope                *Scope                       `json:"scope,omitempty"`
-	Policy               Policy                       `json:"policy"`
+	// BootID identifies the host boot session in which this assessment was
+	// collected (Linux boot_id or equivalent platform marker).
+	BootID string `json:"boot_id,omitempty"`
+	// TaskID/TaskAttempt/Sequence carry trusted task provenance filled from the
+	// authenticated report receipt (RunRecord); they are not trusted from the
+	// report body.
+	TaskID        string         `json:"task_id,omitempty"`
+	TaskAttempt   int            `json:"task_attempt,omitempty"`
+	Sequence      int64          `json:"sequence,omitempty"`
+	Mode          string         `json:"mode"` // local | network | sbom
+	Host          string         `json:"host"`
+	Offline       bool           `json:"offline"`
+	FeedFreshness []FeedState    `json:"feed_freshness,omitempty"`
+	Permissions   string         `json:"permissions,omitempty"`
+	Errors        []string       `json:"errors,omitempty"`
+	SkippedChecks []SkippedCheck `json:"skipped_checks,omitempty"`
+	Coverage      Coverage       `json:"coverage"`
+	Scope         *Scope         `json:"scope,omitempty"`
+	Policy        Policy         `json:"policy"`
 	// DetectionPolicy lists non-default detection decisions that shaped the
 	// findings, so a report explains itself without external context.
 	DetectionPolicy []string `json:"detection_policy,omitempty"`

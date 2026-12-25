@@ -50,7 +50,14 @@ func TestManagedReceiptFailureRollsBackAndOutboxRecovers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rec := request(t, srv.Handler(), "POST", "/api/agents/report", string(payload), agentHeaders(token))
+	scanTask := claimAgentTask(t, srv, token)
+	if scanTask.ID == "" || scanTask.Kind != "scan" {
+		t.Fatalf("verification scan task = %+v", scanTask)
+	}
+	uploadHeaders := agentHeaders(token)
+	uploadHeaders["X-Guard-Task"] = scanTask.ID
+	uploadHeaders["X-Guard-Attempt"] = "1"
+	rec := request(t, srv.Handler(), "POST", "/api/agents/report", string(payload), uploadHeaders)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("report receipt must remain accepted while derivation fails: %d %s", rec.Code, rec.Body.String())
 	}
@@ -83,7 +90,7 @@ func TestManagedReceiptFailureRollsBackAndOutboxRecovers(t *testing.T) {
 	if _, err := srv.store.DB().Exec(`DROP TRIGGER fail_managed_receipt`); err != nil {
 		t.Fatal(err)
 	}
-	rec = request(t, srv.Handler(), "POST", "/api/agents/report", string(payload), agentHeaders(token))
+	rec = request(t, srv.Handler(), "POST", "/api/agents/report", string(payload), uploadHeaders)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("repair upload = %d: %s", rec.Code, rec.Body.String())
 	}
@@ -99,7 +106,7 @@ func TestManagedReceiptFailureRollsBackAndOutboxRecovers(t *testing.T) {
 		t.Fatalf("operation state after repair = %s, want verified", got.State)
 	}
 	// Third duplicate upload must not duplicate receipts or change counts.
-	rec = request(t, srv.Handler(), "POST", "/api/agents/report", string(payload), agentHeaders(token))
+	rec = request(t, srv.Handler(), "POST", "/api/agents/report", string(payload), uploadHeaders)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("duplicate upload = %d: %s", rec.Code, rec.Body.String())
 	}

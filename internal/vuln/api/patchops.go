@@ -766,12 +766,20 @@ func (s *Server) handleAgentPatchResult(w http.ResponseWriter, r *http.Request) 
 		// operation as applied but crashed before opening verification, finish
 		// that idempotent step now. A duplicate for an already pending/verified
 		// operation does nothing.
-		if op.State == patchops.StateApplied && op.Kind != patchwire.KindRollback &&
-			body.Result.Status == "done" && body.Result.Healthy {
-			s.finishManagedVerification(r.Context(), op)
-			s.runPatchQueue(r.Context())
-			if updated, gerr := s.patchops.GetOperation(r.Context(), op.ID); gerr == nil {
-				op = updated
+		if op.Kind != patchwire.KindRollback && body.Result.Status == "done" && body.Result.Healthy {
+			switch op.State {
+			case patchops.StateApplied:
+				s.finishManagedVerification(r.Context(), op)
+				s.runPatchQueue(r.Context())
+				if updated, gerr := s.patchops.GetOperation(r.Context(), op.ID); gerr == nil {
+					op = updated
+				}
+			case patchops.StateRebootRequired:
+				s.finishManagedRebootVerification(r.Context(), op)
+				s.runPatchQueue(r.Context())
+				if updated, gerr := s.patchops.GetOperation(r.Context(), op.ID); gerr == nil {
+					op = updated
+				}
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"operation_id": op.ID, "state": op.State, "duplicate": true})
@@ -791,6 +799,8 @@ func (s *Server) handleAgentPatchResult(w http.ResponseWriter, r *http.Request) 
 			} else {
 				s.log.Warn("queue verification scan after rollback failed", "operation", op.ID, "err", qerr)
 			}
+		} else if op.State == patchops.StateRebootRequired {
+			s.finishManagedRebootVerification(r.Context(), op)
 		} else {
 			s.finishManagedVerification(r.Context(), op)
 		}
@@ -803,9 +813,40 @@ func (s *Server) handleAgentPatchResult(w http.ResponseWriter, r *http.Request) 
 	writeJSON(w, http.StatusOK, map[string]any{"operation_id": op.ID, "state": op.State})
 }
 
-// finishManagedVerification records the externally visible remediation action
-// as applied (never resolved) and queues the post-install assessment.
-func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Operation) {
+// handleAgentBoot notices a changed boot marker on reconnect for attempts that
+// required a reboot and binds a fresh post-boot verification scan.
+func (s *Server) handleAgentBoot(ctx context.Context, agentID, bootID string) {
+	if s.patchops == nil || s.remediate == nil || s.fleet == nil {
+		return
+	}
+	ops, err := s.patchops.OperationsAwaitingReboot(ctx, agentID, bootID)
+	if err != nil {
+		s.log.Warn("list reboot-required operations", "agent", agentID, "err", err)
+		return
+	}
+	for _, op := range ops {
+		task, _, qerr := s.fleet.QueueScan(ctx, agentID)
+		if qerr != nil {
+			s.log.Warn("queue post-boot verification scan", "operation", op.ID, "err", qerr)
+			continue
+		}
+		if berr := s.remediate.BindVerificationTask(ctx, op.AttemptID, task.ID); berr != nil {
+			s.log.Warn("bind post-boot verification task", "operation", op.ID, "err", berr)
+			continue
+		}
+		if merr := s.patchops.MarkVerificationPending(ctx, op.ID, task.ID); merr != nil {
+			s.log.Warn("mark post-boot verification pending", "operation", op.ID, "err", merr)
+			continue
+		}
+		s.presence.notify(agentID, task)
+		s.log.Info("post-boot verification queued", "operation", op.ID, "attempt", op.AttemptID, "task", task.ID, "boot_id", bootID)
+	}
+}
+
+// finishManagedRebootVerification records the applied remediation action for a
+// restart-required attempt so pre-boot evidence cannot verify it; post-boot
+// checkin binds a fresh scan and only changed-boot evidence may settle it.
+func (s *Server) finishManagedRebootVerification(ctx context.Context, op patchops.Operation) {
 	if op.ActionID == "" || len(op.ItemIDs) == 0 {
 		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "operation has no remediation action items")
 		return
@@ -822,18 +863,75 @@ func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Oper
 		KB: op.KB, PackageName: op.PackageName, ActionLabel: op.ActionLabel,
 		PlanJSON: op.PlanJSON, RestartRequired: op.RestartRequired,
 		Notes: "managed execution: " + op.Note, Actor: "managed-execution", ItemIDs: op.ItemIDs,
+		BootRequired: true,
 	}
 	if plan, err := parsePlanJSON(op.PlanJSON); err == nil {
 		req.Product = plan.Product
 	}
+	if op.Result != nil {
+		req.BootMarker = op.Result.BootID
+		if !op.Result.StartedAt.IsZero() {
+			started := op.Result.StartedAt
+			req.InstallerStartedAt = &started
+		}
+		if !op.Result.CompletedAt.IsZero() {
+			finished := op.Result.CompletedAt
+			req.InstallerFinishedAt = &finished
+		}
+	}
 	if _, _, err := s.remediate.ApplyAction(ctx, req); err != nil {
-		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, err.Error())
-		s.log.Warn("managed patch applied but verification linkage failed", "operation", op.ID, "err", err)
+		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "could not open post-boot verification: "+err.Error())
+		s.log.Warn("managed patch applied but post-boot verification linkage failed", "operation", op.ID, "err", err)
 		return
+	}
+	if _, err := s.patchops.SyncActionStates(ctx); err != nil {
+		s.log.Warn("sync reboot-required operation state", "operation", op.ID, "err", err)
+	}
+}
+
+// finishManagedVerification records the externally visible remediation action
+// as applied (never resolved) and queues the post-install assessment.
+func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Operation) {
+	if op.ActionID == "" || len(op.ItemIDs) == 0 {
+		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "operation has no remediation action items")
+		return
+	}
+	if op.AttemptID != "" {
+		if att, err := s.patchops.GetAttempt(ctx, op.AttemptID); err == nil && att.LegacyAmbiguous {
+			_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "legacy ambiguous attempt association requires reconciliation")
+			return
+		}
 	}
 	task, _, err := s.fleet.QueueScan(ctx, op.AgentID)
 	if err != nil {
 		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "could not queue verification scan: "+err.Error())
+		return
+	}
+	req := remediate.ActionApply{
+		ActionID: op.ActionID, AttemptID: op.AttemptID, ActionKey: op.ActionKey, Asset: op.Asset,
+		Product: "", Kind: op.Kind, TargetVersion: op.TargetVersion, TargetBuild: op.TargetBuild,
+		KB: op.KB, PackageName: op.PackageName, ActionLabel: op.ActionLabel,
+		PlanJSON: op.PlanJSON, RestartRequired: op.RestartRequired,
+		Notes: "managed execution: " + op.Note, Actor: "managed-execution", ItemIDs: op.ItemIDs,
+		VerificationTaskID: task.ID,
+	}
+	if plan, err := parsePlanJSON(op.PlanJSON); err == nil {
+		req.Product = plan.Product
+	}
+	if op.Result != nil {
+		if !op.Result.StartedAt.IsZero() {
+			started := op.Result.StartedAt
+			req.InstallerStartedAt = &started
+		}
+		if !op.Result.CompletedAt.IsZero() {
+			finished := op.Result.CompletedAt
+			req.InstallerFinishedAt = &finished
+		}
+	}
+	if _, _, err := s.remediate.ApplyAction(ctx, req); err != nil {
+		_, _ = s.fleet.CancelTaskID(ctx, op.AgentID, task.ID)
+		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, err.Error())
+		s.log.Warn("managed patch applied but verification linkage failed", "operation", op.ID, "err", err)
 		return
 	}
 	if err := s.patchops.MarkVerificationPending(ctx, op.ID, task.ID); err != nil {

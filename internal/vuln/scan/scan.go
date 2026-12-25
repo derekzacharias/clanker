@@ -436,6 +436,7 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		Previous:             previous,
 		Scope:                in.Scope,
 		DetectionPolicy:      policyNotesFor(engine.PolicyNotes(), ruleID),
+		BootID:               hostBootID(),
 		EvidenceCompleteness: scopes,
 		WindowsDiagnostics:   windowsDiagnostics,
 	})
@@ -1181,6 +1182,14 @@ const msrcMaxAge = 24 * time.Hour
 // reason a patched-looking endpoint reported zero findings: the update list was collected, the
 // advisories were absent, and nothing said the two facts were unrelated. A scan now imports them
 // when they are missing or a day old, bounded, and records what happened either way.
+func hostBootID() string {
+	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
 func ensureWindowsAdvisories(ctx context.Context, store *intel.Store, opts Options, in *pipelineInput) []string {
 	if opts.Offline {
 		// An offline refresh is an optional skip, not missing required work: the
