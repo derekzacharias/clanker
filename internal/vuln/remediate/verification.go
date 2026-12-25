@@ -633,8 +633,17 @@ func (s *Store) MarkVerified(ctx context.Context, id, reportID string) (Item, er
 }
 
 // MarkVerifiedWithReceipt is MarkVerified with provenance for the audit receipt.
+// The item transition, action-item outcome/counts and attempt-specific receipt
+// commit in one transaction; any failure rolls back all of them.
 func (s *Store) MarkVerifiedWithReceipt(ctx context.Context, id, reportID, source, actor string) (Item, error) {
-	item, err := s.Get(id)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Item{}, err
+	}
+	defer tx.Rollback()
+	item, err := s.getItemQ(ctx, tx, id)
 	if err != nil {
 		return Item{}, err
 	}
@@ -648,7 +657,7 @@ func (s *Store) MarkVerifiedWithReceipt(ctx context.Context, id, reportID, sourc
 	var action VerificationAction
 	actionID := item.VerificationActionID
 	if actionID != "" {
-		a, aerr := s.GetAction(ctx, actionID)
+		a, aerr := s.getActionQ(ctx, tx, actionID)
 		if aerr != nil && !errors.Is(aerr, ErrNotFound) {
 			return Item{}, aerr
 		}
@@ -667,39 +676,40 @@ func (s *Store) MarkVerifiedWithReceipt(ctx context.Context, id, reportID, sourc
 	if !strings.Contains(item.Notes, marker) {
 		item.Notes = strings.TrimSpace(item.Notes + " | " + marker)
 	}
-	if err := s.update(*item); err != nil {
+	if err := s.updateQ(ctx, tx, *item); err != nil {
 		return Item{}, err
 	}
 	scope := item.EvidenceScope
 	if scope == "" {
 		scope = string(model.EvidenceScopeFromItem(item.Ecosystem, item.Category))
 	}
-	baseline := action.BaselineReport
-	label := action.ActionLabel
 	if actionID != "" {
-		_, _ = s.db.ExecContext(ctx, `UPDATE verification_action_items
+		if _, err := tx.ExecContext(ctx, `UPDATE verification_action_items
 			SET outcome = ?, reason = ?, outcome_report_id = ?, outcome_at = ?, attempt_id = ?
 			WHERE action_id = ? AND item_id = ?`,
 			OutcomeVerified, "Verified by independent assessment "+reportID, reportID,
-			now.Format(time.RFC3339), action.AttemptID, actionID, item.ID)
-		tx, terr := s.db.BeginTx(ctx, nil)
-		if terr == nil {
-			_ = s.recomputeActionStateTx(ctx, tx, actionID, now)
-			_ = tx.Commit()
+			now.Format(time.RFC3339), action.AttemptID, actionID, item.ID); err != nil {
+			return Item{}, err
+		}
+		if err := s.recomputeActionStateTx(ctx, tx, actionID, now); err != nil {
+			return Item{}, err
 		}
 	}
 	receipt := VerificationReceipt{
 		ActionID: action.ID, AttemptID: action.AttemptID, ItemID: item.ID, Asset: item.Asset,
 		VulnerabilityID: item.VulnerabilityID, Product: item.Product,
-		ActionLabel: label, Outcome: OutcomeVerified,
+		ActionLabel: action.ActionLabel, Outcome: OutcomeVerified,
 		Reason:        "Verified by independent assessment " + reportID,
 		EvidenceScope: scope, ReportingReportID: item.ReportID,
-		BaselineReportID: baseline, VerificationReportID: reportID,
+		BaselineReportID: action.BaselineReport, VerificationReportID: reportID,
 		FindingFirstSeen: item.FirstSeen, FindingLastSeen: item.LastSeen,
 		VerifiedAt: now, Source: firstNonEmptyString(source, "manual"),
 		Actor: strings.TrimSpace(actor), CreatedAt: now,
 	}
-	if err := s.insertReceiptTx(ctx, s.db, receipt); err != nil {
+	if err := s.insertReceiptTx(ctx, tx, receipt); err != nil {
+		return Item{}, err
+	}
+	if err := tx.Commit(); err != nil {
 		return Item{}, err
 	}
 	return *item, nil
