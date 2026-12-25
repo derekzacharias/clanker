@@ -385,6 +385,10 @@ func productionCollectUpdateSnapshots(ctx context.Context, cfg agent.Config) ([]
 		collector := &inventory.WindowsStateCollector{}
 		return collector.CollectUpdateSnapshots(ctx, inventory.Options{Root: "/"})
 	}
+	if runtime.GOOS == "linux" {
+		collector := &inventory.APTUpdateCollector{}
+		return collector.CollectUpdateSnapshots(ctx)
+	}
 	return []model.UpdateSnapshot{{
 		Provider: "agent", Platform: runtime.GOOS, Source: "agent-refresh",
 		SourceKind: "unavailable", Status: model.UpdateSourceUnsupported,

@@ -536,9 +536,21 @@ func (s *Store) ApplyReport(ctx context.Context, rep model.Report, rec model.Run
 	bootID := strings.TrimSpace(rep.Metadata.BootID)
 	if len(rep.UpdateObservations) == 0 {
 		provider, platform, endpointOS := inferEndpointPlatformProvider(rep)
+		// An assessment report without typed update observations never erases
+		// or overrides existing update-source evidence (for example a newer
+		// read-only refresh). For an endpoint with no update observation yet,
+		// record one explicit unknown placeholder so old agents are visible as
+		// unknown rather than silently clean.
+		var existing int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM update_endpoint_sources WHERE endpoint_id = ?`, endpointID).Scan(&existing); err != nil {
+			return err
+		}
+		if existing > 0 {
+			return nil
+		}
 		return s.applySnapshot(ctx, sourceState{
 			endpointID: endpointID, host: cleanHost, agentID: agentID, endpointOS: endpointOS,
-			provider: provider, platform: platform, source: provider + "-report",
+			provider: provider, platform: platform, source: provider,
 			status: model.UpdateSourceUnknown, reason: "no typed update observation in report (old agent or assessment-only)",
 			observedAt: observedAt, reportID: reportID, runID: runID, taskID: taskID, taskAttempt: taskAttempt,
 			sequence: sequence, bootID: bootID,
@@ -633,6 +645,15 @@ func (s *Store) applySnapshot(ctx context.Context, st sourceState, candidates []
 			if st.observedAt.Equal(prevAt) && existingReport != "" && existingReport != st.reportID && st.sequence <= existingSeq {
 				return nil
 			}
+		}
+	}
+	if st.freshComplete {
+		// A successful fresh source supersedes any older implicit unknown
+		// placeholder (source == provider) for this endpoint.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM update_endpoint_sources
+			WHERE endpoint_id = ? AND status = ? AND source = provider`,
+			st.endpointID, model.UpdateSourceUnknown); err != nil {
+			return err
 		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO update_endpoint_source_history

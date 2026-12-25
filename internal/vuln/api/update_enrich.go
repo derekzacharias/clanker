@@ -36,6 +36,10 @@ func (s *Server) enrichWindowsUpdateObservations(ctx context.Context, rep *model
 	}
 	for i := range rep.UpdateObservations {
 		snap := &rep.UpdateObservations[i]
+		if strings.EqualFold(snap.Provider, "apt") || strings.EqualFold(snap.Provider, "dnf") {
+			s.enrichLinuxUpdateCVEs(ctx, snap)
+			continue
+		}
 		if !strings.EqualFold(snap.Provider, "windows_update") && !strings.EqualFold(snap.Platform, "windows") {
 			continue
 		}
@@ -95,6 +99,57 @@ func (s *Server) enrichWindowsUpdateObservations(ctx context.Context, rep *model
 			if len(cves) > 0 && (cand.Severity == "" || strings.EqualFold(cand.Severity, "unknown")) && bestSeverity != "" {
 				cand.Severity = bestSeverity
 			}
+		}
+	}
+}
+
+// enrichLinuxUpdateCVEs links CVEs already validated by the assessment store for
+// the exact package/target-version pair. It never guesses from titles or partial
+// version matches; unknown/no-CVE candidates stay unknown.
+func (s *Server) enrichLinuxUpdateCVEs(ctx context.Context, snap *model.UpdateSnapshot) {
+	if s.store == nil {
+		return
+	}
+	rank := map[string]int{"": 0, "unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+	for i := range snap.Candidates {
+		cand := &snap.Candidates[i]
+		if len(cand.CVEs) > 0 || strings.TrimSpace(cand.PackageName) == "" || strings.TrimSpace(cand.TargetVersion) == "" {
+			continue
+		}
+		rows, err := s.store.DB().QueryContext(ctx, `SELECT DISTINCT vulnerability_id, severity
+			FROM remediation_items WHERE lower(product) = lower(?) AND lower(fixed_version) = lower(?)
+			AND vulnerability_id LIKE 'CVE-%'`, cand.PackageName, cand.TargetVersion)
+		if err != nil {
+			return
+		}
+		cveSet := map[string]bool{}
+		best := ""
+		for rows.Next() {
+			var cve, sev string
+			if err := rows.Scan(&cve, &sev); err != nil {
+				continue
+			}
+			cve = strings.ToUpper(strings.TrimSpace(cve))
+			if cve != "" {
+				cveSet[cve] = true
+			}
+			sev = strings.ToLower(strings.TrimSpace(sev))
+			if rank[sev] > rank[best] {
+				best = sev
+			}
+		}
+		_ = rows.Close()
+		if len(cveSet) == 0 {
+			continue
+		}
+		var cves []string
+		for cve := range cveSet {
+			cves = append(cves, cve)
+		}
+		sort.Strings(cves)
+		cand.CVEs = cves
+		if (cand.Severity == "" || strings.EqualFold(cand.Severity, "unknown")) && best != "" {
+			cand.Severity = best
 		}
 	}
 }
