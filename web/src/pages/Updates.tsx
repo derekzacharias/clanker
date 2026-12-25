@@ -483,6 +483,7 @@ function dispositionCriteria(params: URLSearchParams): Record<string, string | n
   if (params.get("overdue") === "1") out.overdue = true;
   if (params.get("critical_kev") === "1") out.critical_kev = true;
   if (params.get("kev") === "1") out.kev = true;
+  if (["1", "true"].includes(params.get("urgent") ?? "")) out.urgent = true;
   return out;
 }
 
@@ -832,6 +833,7 @@ export default function Updates() {
   const overdue = params.get("overdue") === "1";
   const criticalKev = params.get("critical_kev") === "1";
   const kevOnly = params.get("kev") === "1";
+  const urgentOnly = ["1", "true"].includes(params.get("urgent") ?? "");
   const sort = params.get("sort") ?? "risk";
   const order = params.get("order") ?? "";
   const page = Math.max(1, Number(params.get("page") ?? "1") || 1);
@@ -883,12 +885,13 @@ export default function Updates() {
         overdue: overdue || undefined,
         critical_kev: criticalKev || undefined,
         kev: kevOnly || undefined,
+        urgent: urgentOnly || undefined,
         sort,
         order: order || undefined,
         page,
         page_size: PAGE_SIZE,
       }),
-    [query, platform, vendor, classification, severity, source, state, disposition, kind, overdue, criticalKev, kevOnly, sort, order, page, refreshKey],
+    [query, platform, vendor, classification, severity, source, state, disposition, kind, overdue, criticalKev, kevOnly, urgentOnly, sort, order, page, refreshKey],
   );
   const { data, error, loading, reload } = useAsync(fetcher, [fetcher]);
 
@@ -957,14 +960,15 @@ export default function Updates() {
     [query, platform, vendor, classification, severity, source, state, disposition, kind].filter(Boolean).length +
     (overdue ? 1 : 0) +
     (criticalKev ? 1 : 0) +
-    (kevOnly ? 1 : 0);
+    (kevOnly ? 1 : 0) +
+    (urgentOnly ? 1 : 0);
 
   function clearFilters() {
     setSearchInput("");
     updateParams({
       q: null, platform: null, vendor: null, classification: null, severity: null, source: null,
       state: null, disposition: null, kind: null, overdue: null, critical_kev: null, kev: null,
-      sort: null, order: null, page: null, upd_ids: null, upd_all: null, upd_ex: null,
+      urgent: null, sort: null, order: null, page: null, upd_ids: null, upd_all: null, upd_ex: null,
     });
   }
 
@@ -1102,6 +1106,7 @@ export default function Updates() {
           <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Quick filters">
             {[
               { id: "critical", label: "Critical / KEV", active: criticalKev, onClick: () => setFilter("critical_kev", criticalKev ? null : "1") },
+              { id: "urgent", label: "Urgent", active: urgentOnly, onClick: () => setFilter("urgent", urgentOnly ? null : "1") },
               { id: "overdue", label: "Overdue", active: overdue, onClick: () => setFilter("overdue", overdue ? null : "1") },
               { id: "pending", label: "Pending approval", active: disposition === "pending", onClick: () => setFilter("disposition", disposition === "pending" ? null : "pending") },
               { id: "approved", label: "Approved", active: disposition === "approved", onClick: () => setFilter("disposition", disposition === "approved" ? null : "approved") },

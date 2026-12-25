@@ -14,16 +14,20 @@ import (
 // source snapshot is fresh_complete; offered counts all offered observations
 // including stale/partial/unreachable sources (which remain non-deployable).
 type EndpointUpdateCounts struct {
-	Total          int            `json:"total"`
-	Offered        int            `json:"offered"`
-	Eligible       int            `json:"eligible"`
-	Excluded       int            `json:"excluded"`
-	Hidden         int            `json:"hidden"`
-	Installed      int            `json:"installed"`
-	Superseded     int            `json:"superseded"`
-	Unknown        int            `json:"unknown"`
-	States         map[string]int `json:"states,omitempty"`
-	SourceStatuses map[string]int `json:"source_statuses,omitempty"`
+	Total      int `json:"total"`
+	Offered    int `json:"offered"`
+	Eligible   int `json:"eligible"`
+	Excluded   int `json:"excluded"`
+	Hidden     int `json:"hidden"`
+	Installed  int `json:"installed"`
+	Superseded int `json:"superseded"`
+	Unknown    int `json:"unknown"`
+	// RequiredMissing counts distinct offered update identities on this
+	// endpoint that satisfy the shared default required-security policy and
+	// have fresh_complete evidence. Other states remain visible in counts.
+	RequiredMissing int            `json:"required_missing"`
+	States          map[string]int `json:"states,omitempty"`
+	SourceStatuses  map[string]int `json:"source_statuses,omitempty"`
 }
 
 // EndpointUpdateSummary is the read-only update picture for one endpoint
@@ -208,6 +212,31 @@ func (s *Store) EndpointSummaries(ctx context.Context) (map[string]EndpointUpdat
 		return nil, err
 	}
 	obsRows.Close()
+	// Requirement counts for the shared default required-security policy:
+	// offered + fresh_complete + critical/high + (Security classification or
+	// at least one CVE). Keep this predicate identical to
+	// patchmetrics.RequiredCandidate.
+	if reqRows, rerr := s.db.QueryContext(ctx, `SELECT o.endpoint_id, COUNT(DISTINCT o.catalog_id)
+		FROM update_endpoint_observations o
+		JOIN update_catalog uc ON uc.id = o.catalog_id
+		WHERE o.state = 'offered' AND o.source_status = 'fresh_complete'
+		  AND lower(uc.severity) IN ('critical', 'high')
+		  AND (EXISTS (SELECT 1 FROM json_each(uc.classifications_json) WHERE lower(value) LIKE '%security%')
+		       OR (uc.cves_json IS NOT NULL AND trim(uc.cves_json) NOT IN ('', '[]')))
+		GROUP BY o.endpoint_id`); rerr == nil {
+		for reqRows.Next() {
+			var endpointID string
+			var n int
+			if scanErr := reqRows.Scan(&endpointID, &n); scanErr != nil {
+				break
+			}
+			if sum, ok := out[endpointID]; ok {
+				sum.Counts.RequiredMissing = n
+				out[endpointID] = sum
+			}
+		}
+		reqRows.Close()
+	}
 	// Ensure deterministic source ordering.
 	for id, sum := range out {
 		sort.Slice(sum.Sources, func(i, j int) bool {

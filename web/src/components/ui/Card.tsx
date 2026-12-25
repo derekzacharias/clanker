@@ -27,7 +27,7 @@ export function CardHeader({
         </h2>
         {description ? <p className="mt-1 text-[0.8125rem] leading-5 text-muted">{description}</p> : null}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div> : null}
     </header>
   );
 }

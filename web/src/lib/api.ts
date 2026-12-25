@@ -1007,6 +1007,7 @@ export interface EndpointUpdateSummary {
     installed: number;
     superseded: number;
     unknown: number;
+    required_missing?: number;
     states?: Record<string, number>;
     source_statuses?: Record<string, number>;
   };
@@ -1072,8 +1073,129 @@ export interface EndpointRecord {
   reboot_pending_reasons?: string[];
   compliance: string;
   freshness: string;
+  needs_updates?: boolean;
+  needs_attention?: boolean;
+  attention_reasons?: string[];
   legacy_host_route_unambiguous?: boolean;
   links?: EndpointLinks;
+}
+
+export interface PatchMetricCoverage {
+  total_endpoints: number;
+  active_enrolled_endpoints: number;
+  eligible_denominator: number;
+  not_assessed: number;
+  stale_or_partial: number;
+  unreachable_or_unsupported: number;
+  unknown_evidence: number;
+  excluded_endpoints: number;
+}
+
+export interface PatchMetricCompliance {
+  percent: number | null;
+  compliant_endpoints: number;
+  non_compliant_endpoints: number;
+  denominator: number;
+  total_endpoints: number;
+  coverage_percent: number | null;
+  active_coverage_percent: number | null;
+  coverage: PatchMetricCoverage;
+  required_updates_count: number;
+  required_update_pairs: number;
+  required_by_disposition: Record<string, number>;
+  pending_approval_required: number;
+  pending_approval_endpoints: number;
+}
+
+export interface PatchMetricUrgentUpdate {
+  catalog_id: string;
+  update_id?: string;
+  package_name?: string;
+  target_version?: string;
+  title?: string;
+  severity?: string;
+  cves?: string[];
+  kev: boolean;
+  affected_endpoints: number;
+  reasons: string[];
+  deadline_status: "overdue" | "on_track" | "unknown" | string;
+  earliest_deadline?: string;
+  overdue: boolean;
+}
+
+export interface PatchMetricAttention {
+  unique_endpoints: number;
+  by_reason: Record<string, number>;
+  overlapping_endpoints: number;
+  total_reason_assignments: number;
+  items: { endpoint_id: string; host: string; reasons: string[] }[];
+}
+
+export interface PatchMetricAction {
+  priority: number;
+  id: string;
+  title: string;
+  reason: string;
+  affected_endpoints: number;
+  count: number;
+  href: string;
+}
+
+export interface PatchMetricTrendPoint {
+  date: string;
+  captured_at: string;
+  compliance_percent: number | null;
+  compliant_endpoints: number;
+  non_compliant_endpoints: number;
+  denominator: number;
+  total_endpoints: number;
+  endpoints_needing_updates: number;
+  urgent_updates: number;
+  needs_attention: number;
+  required_updates: number;
+}
+
+export interface PatchDashboardResponse {
+  generated_at: string;
+  scope: { type: string; label: string; group_filter_supported: boolean; note: string };
+  policy: { key: string; description: string; required_severities: string[]; require_security_or_cve: boolean };
+  compliance: PatchMetricCompliance;
+  endpoints_needing_updates: number;
+  urgent_updates: number;
+  urgent_unknown_deadline_updates: number;
+  urgent_affected_endpoints: number;
+  urgent_details: PatchMetricUrgentUpdate[];
+  needs_attention: PatchMetricAttention;
+  required_updates_count: number;
+  pending_approval_required: number;
+  pending_approval_endpoints: number;
+  freshness: {
+    fresh_endpoints: number;
+    stale_or_partial: number;
+    unreachable: number;
+    unknown_or_not_assessed: number;
+    excluded_endpoints: number;
+    latest_update_observed?: string;
+  };
+  recent_deployments: {
+    asset: string;
+    action: string;
+    target?: string;
+    state: string;
+    requested_at: string;
+    updated_at: string;
+    result_note?: string;
+    window_end?: string;
+  }[];
+  actions: PatchMetricAction[];
+  onboarding_required: boolean;
+  trend: {
+    days: number;
+    scope_type: string;
+    policy_key: string;
+    history_available: boolean;
+    points: PatchMetricTrendPoint[];
+  };
 }
 
 export type EndpointOption = Pick<EndpointRecord, "id" | "host" | "lifecycle" | "type" | "connectivity" | "patch_status">;
@@ -1106,6 +1228,9 @@ export interface EndpointListResponse {
     freshness: Record<string, number>;
     types: Record<string, number>;
     failure?: number;
+    needs_updates?: number;
+    needs_attention?: number;
+    compliance?: Record<string, number>;
   };
   snapshot_version: string;
   selection: EndpointSelection;
@@ -1168,6 +1293,7 @@ export interface UpdateCatalogListResponse {
     declined?: number;
     mixed?: number;
     critical_or_kev?: number;
+    urgent?: number;
     by_disposition?: Record<string, number>;
     by_platform?: Record<string, number>;
     by_vendor?: Record<string, number>;
@@ -1928,6 +2054,8 @@ export const api = {
       method: "POST", body: JSON.stringify(body),
     }),
   patchStatus: () => request<PatchStatus>("/api/patch/status"),
+  patchDashboard: (params?: Record<string, string | number | boolean | undefined>) =>
+    request<PatchDashboardResponse>(`/api/patch/dashboard${qs(params ?? {})}`),
   patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
   savePatchPolicy: (policy: PatchPolicy) =>
     request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),

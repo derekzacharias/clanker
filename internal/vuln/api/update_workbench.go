@@ -38,6 +38,7 @@ type updateWorkbenchFilter struct {
 	Overdue        *bool  `json:"overdue,omitempty"`
 	RebootRequired *bool  `json:"reboot_required,omitempty"`
 	HasCVEs        *bool  `json:"has_cves,omitempty"`
+	Urgent         *bool  `json:"urgent,omitempty"`
 }
 
 type updateWorkbenchCounts struct {
@@ -57,6 +58,7 @@ type updateWorkbenchCounts struct {
 	Declined         int            `json:"declined"`
 	Mixed            int            `json:"mixed"`
 	CriticalOrKEV    int            `json:"critical_or_kev"`
+	Urgent           int            `json:"urgent"`
 	BySeverity       map[string]int `json:"by_severity"`
 	ByState          map[string]int `json:"by_state"`
 	BySourceStatus   map[string]int `json:"by_source_status"`
@@ -204,6 +206,9 @@ func parseUpdateWorkbenchFilterFromURL(r *http.Request) (updateWorkbenchFilter, 
 		return f, err
 	}
 	if f.HasCVEs, err = updateBoolQuery(vals, "has_cves"); err != nil {
+		return f, err
+	}
+	if f.Urgent, err = updateBoolQuery(vals, "urgent"); err != nil {
 		return f, err
 	}
 	return normalizeUpdateWorkbenchFilter(f)
@@ -445,6 +450,12 @@ func updateItemMatchesFilter(item *model.UpdateCatalogItem, f updateWorkbenchFil
 	if f.HasCVEs != nil && (len(item.CVEs) > 0) != *f.HasCVEs {
 		return false
 	}
+	if f.Urgent != nil {
+		urgent := item.Kev || strings.EqualFold(item.Severity, "critical") || item.Overdue
+		if urgent != *f.Urgent {
+			return false
+		}
+	}
 	if f.Disposition != "" && f.Disposition != "any" {
 		if item.Disposition.State != f.Disposition {
 			return false
@@ -602,8 +613,12 @@ func workbenchCounts(items []model.UpdateCatalogItem) updateWorkbenchCounts {
 		if item.Kev {
 			c.Kev++
 		}
+		urgent := item.Kev || strings.EqualFold(item.Severity, "critical") || item.Overdue
 		if strings.EqualFold(item.Severity, "critical") || item.Kev {
 			c.CriticalOrKEV++
+		}
+		if urgent {
+			c.Urgent++
 		}
 		if item.Overdue {
 			c.Overdue++

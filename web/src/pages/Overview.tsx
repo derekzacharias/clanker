@@ -1,549 +1,64 @@
-import { ArrowRight, CheckCircle2, ChevronRight, Clock3, ListChecks, Plus, Radar, Server, ShieldAlert, TriangleAlert } from "lucide-react";
-import { RadarArt } from "../components/RadarArt";
+import {
+  ArrowRight,
+  CheckCircle2,
+  Clock3,
+  ListChecks,
+  Plus,
+  Server,
+  ShieldAlert,
+  TriangleAlert,
+} from "lucide-react";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useApi";
 import { Link, navigate } from "../lib/router";
 import { formatDate, pluralize, relativeTime, riskTone } from "../lib/format";
-import { Card, CardBody, CardHeader } from "../components/ui/Card";
-import { SeverityBadge, KevBadge, ApplicabilityBadge } from "../components/badges";
-import { Banner, EmptyState, ErrorState, LoadingBlock } from "../components/ui/Feedback";
-import { Button } from "../components/ui/Button";
 import { PageHeader } from "../components/PageHeader";
-import { ProcessStrip, type ProcessStep } from "../components/ProcessStrip";
 import { MetricCard } from "../components/MetricCard";
-import { SeverityDonut } from "../components/charts/SeverityDonut";
-import { AgingBars } from "../components/charts/AgingBars";
+import { Card, CardBody, CardHeader } from "../components/ui/Card";
+import { Badge } from "../components/ui/Badge";
+import { Button } from "../components/ui/Button";
 import { Collapsible } from "../components/ui/Collapsible";
+import { Banner, EmptyState, ErrorState, LoadingBlock } from "../components/ui/Feedback";
 import { InfoTooltip } from "../components/ui/InfoTooltip";
-
-
-import { postureFor, coverageIsCurrent } from "../lib/posture";
+import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
+import { ApplicabilityBadge, KevBadge, SeverityBadge } from "../components/badges";
+import { PatchComplianceTrend } from "../components/charts/PatchComplianceTrend";
 import { effectiveApplicability } from "../lib/applicability";
-export default function Overview() {
 
-  const overview = useAsync(() => api.overview());
-  const fixSummary = useAsync(() => api.fixVerifySummary());
-  const metrics = useAsync(() => api.metrics());
+const REASON_LABELS: Record<string, string> = {
+  failure: "failure",
+  pending_reboot: "pending reboot",
+  missed_window: "missed window",
+  stale_inventory: "stale inventory",
+};
 
-  const loading = (overview.loading && !overview.data) || (fixSummary.loading && !fixSummary.data);
-  if (loading) return <LoadingBlock label="Loading security overview" />;
-  if (overview.error) return <ErrorState message={overview.error.message} onRetry={overview.reload} />;
-  if (!overview.data) return null;
+function reasonLabel(reason: string): string {
+  return REASON_LABELS[reason] ?? reason.replaceAll("_", " ");
+}
 
-  const data = overview.data;
-  if (!data.has_data) {
-    return (
-      <div className="mx-auto max-w-2xl">
-        <Card className="first-scan mt-6 overflow-hidden sm:mt-14">
-          <div className="brand-gradient relative h-32 overflow-hidden" aria-hidden="true">
-            <RadarArt className="absolute left-1/2 top-1/2 w-96 -translate-x-[59%] -translate-y-1/2" />
-          </div>
-          <EmptyState
-            icon={<ShieldAlert className="size-7" />}
-            title="Run your first scan"
-            description={
-              <>
-                Clanker Guard inventories the software on an endpoint, correlates it against public vulnerability
-                intelligence, and shows what actually applies — with the evidence behind every finding.
-                <br />
-                <br />
-                Nothing is measured until you scan, so there are no metrics to show yet.
-              </>
-            }
-            action={
-              <Button variant="primary" onClick={() => navigate("/scans/new")}>
-                <Radar className="h-4 w-4" aria-hidden="true" /> Run your first scan
-              </Button>
-            }
-          />
-        </Card>
-      </div>
-    );
+function deploymentTone(state: string): string {
+  switch (state) {
+    case "verified":
+      return "border-low/35 bg-low-soft text-low";
+    case "failed":
+    case "still_present":
+    case "missed_window":
+      return "border-critical/30 bg-critical-soft text-critical";
+    case "awaiting_approval":
+    case "approved":
+    case "queued":
+    case "running":
+    case "reboot_required":
+    case "verification_pending":
+    case "needs_reconciliation":
+      return "border-high/35 bg-high-soft text-high";
+    default:
+      return "border-border-strong bg-surface-2 text-muted";
   }
+}
 
-  const errors = data.errors ?? [];
-  const limitations = data.limitations ?? [];
-  const priority = data.priority ?? [];
-  const feeds = data.feeds ?? [];
-  const severity = data.severity ?? [];
-  const staleFeeds = feeds.filter((f) => f.stale);
-  const m = metrics.data;
-  const fixKnown = Boolean(fixSummary.data) && !fixSummary.error;
-  const cards = fixSummary.data?.cards ?? [];
-  const card = (id: string) => cards.find((c) => c.id === id);
-  const readyFindings = card("ready")?.count ?? 0;
-  const readyActions = card("ready")?.actions ?? 0;
-  const investigationFindings = card("investigation")?.count ?? 0;
-  const investigationActions = card("investigation")?.actions ?? 0;
-  const waiting = card("waiting")?.count ?? 0;
-  const verifiedRecently = card("verified")?.count ?? 0;
-  const accepted = card("accepted")?.count ?? 0;
-  const open = readyFindings + investigationFindings;
-  const units = readyActions + investigationActions;
-  const coverageComplete = coverageIsCurrent(data.coverage);
-  const posture = postureFor({ coverageComplete, remediationKnown: fixKnown, open, actionable: data.metrics.actionable ?? 0 });
-  const staleAssets = data.coverage.stale;
-  const loadErrors: { label: string; message: string; retry: () => void }[] = [];
-  if (fixSummary.error) loadErrors.push({ label: "Remediation summary", message: fixSummary.error.message, retry: fixSummary.reload });
-  if (metrics.error) loadErrors.push({ label: "Remediation metrics", message: metrics.error.message, retry: metrics.reload });
-
-  // The next action is derived, not decorative: the first thing that is actually blocking
-  // the workflow, in workflow order: scan → prioritize → review fix → apply → verify → proof.
-  const nextAction = (() => {
-    if (!fixKnown) {
-      return {
-        title: "Remediation status unavailable",
-        why: fixSummary.error?.message ?? "The Remediation summary could not be loaded, so actionable and verification counts are unknown rather than zero.",
-        label: "Open Remediation",
-        to: "/remediation",
-      };
-    }
-    if (staleFeeds.length > 0) {
-      return {
-        title: "Refresh vulnerability intelligence",
-        why: `${staleFeeds.length} feed${staleFeeds.length === 1 ? " is" : "s are"} stale, so priorities and KEV flags may be wrong.`,
-        label: "Update intelligence",
-        to: "/settings?tab=intelligence",
-      };
-    }
-    if (waiting > 0) {
-      return {
-        title: `Verify ${pluralize(waiting, "finding")} waiting for proof`,
-        why: "A later complete assessment is the only thing that proves a finding is gone; an install success is not proof.",
-        label: "Review verification",
-        to: "/remediation?tab=verification",
-      };
-    }
-    if (readyFindings > 0) {
-      return {
-        title: `Review ${pluralize(readyActions, "ready fix action")}`,
-        why: `${pluralize(readyFindings, "finding")} have an exact update, preflight checks and verification guidance ready to review.`,
-        label: "Open Fix Plan",
-        to: "/remediation?tab=fix-plan&readiness=ready",
-      };
-    }
-    if (investigationFindings > 0) {
-      return {
-        title: `Investigate ${pluralize(investigationFindings, "finding")}`,
-        why: "These findings need more evidence before a confirmed update can be recommended.",
-        label: "Review investigation",
-        to: "/remediation?tab=fix-plan&readiness=needs_investigation",
-      };
-    }
-    if (staleAssets > 0) {
-      return {
-        title: `Assess ${pluralize(staleAssets, "stale asset")}`,
-        why: "Their findings are from an old scan, so the current picture is unknown.",
-        label: "Open scans",
-        to: "/scans",
-      };
-    }
-    return {
-      title: "No open findings in the fix plan",
-      why: "Check scan coverage and reassess after changes.",
-      label: "Run a scan",
-      to: "/scans/new",
-    };
-  })();
-
-  const steps: ProcessStep[] = [
-    {
-      key: "scan", label: "Scan", to: "/scans",
-      count: data.coverage.assessed, tone: coverageComplete ? "done" : "action",
-      hint: staleAssets > 0 ? `${staleAssets} stale` : coverageComplete ? "all current" : "coverage incomplete",
-    },
-    {
-      key: "prioritize", label: "Prioritize", to: "/vulnerabilities",
-      count: data.metrics.actionable ?? 0, tone: "info",
-      hint: "actionable findings",
-    },
-    {
-      key: "review-fix", label: "Review fix", to: "/remediation?tab=fix-plan",
-      count: units, tone: units > 0 ? "info" : "done",
-      hint: fixKnown ? `${pluralize(readyActions, "ready action")} · ${investigationActions} to investigate` : "fix plan unavailable",
-    },
-    {
-      key: "apply", label: "Apply", to: "/remediation?tab=fix-plan&readiness=ready",
-      count: readyActions, tone: "info",
-      hint: "updates to apply manually",
-    },
-    {
-      key: "verify", label: "Verify", to: "/remediation?tab=verification",
-      count: waiting, tone: waiting > 0 ? "action" : "info",
-      hint: "waiting for a qualifying rescan",
-    },
-    {
-      key: "proof", label: "Proof", to: "/remediation?tab=verification",
-      count: verifiedRecently, tone: "info",
-      hint: "verified in the last 30 days",
-    },
-  ];
-
-  return (
-    <div className="overview space-y-4 xl:space-y-5">
-      <PageHeader
-        title="Overview"
-        description={
-          <>
-            <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 align-middle">
-              <span className="inline-flex items-center gap-1.5">
-                <Server className="size-3.5" aria-hidden="true" />{pluralize(data.metrics.assets, "asset")}
-              </span>
-              <span className="inline-flex items-center gap-1.5">
-                <Clock3 className="size-3.5" aria-hidden="true" />Last scan {relativeTime(data.coverage.last_scan_at)}
-              </span>
-              <span className="text-muted">{formatDate(data.coverage.last_scan_at)}</span>
-            </span>
-          </>
-        }
-        help={`This page answers four questions: how exposed you are right now, what needs attention, what to do next, and whether things are improving. The numbers come from the most recent completed assessment of each system, so a system scanned a week ago still counts with its old results until it is scanned again.`}
-        actions={
-          <Button className="hidden lg:inline-flex" variant="primary" onClick={() => navigate("/scans/new")}>
-            <Plus className="size-[18px]" aria-hidden="true" /> New scan
-          </Button>
-        }
-      />
-
-      {loadErrors.length > 0 ? (
-        <Banner tone="danger" title="Some overview data could not be loaded">
-          <ul className="list-disc pl-4">
-            {loadErrors.map((e) => (
-              <li key={e.label}>
-                {e.label}: {e.message}{" "}
-                <button type="button" className="underline underline-offset-2" onClick={e.retry}>
-                  Retry
-                </button>
-              </li>
-            ))}
-          </ul>
-          <p className="mt-1">Counts from the failed request are shown as unknown (—), not zero.</p>
-        </Banner>
-      ) : null}
-
-      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:gap-5">
-        <MetricCard
-          label="Ready to patch"
-          value={fixKnown ? readyFindings : "—"}
-          hint={fixKnown ? `${pluralize(readyActions, "fix action")} with exact update guidance` : "Remediation summary unavailable"}
-          icon={ListChecks}
-          to="/remediation?tab=fix-plan&readiness=ready"
-          help={<>Open findings with an exact, evidence-backed corrective action. One package upgrade or cumulative update can close many findings, so the number of actions is smaller than the number of findings.</>}
-        />
-        <MetricCard
-          label="Needs investigation"
-          value={fixKnown ? investigationFindings : "—"}
-          hint={fixKnown ? `${pluralize(investigationActions, "action")} without a confirmed update` : "unknown"}
-          icon={TriangleAlert}
-          to="/remediation?tab=fix-plan&readiness=needs_investigation"
-          tone={investigationFindings > 0 ? "high" : "neutral"}
-          help={<>Findings where the evidence is uncertain, no fixed version is published, or the update path needs a human decision. Clanker never presents an uncertain update as confirmed remediation.</>}
-        />
-        <MetricCard
-          label="Waiting for verification"
-          value={fixKnown ? waiting : "—"}
-          hint={fixKnown ? "Awaiting a qualifying rescan" : "unknown"}
-          icon={Clock3}
-          to="/remediation?tab=verification"
-          tone={waiting > 0 ? "high" : "neutral"}
-          help={<>Findings whose update was recorded as applied but has not yet been proven gone by a complete later assessment. Installation success is not verification.</>}
-        />
-        <MetricCard
-          label="Verified recently"
-          value={fixKnown ? verifiedRecently : "—"}
-          hint={fixKnown ? "Verified in the last 30 days" : "unknown"}
-          icon={CheckCircle2}
-          to="/remediation?tab=verification"
-          tone={verifiedRecently > 0 ? "positive" : "neutral"}
-          help={<>Findings independently verified resolved by a later qualifying assessment, each backed by an immutable receipt referencing that assessment.</>}
-        />
-      </div>
-
-      <div className="overview-summary grid gap-4 xl:gap-5">
-        <Card className="posture-card brand-gradient relative isolate flex flex-col overflow-hidden text-white">
-          <RadarArt className="posture-art" />
-          <div className="posture-summary relative flex flex-1 flex-col justify-center px-5 py-5 sm:px-6">
-            <h2 className="relative flex items-center gap-1 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-cyan-200">
-              Current posture
-              <InfoTooltip label="About current posture">
-                A partial scan can add findings. Only a complete scan can establish that
-                an earlier finding is absent. Check the report for skipped checks.
-              </InfoTooltip>
-            </h2>
-            <p className={`relative mt-1.5 max-w-[32rem] text-balance leading-snug tracking-tight ${posture.kind === "unknown" ? "text-sm" : "text-lg sm:text-[1.375rem]"}`}>
-              {posture.kind === "unknown" ? (
-                <>
-                  {!coverageComplete ? "Scan coverage is incomplete, stale or unknown" : "Remediation status is unavailable or inconsistent"}
-                  {data.metrics.actionable ? ` (${data.metrics.actionable} actionable in the last assessment)` : ""}. Review scan history before relying on these counts.
-                </>
-              ) : posture.kind === "clear" ? (
-                <>No actionable findings in scope.</>
-              ) : (
-                <>
-                  <span className="block font-semibold">
-                    {pluralize(open, "open finding")} across{" "}
-                    <span className="whitespace-nowrap">{pluralize(units, "fix action")}</span>
-                  </span>
-                  <span className="mt-1.5 block text-sm tracking-normal text-blue-100">
-                    {waiting > 0 ? (
-                      <span className="font-semibold text-[#ffd091]">{pluralize(waiting, "finding")} waiting for verification</span>
-                    ) : (
-                      "Nothing waiting for verification"
-                    )}
-                    {accepted > 0 ? (
-                      <span className="font-semibold text-[#ffd091]"> · {pluralize(accepted, "accepted risk")}</span>
-                    ) : null}
-                  </span>
-                </>
-              )}
-            </p>
-          </div>
-          <div className="next-action relative flex flex-wrap items-center justify-between gap-3">
-            <div className="min-w-[min(100%,14rem)] flex-1">
-              <p className="mb-1 text-[0.6875rem] font-semibold uppercase tracking-[0.12em] text-cyan-200">Next action</p>
-              <p className="text-sm font-semibold">{nextAction.title}</p>
-              <p className="mt-1 text-xs leading-[1.125rem] text-blue-100">{nextAction.why}</p>
-            </div>
-            <Button variant="secondary" size="sm" className="posture-action" onClick={() => navigate(nextAction.to)}>
-              {nextAction.label} <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Button>
-          </div>
-        </Card>
-        <Card className="severity-panel flex flex-col p-4 sm:p-5">
-          <div className="mb-2 flex flex-wrap items-center justify-between gap-x-2">
-            <h2 className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
-              Severity mix
-              <InfoTooltip label="About severity mix">
-                What the open findings look like by advisory severity, across every assessed system.
-                Select a band to jump to those findings. Severity is the advisory&apos;s rating; priority
-                on the Remediation page is when this organisation should act.
-              </InfoTooltip>
-            </h2>
-            <Link to="/vulnerabilities" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
-              Open the findings list <ArrowRight className="size-3.5" aria-hidden="true" />
-            </Link>
-          </div>
-          <div className="my-auto">
-            <SeverityDonut
-              rows={severity.map((r) => ({ key: r.key, count: r.count }))}
-              onSelect={(sev) => navigate(`/vulnerabilities?severity=${encodeURIComponent(sev)}`)}
-            />
-          </div>
-        </Card>
-      </div>
-
-      {staleFeeds.length > 0 ? (
-        <Banner tone="warn" title="Vulnerability intelligence is stale">
-          {staleFeeds.map((f) => `${f.source} last synced ${relativeTime(f.last_sync)}`).join(" · ")}. Findings may be
-          incomplete until the feeds are refreshed.{" "}
-          <Link to="/settings?tab=intelligence" className="text-accent underline underline-offset-2 hover:text-accent-hover">
-            Update intelligence
-          </Link>
-        </Banner>
-      ) : null}
-
-      {data.apps && data.apps.nvd_missing > 0 ? (
-        <Banner tone="warn" title="Installed applications are not being assessed">
-          {data.apps.nvd_missing === 1
-            ? "One asset has installed applications that were inventoried but not evaluated"
-            : `${data.apps.nvd_missing} assets have installed applications that were inventoried but not evaluated`}{" "}
-          because the NVD dataset has never been synchronized. Zero application findings means &ldquo;not
-          assessed&rdquo;, not &ldquo;patched&rdquo;. Run <span className="mono">clanker-guard-agent feeds update --with-nvd</span>{" "}
-          on the server to close this gap.
-        </Banner>
-      ) : null}
-
-      {data.metrics.needs_investigation > 0 ? (
-        <Banner
-          tone="info"
-          title={`${pluralize(data.metrics.needs_investigation, "finding")} ${data.metrics.needs_investigation === 1 ? "needs" : "need"} investigation`}
-        >
-          These matched an advisory but the evidence is incomplete or conflicting (often a vendor backport). They are
-          excluded from the actionable count until confirmed.
-        </Banner>
-      ) : null}
-
-      <div className="overview-analysis grid gap-4 xl:gap-5">
-        <Card className="min-w-0">
-          <CardHeader
-            title="Most urgent findings"
-            description="Ranked by risk, including exploitation, exposure and confidence."
-            actions={
-              <Link to="/vulnerabilities" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
-                View all <ArrowRight className="size-3.5" aria-hidden="true" />
-              </Link>
-            }
-          />
-          <CardBody className="p-0">
-            {priority.length === 0 ? (
-              <p className="p-4 text-sm text-muted">
-                No actionable findings in the assessed scope. That is not proof the environment is secure — see coverage
-                below.
-              </p>
-            ) : (
-              <ul className="urgent-list divide-y divide-border">
-                {priority.slice(0, 5).map((f) => (
-                  <li key={f.id}>
-                    <Link
-                      to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}&asset=${encodeURIComponent(f.asset)}`}
-                      className="urgent-row hover:bg-surface-2"
-                    >
-                      <span className="min-w-0">
-                        <span className="block text-sm font-semibold">{f.cve}</span>
-                        <span className="mt-1 flex flex-wrap items-baseline gap-x-1 text-xs text-subtle">
-                          <span>{f.product}</span>
-                          <span className="font-mono">{f.installed_version}</span>
-                        </span>
-                      </span>
-                      <span className="flex min-w-0 items-center gap-1.5 text-[0.8125rem] text-muted">
-                        <Server className="size-3.5 shrink-0" aria-hidden="true" />{f.asset}
-                      </span>
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        <SeverityBadge severity={f.severity} />
-                        {f.kev ? <KevBadge ransomware={f.kev_ransomware} /> : null}
-                        <ApplicabilityBadge value={effectiveApplicability(f) as typeof f.affected} />
-                      </span>
-                      <span className="flex items-center justify-end gap-2">
-                        <span className={`num text-sm font-semibold ${riskTone(f.risk_score)}`}>{f.risk_score.toFixed(1)}</span>
-                        <ChevronRight className="size-4 text-subtle" aria-hidden="true" />
-                      </span>
-                    </Link>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </CardBody>
-        </Card>
-        <Card className="flex flex-col p-4 sm:p-5">
-          <h2 className="mb-4 flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
-            Age of open findings
-            <InfoTooltip label="About finding age">
-              How long open findings have been known, measured from the first scan that reported them.
-              A shape that piles up on the right means fixes are not keeping up with discovery, even
-              if the total stays flat.
-            </InfoTooltip>
-          </h2>
-          <AgingBars buckets={metrics.data?.age_buckets ?? []} />
-        </Card>
-      </div>
-
-      <ProcessStrip steps={steps} />
-
-      {data.improvements_available > 0 ? (
-        <Banner tone="success" title={`${pluralize(data.improvements_available, "detection improvement")} available for review`}>
-          Generated from verified analyst reviews, tested against fixtures. Nothing is deployed without approval.{" "}
-          <Link to="/settings?tab=improvement" className="text-accent underline underline-offset-2 hover:text-accent-hover">
-            Review proposals
-          </Link>
-        </Banner>
-      ) : null}
-
-      <div className="grid items-start gap-4 lg:grid-cols-2 xl:gap-5">
-        {/* 4: progress, from stored evidence. */}
-        <Card className="p-4 sm:p-5">
-          <h2 className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em]">
-            Fix &amp; verification progress
-            <InfoTooltip label="About process metrics">
-              Time to fix is measured from the first scan that reported a finding to the scan that
-              proved it gone. It only appears for findings that have been verified, so a new
-              installation shows a dash rather than an invented number. Ageing counts open findings
-              by how long ago they were first seen.
-            </InfoTooltip>
-          </h2>
-          {m ? (
-            <>
-              <dl className="mt-3 space-y-2.5 text-sm">
-                <div className="flex items-baseline justify-between gap-2">
-                  <dt className="text-muted">Median time to fix</dt>
-                  <dd className="num font-medium">
-                    {m.time_to_fix?.length ? `${m.time_to_fix[0].median_days} d` : "—"}
-                  </dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <dt className="text-muted">Verified closed</dt>
-                  <dd className="num font-medium">{m.verified ?? 0}</dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <dt className="text-muted">Reopened</dt>
-                  <dd className="num font-medium">{m.reopened ?? 0}</dd>
-                </div>
-                <div className="flex items-baseline justify-between gap-2">
-                  <dt className="text-muted">Exceptions expiring</dt>
-                  <dd className="num font-medium">{m.acceptances_due ?? 0}</dd>
-                </div>
-              </dl>
-              <p className="mt-3 text-xs text-subtle">
-                Time to fix appears once findings are closed by a later scan. Nothing here is estimated.
-              </p>
-            </>
-          ) : (
-            <p className="mt-2 text-sm text-muted">Process metrics are unavailable on this server.</p>
-          )}
-        </Card>
-        <Card className="p-4 sm:p-5">
-          <Collapsible
-            title="Coverage and limitations"
-            summary={`${data.coverage.assessed} assessed · ${data.coverage.incomplete ?? "unknown"} incomplete · ${data.coverage.stale} stale · ${limitations.length} limits`}
-          >
-            <dl className="space-y-1.5 text-sm">
-              <Row label="Assets assessed" value={String(data.coverage.assessed)} />
-              <Row label={`Not scanned in ${data.coverage.stale_after_days} days`} value={String(data.coverage.stale)} />
-              <Row label="Failed assessments (24 h)" value={String(data.coverage.failed_recent)} />
-              <Row label="Incomplete or unassessed" value={String(data.coverage.incomplete ?? "Unknown")} />
-              <Row label="Latest scan" value={formatDate(data.coverage.last_scan_at)} />
-            </dl>
-            <ul className="mt-3 list-disc space-y-1 pl-5 text-xs text-muted">
-              {(limitations.length ? limitations : ["No limitations reported."]).map((l) => (
-                <li key={l}>{l}</li>
-              ))}
-            </ul>
-            {errors.length > 0 ? (
-              <div className="mt-3">
-                <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">Degraded coverage</h4>
-                <ul className="mt-1 space-y-1 text-sm text-high">
-                  {errors.map((e) => (
-                    <li key={e}>{e}</li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-            <p className="mt-2 text-xs text-muted">
-              A completed scan is not proof the environment is secure: it covers only the packages and sources listed
-              here.
-            </p>
-          </Collapsible>
-        </Card>
-      </div>
-
-      {data.apps ? (
-        <Card className="p-4 sm:p-5">
-          <p className="flex items-center gap-1 text-base font-semibold tracking-[-0.025em] mb-4">
-            Application assessment
-            <InfoTooltip label="About application assessment">
-              Installed desktop applications (browsers, Office, runtimes, third-party software) are
-              correlated against the local NVD CVE dataset. Coverage is the proportion of discovered
-              applications that were successfully evaluated: an application without a vulnerability
-              mapping stays visible as a gap — it is never counted as secure.
-            </InfoTooltip>
-          </p>
-          <dl className="space-y-1.5 text-sm">
-            <Row label="Applications discovered" value={String(data.apps.apps_discovered)} />
-            <Row label="Applications evaluated" value={String(data.apps.apps_evaluated)} />
-            <Row label="Applications without a mapping" value={String(data.apps.apps_unmapped)} />
-            <Row label="Applications with vulnerabilities" value={String(data.apps.apps_with_findings)} />
-            <Row label="Application findings" value={`${data.metrics.app_findings} (${data.metrics.os_findings} OS)`} />
-            <Row label="Application findings in KEV" value={String(data.metrics.app_kev)} />
-          </dl>
-          <p className="mt-3 text-xs text-subtle">
-            Operating-system findings (distribution advisories and Windows servicing) are counted
-            separately so a patched OS never hides vulnerable applications.{" "}
-            <Link to="/vulnerabilities?category=application" className="text-accent underline underline-offset-2">
-              Open application findings
-            </Link>
-          </p>
-        </Card>
-      ) : null}
-    </div>
-  );
+function deploymentLabel(state: string): string {
+  return state ? state.replaceAll("_", " ") : "Unknown";
 }
 
 function Row({ label, value }: { label: string; value: string }) {
@@ -551,6 +66,437 @@ function Row({ label, value }: { label: string; value: string }) {
     <div className="flex items-baseline justify-between gap-3">
       <span className="text-muted">{label}</span>
       <span className="num font-medium">{value}</span>
+    </div>
+  );
+}
+
+export default function Overview() {
+  const dashboard = useAsync(() => api.patchDashboard());
+  const overview = useAsync(() => api.overview());
+
+  if (dashboard.loading && !dashboard.data) {
+    return <LoadingBlock label="Loading patch dashboard" />;
+  }
+  if (dashboard.error) {
+    return (
+      <div>
+        <PageHeader
+          title="Overview"
+          description="Operational patch compliance, urgent updates, endpoint attention and recent deployments."
+          help="Patch metrics come from the shared patch metric contract and server-side update evidence. If the dashboard request fails, values stay unknown rather than becoming zero."
+        />
+        <ErrorState title="Could not load the patch dashboard" message={dashboard.error.message} onRetry={dashboard.reload} />
+      </div>
+    );
+  }
+  if (!dashboard.data) return null;
+  const d = dashboard.data;
+  const compliance = d.compliance;
+  const coverage = compliance.coverage;
+  const percent = compliance.percent;
+  const complianceValue = percent === null ? "Not assessed" : `${percent.toFixed(1)}%`;
+  const complianceHint =
+    compliance.denominator > 0
+      ? `${compliance.compliant_endpoints} of ${compliance.denominator} fresh eligible endpoints have zero required updates`
+      : "No fresh eligible endpoints in scope; compliance is unknown, not zero";
+  const complianceTone = percent === null ? "neutral" : percent >= 100 ? "positive" : "high";
+  const attention = d.needs_attention;
+  const attentionReasons = Object.entries(attention.by_reason)
+    .filter(([, count]) => count > 0)
+    .sort((a, b) => b[1] - a[1])
+    .map(([reason, count]) => `${reasonLabel(reason)} ${count}`)
+    .join(" · ");
+  const nonFresh = coverage.stale_or_partial + coverage.unreachable_or_unsupported + coverage.not_assessed + coverage.unknown_evidence;
+  const coveragePct = compliance.coverage_percent === null ? "Unknown" : `${compliance.coverage_percent.toFixed(1)}%`;
+  const onboarding = d.onboarding_required || coverage.total_endpoints === 0;
+  const notAssessed = compliance.denominator === 0;
+  const staleFeeds = (overview.data?.feeds ?? []).filter((f) => f.stale);
+  const security = overview.data;
+  const priority = security?.priority ?? [];
+  const limitations = security?.limitations ?? [];
+  const securityErrors = security?.errors ?? [];
+
+  return (
+    <div className="overview space-y-4 xl:space-y-5">
+      <PageHeader
+        title="Overview"
+        description={
+          <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1">
+            <span>Scope: {d.scope.label}</span>
+            <span className="inline-flex items-center gap-1.5">
+              <Server className="size-3.5" aria-hidden="true" />
+              {pluralize(coverage.active_enrolled_endpoints, "active endpoint")}
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <Clock3 className="size-3.5" aria-hidden="true" />Updated {relativeTime(d.generated_at)}
+            </span>
+            <span>{formatDate(d.generated_at)}</span>
+          </span>
+        }
+        help="This dashboard answers the patch-management questions first: what percentage of freshly assessed eligible endpoints are compliant, how many endpoints need required updates, which distinct updates are urgent (critical, known-exploited or overdue), which endpoints need attention, and what was deployed recently. Unknown, stale and excluded evidence is shown separately and is never counted as compliant."
+        actions={
+          <Button variant="primary" onClick={() => navigate("/updates")}>
+            Review updates <ArrowRight className="size-4" aria-hidden="true" />
+          </Button>
+        }
+      />
+
+      <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+        <span className="flex flex-wrap items-center gap-2">
+          <Badge className="border-accent/30 bg-accent-soft text-accent">Scope: {d.scope.label}</Badge>
+          <span className="inline-flex items-center gap-1 text-muted">
+            Policy: <span className="mono">{d.policy.key}</span>
+            <InfoTooltip label="About the required update policy">
+              {d.policy.description} Required severities: {d.policy.required_severities.join(", ")}. Pending approval, held and declined updates all remain missing until independent verification proves them installed. Accepted CVE risk exceptions are separate and do not change this metric.
+            </InfoTooltip>
+          </span>
+          <span className="text-subtle">{d.scope.note}</span>
+        </span>
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted">
+          <span>Overall coverage {coveragePct}</span>
+          <span>Eligible denominator {compliance.denominator}</span>
+          <span>Excluded {coverage.excluded_endpoints}</span>
+        </span>
+      </Card>
+
+      {onboarding ? (
+        <Card>
+          <EmptyState
+            icon={<Server className="h-5 w-5" />}
+            title="Not assessed"
+            description="No endpoint has fresh complete update evidence yet, so patch compliance, urgent updates and attention counts are unknown rather than zero. Enroll an endpoint with the signed agent and expiring single-use token, or run a first scan."
+            action={
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button variant="primary" onClick={() => navigate("/endpoints?add=1")}>
+                  <Plus className="h-4 w-4" aria-hidden="true" /> Add endpoint
+                </Button>
+                <Button variant="secondary" onClick={() => navigate("/scans/new")}>
+                  Run first scan
+                </Button>
+              </div>
+            }
+          />
+        </Card>
+      ) : null}
+
+      {!onboarding && notAssessed ? (
+        <Banner tone="warn" title="Not assessed: no fresh complete update evidence yet">
+          {coverage.active_enrolled_endpoints} active endpoint{coverage.active_enrolled_endpoints === 1 ? "" : "s"} exist, but none has fresh complete update evidence ({coverage.not_assessed} not assessed, {coverage.stale_or_partial} stale or partial, {coverage.unreachable_or_unsupported + coverage.unknown_evidence} unavailable or unknown). Compliance stays unknown instead of zero. Use{" "}
+          <Link to="/endpoints?freshness=stale" className="text-accent underline underline-offset-2">Endpoints</Link>{" "}
+          to inspect evidence or{" "}
+          <Link to="/endpoints?add=1" className="text-accent underline underline-offset-2">Add endpoint</Link>.
+        </Banner>
+      ) : null}
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4 xl:gap-5">
+        <MetricCard
+          label="Patch compliance"
+          value={complianceValue}
+          hint={complianceHint}
+          icon={CheckCircle2}
+          to="/endpoints?compliance=non_compliant"
+          tone={complianceTone}
+          help={<>Compliance is fresh eligible endpoints with zero required missing updates divided by all fresh eligible endpoints. Required updates are critical or high offered candidates with a Security Updates classification or CVE under the default policy. Pending approval, held and declined updates remain missing; accepted CVE risk exceptions do not change this metric. Opening this card lists non-compliant endpoints.</>}
+        />
+        <MetricCard
+          label="Endpoints needing updates"
+          value={d.endpoints_needing_updates}
+          hint={`${pluralize(d.required_updates_count, "required update identity")} across ${compliance.denominator} fresh eligible endpoint${compliance.denominator === 1 ? "" : "s"}`}
+          icon={ListChecks}
+          to="/endpoints?needs_updates=true"
+          tone={d.endpoints_needing_updates > 0 ? "high" : "neutral"}
+          help={<>Distinct fresh eligible endpoints with at least one required applicable missing candidate. One update identity can affect many endpoints; pending/hold/decline decisions do not make a required update installed.</>}
+        />
+        <MetricCard
+          label="Urgent updates"
+          value={d.urgent_updates}
+          hint={`${pluralize(d.urgent_affected_endpoints, "affected endpoint")} · ${d.urgent_unknown_deadline_updates} with unknown deadline`}
+          icon={ShieldAlert}
+          to="/updates?urgent=true"
+          tone={d.urgent_updates > 0 ? "critical" : "neutral"}
+          help={<>Distinct update identities with at least one critical, CISA KEV or overdue affected system. Missing remediation deadlines are reported as unknown, never as on time or overdue. Opening this card lists urgent updates in the Updates workspace.</>}
+        />
+        <MetricCard
+          label="Needs attention"
+          value={attention.unique_endpoints}
+          hint={`${attention.overlapping_endpoints} overlapping reason${attention.overlapping_endpoints === 1 ? "" : "s"} · ${attention.total_reason_assignments} reason assignment${attention.total_reason_assignments === 1 ? "" : "s"}`}
+          icon={TriangleAlert}
+          to="/endpoints?needs_attention=true"
+          tone={attention.unique_endpoints > 0 ? "high" : "neutral"}
+          help={<>Distinct active or scan-only endpoints with failure, pending reboot, missed patch window or stale/unavailable inventory evidence. Reasons overlap; the endpoint count is unique while each reason and overlap is shown separately. Revoked and decommissioned records are excluded and shown in coverage.</>}
+        />
+      </div>
+
+      {!notAssessed && (nonFresh > 0 || coverage.excluded_endpoints > 0 || attention.unique_endpoints > 0) ? (
+        <Banner tone="warn" title="Freshness and attention">
+          <div className="space-y-1">
+            <p>
+              Fresh complete update evidence covers {compliance.denominator} of {coverage.active_enrolled_endpoints} active endpoints ({compliance.active_coverage_percent === null ? "unknown" : `${compliance.active_coverage_percent.toFixed(1)}%`}); overall scope coverage {coveragePct}. Not assessed {coverage.not_assessed}, stale/partial {coverage.stale_or_partial}, unreachable/unsupported {coverage.unreachable_or_unsupported}, unknown evidence {coverage.unknown_evidence}, excluded from compliance scope {coverage.excluded_endpoints} (scan-only, revoked, decommissioned or identity-conflict records).
+            </p>
+            {attention.unique_endpoints > 0 ? (
+              <p>
+                Needs attention: {pluralize(attention.unique_endpoints, "endpoint")} with {attentionReasons || "overlapping reasons"} ({attention.overlapping_endpoints} with overlapping reasons).{" "}
+                <Link to="/endpoints?needs_attention=true" className="text-accent underline underline-offset-2">Open affected endpoints</Link>
+              </p>
+            ) : null}
+            {nonFresh > 0 ? (
+              <p>
+                Unknown or stale evidence is excluded from the compliance denominator and never treated as compliant.{" "}
+                <Link to="/endpoints?freshness=stale" className="text-accent underline underline-offset-2">Review stale evidence</Link>
+              </p>
+            ) : null}
+          </div>
+        </Banner>
+      ) : null}
+
+      <div className="grid min-w-0 items-start gap-4 xl:grid-cols-3 xl:gap-5">
+        <Card className="min-w-0 xl:col-span-2">
+          <CardHeader
+            title="30-day patch compliance trend"
+            description="Drawn only from real stored daily snapshots. Missing denominators are gaps, never zero."
+            actions={
+              <span className="inline-flex items-center gap-1 text-xs text-muted">
+                {d.trend.days}-day window
+                <InfoTooltip label="About the compliance trend">
+                  Daily snapshots are recorded from the same shared metric definition as the cards above. A trend appears only after at least two stored daily snapshots exist; no intermediate points or sample data are invented. The table exposes every stored value without relying on colour or hover.
+                </InfoTooltip>
+              </span>
+            }
+          />
+          <CardBody className="min-w-0">
+            {d.trend.history_available ? (
+              <PatchComplianceTrend points={d.trend.points} />
+            ) : (
+              <div className="space-y-2 text-sm text-muted">
+                <p className="font-medium text-fg">No historical compliance trend yet</p>
+                {d.trend.points.length === 1 ? (
+                  <p>
+                    One stored snapshot exists for {d.trend.points[0].date}
+                    {d.trend.points[0].compliance_percent === null
+                      ? " with no fresh eligible denominator."
+                      : ` (${d.trend.points[0].compliance_percent.toFixed(1)}%).`}{" "}
+                    A line appears only after a second stored day, so nothing is interpolated or fabricated.
+                  </p>
+                ) : (
+                  <p>No stored compliance snapshots in the last 30 days yet. Unknown is not plotted as zero.</p>
+                )}
+              </div>
+            )}
+          </CardBody>
+        </Card>
+
+        <Card>
+          <CardHeader title="Prioritized actions" description="Ordered by patch impact; each link opens the matching filtered list." />
+          <CardBody className="p-0">
+            {d.actions.length === 0 ? (
+              <p className="p-4 text-sm text-muted">
+                No patch actions are pending. Compliance is {complianceValue} across {pluralize(compliance.denominator, "fresh eligible endpoint")}; review the Updates workspace for optional non-required updates.
+              </p>
+            ) : (
+              <ol className="divide-y divide-border">
+                {d.actions.map((action) => (
+                  <li key={action.id} className="p-4">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="min-w-0 flex-1">
+                        <p className="text-sm font-semibold">{action.title}</p>
+                        <p className="mt-1 text-xs leading-5 text-muted">{action.reason}</p>
+                        {action.affected_endpoints > 0 ? (
+                          <p className="mt-1 text-xs text-subtle">{pluralize(action.affected_endpoints, "affected endpoint")}</p>
+                        ) : null}
+                      </div>
+                      <Link
+                        to={action.href}
+                        className="inline-flex max-w-full shrink items-center gap-1 rounded-control border border-border-strong bg-surface px-3 py-1.5 text-left text-xs font-semibold text-fg hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                      >
+                        {action.title} <ArrowRight className="size-3.5" aria-hidden="true" />
+                      </Link>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+            )}
+          </CardBody>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader
+          title="Recent deployments"
+          description="Latest managed patch operations and their server-recorded states."
+          actions={
+            <Link to="/remediation?tab=verification" className="inline-flex items-center gap-1 text-xs font-semibold text-accent hover:underline">
+              Open deployment history <ArrowRight className="size-3.5" aria-hidden="true" />
+            </Link>
+          }
+        />
+        {d.recent_deployments.length === 0 ? (
+          <CardBody>
+            <p className="text-sm text-muted">No managed deployments have been recorded yet. Deployment history appears here after an authorized operation is requested.</p>
+          </CardBody>
+        ) : (
+          <TableWrap>
+            <Table caption="Recent managed deployments">
+              <thead>
+                <tr>
+                  <Th>Endpoint</Th>
+                  <Th>Action</Th>
+                  <Th>State</Th>
+                  <Th>Updated</Th>
+                  <Th>Result</Th>
+                </tr>
+              </thead>
+              <tbody>
+                {d.recent_deployments.map((dep, index) => (
+                  <Tr key={`${dep.asset}-${dep.action}-${dep.updated_at}-${index}`}>
+                    <Td className="font-medium">{dep.asset}</Td>
+                    <Td>
+                      <span>{dep.action}</span>
+                      {dep.target ? <span className="mono block text-xs text-muted">{dep.target}</span> : null}
+                    </Td>
+                    <Td><Badge className={deploymentTone(dep.state)}>{deploymentLabel(dep.state)}</Badge></Td>
+                    <Td className="whitespace-nowrap text-xs">{formatDate(dep.updated_at)}<span className="block text-subtle">{relativeTime(dep.updated_at)}</span></Td>
+                    <Td className="max-w-[20rem] text-xs text-muted">{dep.result_note || "No result note recorded"}</Td>
+                  </Tr>
+                ))}
+              </tbody>
+            </Table>
+          </TableWrap>
+        )}
+      </Card>
+
+      <Card>
+        <CardHeader
+          title="Security diagnostics"
+          description="Vulnerability findings, severity and coverage remain available below. Patch metrics above do not hide, resolve or replace findings."
+          actions={
+            <span className="flex flex-wrap gap-3 text-xs">
+              <Link to="/vulnerabilities" className="text-accent underline underline-offset-2">Open Findings</Link>
+              <Link to="/remediation" className="text-accent underline underline-offset-2">Open Remediation</Link>
+              <Link to="/remediation?tab=exceptions" className="text-accent underline underline-offset-2">Risk exceptions</Link>
+            </span>
+          }
+        />
+        <CardBody className="space-y-3">
+          {overview.loading && !security ? <LoadingBlock label="Loading vulnerability diagnostics" /> : null}
+          {overview.error ? <ErrorState title="Vulnerability diagnostics unavailable" message={overview.error.message} onRetry={overview.reload} /> : null}
+          {security && !security.has_data ? (
+            <p className="text-sm text-muted">
+              No vulnerability assessment is stored yet. Run a scan to add finding and coverage details; patch metrics stay independent.
+            </p>
+          ) : null}
+          {security && security.has_data ? (
+            <>
+              <div className="flex flex-wrap gap-2 text-xs">
+                <Badge className="border-border bg-surface-2 text-muted">{pluralize(security.metrics.assets, "assessed asset")}</Badge>
+                <Badge className="border-border bg-surface-2 text-muted">{pluralize(security.metrics.actionable ?? 0, "actionable finding")}</Badge>
+                <Badge className="border-critical/30 bg-critical-soft text-critical">{security.metrics.critical} critical</Badge>
+                <Badge className="border-high/30 bg-high-soft text-high">{security.metrics.high} high</Badge>
+                <Badge className="border-critical/30 bg-critical-soft text-critical">{security.metrics.kev} KEV</Badge>
+                {security.metrics.needs_investigation > 0 ? (
+                  <Badge className="border-unknown/40 bg-unknown-soft text-unknown">{security.metrics.needs_investigation} need investigation</Badge>
+                ) : null}
+              </div>
+              {staleFeeds.length > 0 ? (
+                <Banner tone="warn" title="Vulnerability intelligence is stale">
+                  {staleFeeds.map((f) => `${f.source} last synced ${relativeTime(f.last_sync)}`).join(" · ")}. Findings may be incomplete until feeds are refreshed.{" "}
+                  <Link to="/settings?tab=intelligence" className="text-accent underline underline-offset-2">Update intelligence</Link>
+                </Banner>
+              ) : null}
+              {security.apps && security.apps.nvd_missing > 0 ? (
+                <Banner tone="warn" title="Installed applications are not being assessed">
+                  {security.apps.nvd_missing === 1
+                    ? "One asset has installed applications that were inventoried but not evaluated"
+                    : `${security.apps.nvd_missing} assets have installed applications that were inventoried but not evaluated`}{" "}
+                  because the NVD dataset has never been synchronized. Zero application findings means "not assessed", not "patched". Run <span className="mono">clanker-guard-agent feeds update --with-nvd</span> on the server to close this gap.
+                </Banner>
+              ) : null}
+              {security.apps ? (
+                <div className="rounded-md border border-border bg-surface-2 p-3">
+                  <p className="flex items-center gap-1 text-sm font-semibold">
+                    Application assessment
+                    <InfoTooltip label="About application assessment">
+                      Installed desktop applications are correlated against the local NVD CVE dataset. Coverage is the proportion of discovered applications evaluated; an unmapped application stays visible as a gap and is never counted as secure.
+                    </InfoTooltip>
+                  </p>
+                  <dl className="mt-2 grid gap-x-6 gap-y-1 sm:grid-cols-2">
+                    <Row label="Applications discovered" value={String(security.apps.apps_discovered)} />
+                    <Row label="Applications evaluated" value={String(security.apps.apps_evaluated)} />
+                    <Row label="Applications without a mapping" value={String(security.apps.apps_unmapped)} />
+                    <Row label="Applications with vulnerabilities" value={String(security.apps.apps_with_findings)} />
+                    <Row label="Application findings" value={`${security.metrics.app_findings ?? 0} (${security.metrics.os_findings ?? 0} OS)`} />
+                    <Row label="Application findings in KEV" value={String(security.metrics.app_kev ?? 0)} />
+                  </dl>
+                  <p className="mt-2 text-xs text-muted">
+                    Operating-system findings (distribution advisories and Windows servicing) are counted separately so a patched OS never hides vulnerable applications.{" "}
+                    <Link to="/vulnerabilities?category=application" className="text-accent underline underline-offset-2">Open application findings</Link>
+                  </p>
+                </div>
+              ) : null}
+              <Collapsible
+                title="Priority findings, coverage and limitations"
+                summary={`${priority.length} priority rows · ${security.coverage.assessed} assessed · ${security.coverage.stale} stale · ${limitations.length} limitations`}
+              >
+                <div className="space-y-4">
+                  <div>
+                    <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Most urgent findings</h3>
+                    {priority.length === 0 ? (
+                      <p className="text-sm text-muted">No actionable findings in the assessed scope. That is not proof the environment is secure — review coverage below.</p>
+                    ) : (
+                      <ul className="divide-y divide-border rounded-md border border-border">
+                        {priority.slice(0, 5).map((f) => (
+                          <li key={f.id}>
+                            <Link
+                              to={`/vulnerabilities?q=${encodeURIComponent(f.cve)}&asset=${encodeURIComponent(f.asset)}`}
+                              className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                            >
+                              <span className="min-w-0">
+                                <span className="block text-sm font-semibold">{f.cve}</span>
+                                <span className="text-xs text-subtle">{f.product} <span className="mono">{f.installed_version}</span> · {f.asset}</span>
+                              </span>
+                              <span className="flex flex-wrap items-center gap-1.5">
+                                <SeverityBadge severity={f.severity} />
+                                {f.kev ? <KevBadge ransomware={f.kev_ransomware} /> : null}
+                                <ApplicabilityBadge value={effectiveApplicability(f) as typeof f.affected} />
+                                <span className={`num text-xs font-semibold ${riskTone(f.risk_score)}`}>{f.risk_score.toFixed(1)}</span>
+                              </span>
+                            </Link>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted">Coverage and limitations</h3>
+                    <dl className="space-y-1.5 text-sm">
+                      <Row label="Assets assessed" value={String(security.coverage.assessed)} />
+                      <Row label={`Not scanned in ${security.coverage.stale_after_days} days`} value={String(security.coverage.stale)} />
+                      <Row label="Failed assessments (24 h)" value={String(security.coverage.failed_recent)} />
+                      <Row label="Incomplete or unassessed" value={String(security.coverage.incomplete ?? "Unknown")} />
+                      <Row label="Latest scan" value={formatDate(security.coverage.last_scan_at)} />
+                    </dl>
+                    <ul className="mt-2 list-disc space-y-1 pl-5 text-xs text-muted">
+                      {(limitations.length ? limitations : ["No limitations reported."]).map((l) => (
+                        <li key={l}>{l}</li>
+                      ))}
+                    </ul>
+                    {securityErrors.length > 0 ? (
+                      <div className="mt-2">
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted">Degraded coverage</h4>
+                        <ul className="mt-1 space-y-1 text-sm text-high">
+                          {securityErrors.map((e) => <li key={e}>{e}</li>)}
+                        </ul>
+                      </div>
+                    ) : null}
+                    <p className="mt-2 text-xs text-muted">
+                      A completed scan is not proof the environment is secure: it covers only the packages and sources listed here.
+                    </p>
+                  </div>
+                </div>
+              </Collapsible>
+            </>
+          ) : null}
+        </CardBody>
+      </Card>
     </div>
   );
 }

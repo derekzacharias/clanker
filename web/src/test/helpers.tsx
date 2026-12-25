@@ -19,6 +19,24 @@ export const fixVerifySummaryFixture = {
   automation: { enabled: false, reason: "managed endpoint patch execution is disabled by default" },
 };
 
+const defaultPatchDashboardFixture = {
+  generated_at: "2026-11-13T12:00:00Z",
+  scope: { type: "all", label: "All endpoints", group_filter_supported: false, note: "Persistent endpoint groups arrive with Prompt 26; the dashboard scope is all canonical endpoints." },
+  policy: { key: "default-required-security-v1", description: "Default required security policy.", required_severities: ["critical", "high"], require_security_or_cve: true },
+  compliance: {
+    percent: null, compliant_endpoints: 0, non_compliant_endpoints: 0, denominator: 0, total_endpoints: 1,
+    coverage_percent: 0, active_coverage_percent: 0,
+    coverage: { total_endpoints: 1, active_enrolled_endpoints: 1, eligible_denominator: 0, not_assessed: 1, stale_or_partial: 0, unreachable_or_unsupported: 0, unknown_evidence: 0, excluded_endpoints: 0 },
+    required_updates_count: 0, required_update_pairs: 0, required_by_disposition: {}, pending_approval_required: 0, pending_approval_endpoints: 0,
+  },
+  endpoints_needing_updates: 0, urgent_updates: 0, urgent_unknown_deadline_updates: 0, urgent_affected_endpoints: 0, urgent_details: [],
+  needs_attention: { unique_endpoints: 1, by_reason: { stale_inventory: 1 }, overlapping_endpoints: 0, total_reason_assignments: 1, items: [] },
+  required_updates_count: 0, pending_approval_required: 0, pending_approval_endpoints: 0,
+  freshness: { fresh_endpoints: 0, stale_or_partial: 0, unreachable: 0, unknown_or_not_assessed: 1, excluded_endpoints: 0 },
+  recent_deployments: [], actions: [], onboarding_required: false,
+  trend: { days: 30, scope_type: "all", policy_key: "default-required-security-v1", history_available: false, points: [] },
+};
+
 export function mockApi(routes: Array<[string, unknown]>) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === "string" ? input : input.toString();
@@ -35,6 +53,12 @@ export function mockApi(routes: Array<[string, unknown]>) {
     // care about a failed summary override it explicitly.
     if (url.startsWith("/api/fix-verify/summary") && !routes.some(([p]) => p.startsWith("/api/fix-verify/summary"))) {
       return new Response(JSON.stringify(fixVerifySummaryFixture), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (url.startsWith("/api/patch/dashboard") && !routes.some(([p]) => p.startsWith("/api/patch/dashboard"))) {
+      return new Response(JSON.stringify(defaultPatchDashboardFixture), {
         status: 200,
         headers: { "Content-Type": "application/json" },
       });

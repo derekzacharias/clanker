@@ -39,11 +39,13 @@ paths:
         status, group (all only until Prompt 26), managed, has_updates,
         reboot_pending, failure (identity conflict, incomplete/stale/unknown
         assessment, or partial/stale/unsupported/unreachable update evidence),
+        needs_updates, needs_attention, compliance (compliant|non_compliant|unknown),
         last_seen_within, last_seen_after, last_seen_before,
         last_assessment_after, last_assessment_before, sort, page, page_size,
         ids (unique canonical ID set). Records include capabilities and
         authoritative group (unassigned until Prompt 26). Returns full filtered
-        totals and facet counts (including failure), stable pagination,
+        totals and facet counts (including failure, needs_updates, needs_attention
+        and compliance), stable pagination,
         snapshot_version and a review-only selection query_token. Never grants
         execution authority.
       responses:
@@ -258,7 +260,7 @@ paths:
         os, platform, vendor, classification, severity, source, group, state
         (offered default, all, hidden, excluded, installed, superseded), source_status,
         disposition (pending/pending_approval, approved, held, declined, mixed, any),
-        kind (os/app), critical_kev, kev, overdue, reboot_required, has_cves,
+        kind (os/app), critical_kev, kev, overdue, urgent, reboot_required, has_cves,
         sort (risk default, severity, endpoints, published, title, updated,
         update_id), order (asc/desc), page, page_size (max 100). Each item
         includes server-enriched kev/kev_cves, deadline/overdue from open
@@ -348,6 +350,26 @@ paths:
         "200": { description: Existing queued/running refresh task returned }
         "409": { description: Agent lacks update-refresh capability or is revoked }
         "429": { description: Update refresh cadence/backoff cooldown with next_allowed_at }
+  /api/patch/dashboard:
+    get:
+      summary: Shared operational patch dashboard metrics, 30-day stored compliance trend, prioritized actions, recent deployments and freshness/attention summary (read permission)
+      description: >
+        Scope is all canonical endpoints; group-scoped metrics are rejected with
+        400 invalid_scope until persistent endpoint groups (Prompt 26). Uses
+        documented default required-security policy default-required-security-v1:
+        offered critical/high candidates with Security Updates classification or
+        CVE; compliance denominator is active enrolled endpoints with
+        fresh_complete update evidence; pending/approved/held/declined decisions
+        keep required updates missing; accepted CVE risk exceptions do not change
+        compliance; unknown/stale/excluded endpoints are separate. Daily real
+        snapshots are upserted per UTC day; trend history_available is true only
+        with at least two stored days and never synthesizes points.
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all] }, description: "Currently all only" }
+        - { name: group, in: query, schema: { type: string, enum: [all] }, description: "Only group=all is accepted until Prompt 26" }
+      responses:
+        "200": { description: "PatchDashboardResponse (compliance, coverage, endpoints_needing_updates, urgent_updates/urgent_details, needs_attention overlap summary, required/alert counts, freshness, recent_deployments, actions, onboarding_required, policy, scope, trend)" }
+        "400": { description: "invalid_scope" }
   /api/patch/status:
     get:
       summary: Managed execution feature state, limits, policy defaults, capability-ready participating_endpoints, opted_in_endpoints and blocked_endpoints counts

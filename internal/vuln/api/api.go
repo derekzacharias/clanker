@@ -27,6 +27,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
@@ -311,6 +312,10 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise update domain: %w", err)
 	}
 	s.updates = updateStore
+	if err := patchmetrics.EnsureSchema(store.DB()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise patch metric snapshots: %w", err)
+	}
 	if !opts.EnableManagedPatchExecution {
 		if n, derr := patchStore.FailPendingOnDisabled(context.Background(), "managed endpoint patch execution is disabled on this server"); derr != nil {
 			s.log.Warn("could not cancel queued managed operations while disabled", "err", derr)
@@ -514,6 +519,7 @@ func (s *Server) routes() {
 	// explicit endpoint participation are required even when enabled).
 	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/operations", s.handleFixVerifyRequestOperation)
 	s.mux.HandleFunc("GET /api/patch/status", s.handlePatchStatus)
+	s.mux.HandleFunc("GET /api/patch/dashboard", s.handlePatchDashboard)
 	s.mux.HandleFunc("GET /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("PUT /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("GET /api/patch/operations", s.handlePatchListOperations)

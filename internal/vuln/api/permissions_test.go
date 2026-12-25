@@ -84,6 +84,7 @@ var routePermissions = []struct {
 	{"POST", "/api/updates/dispositions/bulk", auth.PermAdmin},
 	{"POST", "/api/agents/{id}/update-refresh", auth.PermWrite},
 	{"GET", "/api/patch/status", auth.PermRead},
+	{"GET", "/api/patch/dashboard", auth.PermRead},
 	{"GET", "/api/patch/policy", auth.PermRead},
 	{"PUT", "/api/patch/policy", auth.PermAdmin},
 	{"GET", "/api/patch/operations", auth.PermRead},

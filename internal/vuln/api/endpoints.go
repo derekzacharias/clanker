@@ -19,6 +19,8 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
+	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/updates"
 )
@@ -128,6 +130,9 @@ type EndpointRecord struct {
 	RebootPendingReasons       []string                      `json:"reboot_pending_reasons,omitempty"`
 	Compliance                 string                        `json:"compliance"`
 	Freshness                  string                        `json:"freshness"`
+	NeedsUpdates               bool                          `json:"needs_updates"`
+	NeedsAttention             bool                          `json:"needs_attention"`
+	AttentionReasons           []string                      `json:"attention_reasons,omitempty"`
 	LegacyHostRouteUnambiguous bool                          `json:"legacy_host_route_unambiguous"`
 	Links                      EndpointLinks                 `json:"links"`
 }
@@ -142,6 +147,9 @@ type EndpointFacetCounts struct {
 	Freshness        map[string]int `json:"freshness"`
 	Types            map[string]int `json:"types"`
 	Failure          int            `json:"failure"`
+	NeedsUpdates     int            `json:"needs_updates"`
+	NeedsAttention   int            `json:"needs_attention"`
+	Compliance       map[string]int `json:"compliance"`
 }
 
 type endpointFilterCriteria struct {
@@ -160,6 +168,9 @@ type endpointFilterCriteria struct {
 	HasUpdates           *bool    `json:"has_updates,omitempty"`
 	RebootPending        *bool    `json:"reboot_pending,omitempty"`
 	Failure              *bool    `json:"failure,omitempty"`
+	NeedsUpdates         *bool    `json:"needs_updates,omitempty"`
+	NeedsAttention       *bool    `json:"needs_attention,omitempty"`
+	Compliance           string   `json:"compliance,omitempty"`
 	LastSeenAfter        string   `json:"last_seen_after,omitempty"`
 	LastSeenBefore       string   `json:"last_seen_before,omitempty"`
 	LastAssessmentAfter  string   `json:"last_assessment_after,omitempty"`
@@ -550,8 +561,9 @@ func endpointComputePatch(rec *EndpointRecord, ag *fleet.Agent) {
 		}
 	}
 	switch {
-	case rec.Updates.Reported && rec.Updates.Status == model.UpdateSourceFreshComplete:
-		if rec.Updates.Counts.Eligible > 0 {
+	case rec.Lifecycle == endpointLifecycleActive && rec.Type == endpointTypeAgent && rec.AgentID != "" &&
+		rec.Updates.Reported && rec.Updates.Status == model.UpdateSourceFreshComplete:
+		if rec.Updates.Counts.RequiredMissing > 0 {
 			rec.Compliance = endpointComplianceNonCompliant
 		} else {
 			rec.Compliance = endpointComplianceCompliant
@@ -612,6 +624,25 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 		updatesByEndpoint, err = s.updates.EndpointSummaries(ctx)
 		if err != nil {
 			return nil, err
+		}
+	}
+	failedOps := map[string]bool{}
+	missedOps := map[string]bool{}
+	if s.patchops != nil {
+		if atts, aerr := s.patchops.AttentionAssets(ctx); aerr == nil {
+			for _, att := range atts {
+				for _, key := range []string{strings.ToLower(att.Asset), strings.ToLower(att.AgentID)} {
+					if key == "" {
+						continue
+					}
+					switch att.State {
+					case patchops.StateFailed:
+						failedOps[key] = true
+					case patchops.StateMissedWindow:
+						missedOps[key] = true
+					}
+				}
+			}
 		}
 	}
 	now := s.opts.Now()
@@ -923,6 +954,21 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 		if records[i].Group == "" {
 			records[i].Group = "unassigned"
 		}
+		rec := &records[i]
+		rec.NeedsUpdates = rec.Lifecycle == endpointLifecycleActive && rec.Type == endpointTypeAgent && rec.AgentID != "" &&
+			rec.Updates.Reported && rec.Updates.Status == model.UpdateSourceFreshComplete && rec.Updates.Counts.RequiredMissing > 0
+		hostKey := strings.ToLower(strings.TrimSpace(rec.Host))
+		agentKey := strings.ToLower(strings.TrimSpace(rec.AgentID))
+		input := patchmetrics.EndpointInput{
+			ID: rec.ID, Host: rec.Host, AgentID: rec.AgentID, Type: rec.Type, Lifecycle: rec.Lifecycle,
+			AssessmentStatus: rec.AssessmentStatus, UpdatesReported: rec.Updates.Reported,
+			UpdatesStatus: rec.Updates.Status, RebootPendingKnown: rec.RebootPendingKnown,
+			RebootPending: rec.RebootPending, IdentityConflict: rec.IdentityConflict,
+			WindowMissed: missedOps[hostKey] || (agentKey != "" && missedOps[agentKey]),
+			PatchFailed:  failedOps[hostKey] || (agentKey != "" && failedOps[agentKey]),
+		}
+		rec.AttentionReasons = patchmetrics.EndpointAttentionReasons(input)
+		rec.NeedsAttention = len(rec.AttentionReasons) > 0
 		h := strings.ToLower(strings.TrimSpace(records[i].Host))
 		group := hostGroups[h]
 		if len(group) > 1 {
@@ -1044,6 +1090,13 @@ func parseEndpointQuery(r *http.Request, now time.Time) (endpointFilterCriteria,
 	if c.Failure, err = endpointBoolQuery(q, "failure"); err != nil {
 		return c, 0, 0, err
 	}
+	if c.NeedsUpdates, err = endpointBoolQuery(q, "needs_updates"); err != nil {
+		return c, 0, 0, err
+	}
+	if c.NeedsAttention, err = endpointBoolQuery(q, "needs_attention"); err != nil {
+		return c, 0, 0, err
+	}
+	c.Compliance = q.Get("compliance")
 	if raw := strings.TrimSpace(q.Get("last_seen_within")); raw != "" {
 		d, derr := endpointDuration(raw)
 		if derr != nil {
@@ -1113,6 +1166,7 @@ func (c *endpointFilterCriteria) normalizeAndValidate(now time.Time) error {
 	c.AssessmentStatus = strings.ToLower(strings.TrimSpace(c.AssessmentStatus))
 	c.Freshness = strings.ToLower(strings.TrimSpace(c.Freshness))
 	c.Status = strings.ToLower(strings.TrimSpace(c.Status))
+	c.Compliance = strings.ToLower(strings.TrimSpace(c.Compliance))
 	c.Group = strings.ToLower(strings.TrimSpace(c.Group))
 	c.Sort = strings.ToLower(strings.TrimSpace(c.Sort))
 	if c.Group == "" {
@@ -1148,6 +1202,9 @@ func (c *endpointFilterCriteria) normalizeAndValidate(now time.Time) error {
 	}
 	if c.Status != "" && !endpointAllowedStatusValues[c.Status] {
 		return &endpointQueryError{code: "invalid_filter", message: "unsupported status filter " + c.Status}
+	}
+	if c.Compliance != "" && c.Compliance != "compliant" && c.Compliance != "non_compliant" && c.Compliance != "unknown" {
+		return &endpointQueryError{code: "invalid_filter", message: "unsupported compliance filter " + c.Compliance}
 	}
 	for _, raw := range []*string{&c.LastSeenAfter, &c.LastSeenBefore, &c.LastAssessmentAfter, &c.LastAssessmentBefore} {
 		*raw = strings.TrimSpace(*raw)
@@ -1315,6 +1372,15 @@ func (m *endpointFilterMatcher) matches(r *EndpointRecord) bool {
 	if c.Failure != nil && endpointRecordFailure(r) != *c.Failure {
 		return false
 	}
+	if c.NeedsUpdates != nil && r.NeedsUpdates != *c.NeedsUpdates {
+		return false
+	}
+	if c.NeedsAttention != nil && r.NeedsAttention != *c.NeedsAttention {
+		return false
+	}
+	if c.Compliance != "" && r.Compliance != c.Compliance {
+		return false
+	}
 	if !endpointTimeInRange(r.LastSeen, m.seenAfter, m.seenBefore) {
 		return false
 	}
@@ -1389,7 +1455,7 @@ func endpointFacetCounts(items []EndpointRecord) EndpointFacetCounts {
 	c := EndpointFacetCounts{
 		Total: len(items), Lifecycle: map[string]int{}, Connectivity: map[string]int{},
 		PatchStatus: map[string]int{}, AssessmentStatus: map[string]int{}, OSFamily: map[string]int{},
-		Freshness: map[string]int{}, Types: map[string]int{},
+		Freshness: map[string]int{}, Types: map[string]int{}, Compliance: map[string]int{},
 	}
 	for _, r := range items {
 		c.Lifecycle[r.Lifecycle]++
@@ -1399,8 +1465,15 @@ func endpointFacetCounts(items []EndpointRecord) EndpointFacetCounts {
 		c.OSFamily[r.OSFamily]++
 		c.Freshness[r.Freshness]++
 		c.Types[r.Type]++
+		c.Compliance[r.Compliance]++
 		if endpointRecordFailure(&r) {
 			c.Failure++
+		}
+		if r.NeedsUpdates {
+			c.NeedsUpdates++
+		}
+		if r.NeedsAttention {
+			c.NeedsAttention++
 		}
 	}
 	return c

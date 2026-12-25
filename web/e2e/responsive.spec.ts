@@ -58,8 +58,8 @@ for (const viewport of VIEWPORTS) {
         await expect(page.getByRole("button", { name: /Open navigation/i })).toBeVisible();
         await page.getByRole("button", { name: /Open navigation/i }).click();
         await expect(page.getByRole("navigation", { name: 'Workflow', exact: true })).toBeVisible();
-        await page.getByRole("navigation", { name: 'Workflow', exact: true }).getByRole("link", { name: "Assets" }).click();
-        await expect(page).toHaveURL(/\/assets$/);
+        await page.getByRole("navigation", { name: 'Workflow', exact: true }).getByRole("link", { name: "Endpoints" }).click();
+        await expect(page).toHaveURL(/\/endpoints$/);
         expect(await pageOverflow(page)).toBeLessThanOrEqual(1);
       }
     });

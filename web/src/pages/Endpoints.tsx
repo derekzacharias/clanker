@@ -253,6 +253,9 @@ export default function Endpoints() {
   const lifecycle = params.get("lifecycle") ?? "";
   const rebootPending = params.get("reboot_pending") ?? "";
   const failure = params.get("failure") ?? "";
+  const needsUpdates = params.get("needs_updates") ?? "";
+  const needsAttention = params.get("needs_attention") ?? "";
+  const compliance = params.get("compliance") ?? "";
   const sort = params.get("sort") ?? "host";
   const page = Math.max(1, Number(params.get("page") ?? "1") || 1);
   const allMode = params.get("ep_all") === "1";
@@ -260,7 +263,7 @@ export default function Endpoints() {
   const excludedIds = useMemo(() => listParam(params.get("ep_ex")), [params]);
   const [searchInput, setSearchInput] = useState(query);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [addOpen, setAddOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(params.get("add") === "1");
   const [reviewOpen, setReviewOpen] = useState(false);
   const access = useAsync(() => api.accessMe(), []);
   const canAdmin = Boolean(access.data?.permissions?.admin);
@@ -268,6 +271,10 @@ export default function Endpoints() {
   useEffect(() => {
     setSearchInput(query);
   }, [query]);
+
+  useEffect(() => {
+    if (params.get("add") === "1") setAddOpen(true);
+  }, [params]);
 
   const setFilter = useCallback(
     (key: string, value: string | null) => {
@@ -293,11 +300,14 @@ export default function Endpoints() {
         lifecycle: lifecycle || undefined,
         reboot_pending: rebootPending || undefined,
         failure: failure || undefined,
+        needs_updates: needsUpdates || undefined,
+        needs_attention: needsAttention || undefined,
+        compliance: compliance || undefined,
         sort,
         page,
         page_size: PAGE_SIZE,
       }),
-    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, rebootPending, failure, sort, page],
+    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, rebootPending, failure, needsUpdates, needsAttention, compliance, sort, page],
   );
   const { data, error, loading, reload } = useAsync(fetcher, [fetcher]);
   const items = data?.items ?? [];
@@ -355,13 +365,14 @@ export default function Endpoints() {
   }
 
   const activeFilterCount =
-    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, rebootPending, failure].filter(Boolean).length;
+    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, rebootPending, failure, needsUpdates, needsAttention, compliance].filter(Boolean).length;
 
   function clearFilters() {
     setSearchInput("");
     updateParams({
       q: null, os_family: null, connectivity: null, freshness: null, patch_status: null,
-      lifecycle: null, reboot_pending: null, failure: null, sort: null, page: null,
+      lifecycle: null, reboot_pending: null, failure: null, needs_updates: null,
+      needs_attention: null, compliance: null, sort: null, page: null,
       ep_ids: null, ep_all: null, ep_ex: null,
     });
   }
@@ -492,6 +503,28 @@ export default function Endpoints() {
                 <option value="scan_only">Scan-only</option>
                 <option value="revoked">Revoked</option>
                 <option value="decommissioned">Decommissioned</option>
+              </Select>
+            </Field>
+            <Field label="Required updates" htmlFor="endpoints-filter-needs-updates">
+              <Select id="endpoints-filter-needs-updates" value={needsUpdates} onChange={(e) => setFilter("needs_updates", e.target.value || null)}>
+                <option value="">Any update need</option>
+                <option value="true">Needs required updates</option>
+                <option value="false">No required updates needed</option>
+              </Select>
+            </Field>
+            <Field label="Attention" htmlFor="endpoints-filter-needs-attention">
+              <Select id="endpoints-filter-needs-attention" value={needsAttention} onChange={(e) => setFilter("needs_attention", e.target.value || null)}>
+                <option value="">Any attention state</option>
+                <option value="true">Needs attention</option>
+                <option value="false">No attention reasons</option>
+              </Select>
+            </Field>
+            <Field label="Compliance" htmlFor="endpoints-filter-compliance">
+              <Select id="endpoints-filter-compliance" value={compliance} onChange={(e) => setFilter("compliance", e.target.value || null)}>
+                <option value="">Any compliance state</option>
+                <option value="compliant">Compliant</option>
+                <option value="non_compliant">Non-compliant</option>
+                <option value="unknown">Unknown</option>
               </Select>
             </Field>
           </div>
@@ -707,7 +740,14 @@ export default function Endpoints() {
         </div>
       ) : null}
 
-      <AddEndpointDialog open={addOpen} onOpenChange={setAddOpen} canAdmin={canAdmin} />
+      <AddEndpointDialog
+        open={addOpen}
+        onOpenChange={(next) => {
+          setAddOpen(next);
+          if (!next && params.get("add")) updateParams({ add: null });
+        }}
+        canAdmin={canAdmin}
+      />
       {data ? (
         <SelectionReviewModal
           open={reviewOpen}

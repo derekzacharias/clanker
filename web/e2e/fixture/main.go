@@ -21,6 +21,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
+	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
 	"github.com/bgdnvk/clanker/internal/vuln/updates"
@@ -228,6 +229,29 @@ func build(path string) error {
 	}
 	if err := seedFixtureEndpoints(ctx, store, now); err != nil {
 		return fmt.Errorf("fixture endpoints: %w", err)
+	}
+	if err := seedFixtureMetricHistory(ctx, store); err != nil {
+		return fmt.Errorf("fixture metric history: %w", err)
+	}
+	return nil
+}
+
+// seedFixtureMetricHistory stores two real historical compliance snapshots so
+// the dashboard trend has stored rows to render; today's snapshot is recorded
+// by the real dashboard request handler.
+func seedFixtureMetricHistory(ctx context.Context, store *intel.Store) error {
+	if err := patchmetrics.EnsureSchema(store.DB()); err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	for i, pct := range []float64{71.4, 76.2} {
+		v := pct
+		snap := patchmetrics.Snapshot{Compliance: patchmetrics.ComplianceMetrics{
+			Percent: &v, CompliantEndpoints: 140 + i*10, NonCompliantEndpoints: 60, Denominator: 200, TotalEndpoints: 300,
+		}}
+		if err := patchmetrics.RecordSnapshot(ctx, store.DB(), patchmetrics.ScopeAll, patchmetrics.PolicyKey, now.AddDate(0, 0, -(i+2)), snap); err != nil {
+			return err
+		}
 	}
 	return nil
 }

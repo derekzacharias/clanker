@@ -192,9 +192,10 @@ export function missingUpdatesText(record: Pick<EndpointRecord, "updates">): { t
   const eligible = u.counts?.eligible ?? 0;
   if (u.status === "fresh_complete") {
     if (offered === 0) return { text: "Up to date", detail: "Fresh complete source reported no offered updates.", unknown: false, stale: false };
+    const required = u.counts?.required_missing ?? 0;
     return {
       text: `${offered} missing`,
-      detail: eligible === offered ? `${eligible} eligible for deployment` : `${eligible} of ${offered} eligible for deployment`,
+      detail: `${required} required under default policy · ${eligible} of ${offered} eligible for deployment`,
       unknown: false,
       stale: false,
     };
