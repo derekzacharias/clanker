@@ -68,7 +68,7 @@ func TestDebianPatchIsDeterministicAndIdempotent(t *testing.T) {
 		case "dpkg-query":
 			return installed, "", nil
 		case "apt-get":
-			if len(cmd.Args) > 1 && cmd.Args[1] == "--simulate" {
+			if len(cmd.Args) > 0 && cmd.Args[0] == "-s" {
 				return "Inst openssl [3.0.11-1ubuntu3.1] (3.0.13-1ubuntu3.9 Ubuntu:24.04 [amd64])", "", nil
 			}
 			installed = "3.0.13-1ubuntu3.9"
@@ -109,6 +109,9 @@ func TestDebianPatchIsDeterministicAndIdempotent(t *testing.T) {
 		if cmd.Name == "dpkg-query" {
 			return "3.0.13-1ubuntu3.9", "", nil
 		}
+		if cmd.Name == "apt-mark" || cmd.Name == "apt-cache" {
+			return "", "", nil
+		}
 		t.Fatalf("idempotent retry ran %+v", cmd)
 		return "", "", nil
 	}}
@@ -129,7 +132,7 @@ func TestDebianRefusesTransactionThatRemovesPackages(t *testing.T) {
 		case "dpkg-query":
 			return "3.0.11", "", nil
 		case "apt-get":
-			return "Remv libssl3 [3.0.11]\nInst openssl [3.0.13]", "", nil
+			return "Remv libssl3 [3.0.11]\nInst openssl [3.0.11] (3.0.13 Ubuntu:24.04 [amd64])", "", nil
 		}
 		return "", "", nil
 	}}
@@ -244,7 +247,7 @@ func TestRollbackAndUnsupportedManagers(t *testing.T) {
 				installed = "3.0.11"
 				return "Setting up openssl (3.0.11)", "", nil
 			}
-			return "Inst openssl [3.0.11]", "", nil
+			return "Inst openssl [3.0.13] (3.0.11 Ubuntu:24.04 [amd64])", "", nil
 		}
 		return "", "", nil
 	}}
@@ -394,6 +397,7 @@ func TestPatchWindowOverrunAndRebootWithheld(t *testing.T) {
 		RebootPolicy: "automatic", AllowReboot: true,
 	}
 	installed := "3.0.11-1ubuntu3.1"
+	currentTime := start.Add(time.Minute)
 	f := &fakeRunner{handler: func(cmd Command) (string, string, error) {
 		switch cmd.Name {
 		case "id":
@@ -405,22 +409,14 @@ func TestPatchWindowOverrunAndRebootWithheld(t *testing.T) {
 				return "Inst openssl [3.0.11-1ubuntu3.1] (3.0.13-1ubuntu3.9 Ubuntu:24.04 [amd64])", "", nil
 			}
 			installed = "3.0.13-1ubuntu3.9"
+			currentTime = end.Add(time.Minute)
 			return "Setting up openssl", "", nil
 		}
 		return "", "", nil
 	}}
-	calls := 0
-	times := []time.Time{start.Add(time.Minute), end.Add(time.Minute)}
 	res := RunPatchOperation(context.Background(), base, PatchOptions{
 		Runner: f.run,
-		Now: func() time.Time {
-			if calls >= len(times) {
-				return times[len(times)-1]
-			}
-			tm := times[calls]
-			calls++
-			return tm
-		},
+		Now:    func() time.Time { return currentTime },
 	})
 	if res.Status != "done" || !res.Healthy {
 		t.Fatalf("installer should complete safely after starting inside window: %+v", res)

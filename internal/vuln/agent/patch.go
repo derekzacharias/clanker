@@ -39,7 +39,7 @@ func execRunner(ctx context.Context, cmd Command) (string, string, error) {
 }
 
 var (
-	pkgNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@/-]*$`)
+	pkgNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@/-]*(:[a-z0-9-]+)?$`)
 	verRe     = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+@~:/-]*$`)
 	kbRe      = regexp.MustCompile(`^KB[0-9]{6,}$`)
 )
@@ -62,6 +62,17 @@ type PatchOptions struct {
 	// CapabilityProbe is evaluated immediately before install and takes
 	// precedence over Capability when set.
 	CapabilityProbe func(ctx context.Context, op patchwire.Operation) patchwire.PatchCapability
+	// CommandTimeout bounds each fixed native package-manager command. Zero
+	// uses the default 30 minutes for mutating commands (10 minutes for
+	// preflight/dry-run commands).
+	CommandTimeout time.Duration
+	// PendingRestart reports whether the OS already requires a restart before
+	// another package change (injectable for tests).
+	PendingRestart func() (bool, string)
+	// DiskFree reports free bytes for a package-manager cache path (injectable).
+	DiskFree func(path string) (uint64, error)
+	// CheckLocks reports an active package-manager lock (injectable).
+	CheckLocks func(manager string) error
 }
 
 // HostBootID returns the current boot session marker when the OS exposes one.
@@ -169,11 +180,33 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 			return fail("patch capability rejected: " + err.Error())
 		}
 	}
+	revalidate := func() error {
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("operation canceled before installer: %w", err)
+		}
+		now := nowFn().UTC()
+		if err := ValidatePatchAuthorization(op, opts.ExpectedAgentID, now); err != nil {
+			return fmt.Errorf("patch authorization rejected before installer: %w", err)
+		}
+		// Recompute capability eligibility immediately before a mutating
+		// package-manager command as well as at install start.
+		capCheck := opts.Capability
+		if opts.CapabilityProbe != nil {
+			fresh := opts.CapabilityProbe(ctx, op)
+			capCheck = &fresh
+		}
+		if capCheck != nil {
+			if err := PreflightPatchOperation(op, capCheck); err != nil {
+				return fmt.Errorf("patch capability rejected before installer: %w", err)
+			}
+		}
+		return nil
+	}
 	switch op.Manager {
 	case "apt":
-		res = runDebian(ctx, runner, op, res)
+		res = runDebian(ctx, runner, op, res, opts, revalidate)
 	case "dnf":
-		res = runRPM(ctx, runner, op, res)
+		res = runRPM(ctx, runner, op, res, opts, revalidate)
 	case "windows_update", "wusa":
 		res = runWindows(ctx, runner, op, res)
 	default:
@@ -202,92 +235,250 @@ func appendOutput(res *patchwire.Result, parts ...string) {
 	}
 }
 
-func runDebian(ctx context.Context, run CommandRunner, op patchwire.Operation, res patchwire.Result) patchwire.Result {
-	fail := func(note string) patchwire.Result {
-		res.Status, res.Healthy, res.Note = "failed", false, note
+func runDebian(ctx context.Context, run CommandRunner, op patchwire.Operation, res patchwire.Result, opts PatchOptions, revalidate func() error) patchwire.Result {
+	fail := func(stage, note string) patchwire.Result {
+		res.Status, res.Healthy, res.Stage, res.Note = "failed", false, stage, note
+		if res.ChangeState == "" {
+			res.ChangeState = "failed"
+		}
 		return res
 	}
-	pkg := strings.TrimSpace(op.PackageName)
+	pkgInput := strings.TrimSpace(op.PackageName)
 	target := strings.TrimSpace(op.TargetVersion)
 	if op.Rollback {
 		target = strings.TrimSpace(op.PreviousVersion)
 	}
-	if !validPackage(pkg) {
-		return fail("package name is missing or not a safe package identifier")
+	if !validPackage(pkgInput) {
+		return fail("eligibility", "package name is missing or not a safe package identifier")
+	}
+	basePkg, pkgArch := splitDebianPkgArch(pkgInput)
+	if opArch := strings.TrimSpace(op.PackageArchitecture); opArch != "" {
+		if pkgArch != "" && !strings.EqualFold(pkgArch, opArch) {
+			return fail("eligibility", "package architecture suffix and package_architecture disagree")
+		}
+		pkgArch = opArch
+	}
+	if pkgArch != "" && !regexp.MustCompile(`^[a-z0-9-]+$`).MatchString(pkgArch) {
+		return fail("eligibility", "package architecture is not a safe identifier")
+	}
+	pkgArg := basePkg
+	if pkgArch != "" {
+		pkgArg = basePkg + ":" + pkgArch
 	}
 	if !validVersion(target) {
-		return fail("target version is missing or not a safe version")
+		return fail("eligibility", "target version is missing or not a safe version")
 	}
-	// Before any change: require root and read the installed version.
-	if out, _, err := run(ctx, Command{Name: "id", Args: []string{"-u"}}); err != nil || strings.TrimSpace(out) != "0" {
-		return fail("managed patching requires the root service account (id -u did not return 0)")
+	runPhase := func(phase string, cmd Command) (string, string, error) {
+		timeout := opts.CommandTimeout
+		if timeout <= 0 {
+			if phase == "install" {
+				timeout = 30 * time.Minute
+			} else {
+				timeout = 10 * time.Minute
+			}
+		}
+		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		out, errb, err := run(cmdCtx, cmd)
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil && cmdCtx.Err() == context.DeadlineExceeded {
+			err = fmt.Errorf("timed out after %s: %w", timeout, err)
+		}
+		appendOutput(&res, out, errb)
+		recordCommandResult(&res, phase, cmd, out, errb, err)
+		return out, errb, err
 	}
-	query := func() (string, error) {
-		out, _, err := run(ctx, Command{Name: "dpkg-query", Args: []string{"-W", "-f=${Version}", pkg}})
+	if out, _, err := runPhase("preflight-root", Command{Name: "id", Args: []string{"-u"}}); err != nil || strings.TrimSpace(out) != "0" {
+		return fail("preflight", "managed patching requires the root service account (id -u did not return 0)")
+	}
+	if err := ctx.Err(); err != nil {
+		return fail("preflight", "operation canceled before package preflight: "+err.Error())
+	}
+	pendingFn := opts.PendingRestart
+	if pendingFn == nil {
+		pendingFn = defaultPendingRestart
+	}
+	if prior, reason := pendingFn(); prior {
+		res.PriorPendingReboot = true
+		return fail("preflight", "system requires a restart before installing packages ("+reason+")")
+	}
+	lockFn := opts.CheckLocks
+	if lockFn == nil {
+		lockFn = defaultCheckPackageLocks
+	}
+	if err := lockFn("apt"); err != nil {
+		return fail("preflight", "package-manager lock or preflight failed: "+err.Error())
+	}
+	diskFn := opts.DiskFree
+	if diskFn == nil {
+		diskFn = defaultDiskFree
+	}
+	free, derr := diskFn("/var/cache/apt/archives")
+	if derr != nil {
+		return fail("preflight", "cannot determine free disk space: "+derr.Error())
+	}
+	if free < minPatchDiskFreeBytes {
+		return fail("preflight", fmt.Sprintf("insufficient free disk space for packages: %d bytes available, need at least %d", free, minPatchDiskFreeBytes))
+	}
+	if heldOut, _, heldErr := runPhase("preflight-held", Command{Name: "apt-mark", Args: []string{"showhold"}}); heldErr == nil {
+		for _, raw := range strings.Split(heldOut, "\n") {
+			if strings.EqualFold(strings.TrimSpace(raw), basePkg) {
+				return fail("preflight", "package "+basePkg+" is held by apt-mark; refusing change")
+			}
+		}
+	} else if ctx.Err() != nil {
+		return fail("preflight", "operation canceled while checking package holds: "+ctx.Err().Error())
+	}
+	queryVersion := func(phase string) (string, error) {
+		out, _, err := runPhase(phase, Command{Name: "dpkg-query", Args: []string{"-W", "-f=${Version}", pkgArg}})
 		if err != nil {
 			return "", err
 		}
 		return strings.TrimSpace(out), nil
 	}
-	before, err := query()
+	before, err := queryVersion("query-before")
 	if err != nil {
-		return fail("cannot determine installed version of " + pkg + ": " + err.Error())
+		return fail("preflight", "cannot determine installed version of "+pkgArg+": "+err.Error())
 	}
 	res.BeforeVersion = before
+	if pkgArch != "" {
+		archOut, _, aerr := runPhase("preflight-arch", Command{Name: "dpkg-query", Args: []string{"-W", "-f=${Architecture}", basePkg}})
+		if aerr != nil {
+			return fail("preflight", "cannot determine installed architecture of "+basePkg+": "+aerr.Error())
+		}
+		if actual := strings.TrimSpace(archOut); actual != "" && !strings.EqualFold(actual, pkgArch) {
+			return fail("preflight", fmt.Sprintf("installed package architecture %s does not match approved %s", actual, pkgArch))
+		}
+	}
 	// Idempotency: a retry after a lost acknowledgement sees the target already
 	// present and reports success rather than running package management again.
 	if before == target || (!op.Rollback && versionAtLeastDebian(before, target)) || (op.Rollback && before == target) {
 		res.AfterVersion, res.Status, res.Healthy, res.AlreadyApplied = before, "done", true, true
-		res.Note = "target version is already installed"
+		res.ChangeState, res.Changed, res.Note = "noop", false, "target version is already installed"
 		return res
 	}
 	if op.Rollback && before != "" {
 		if cmp, cerr := version.Compare("Debian", before, target); cerr == nil && cmp <= 0 {
-			return fail("rollback target is not older than the installed version")
+			return fail("eligibility", "rollback target is not older than the installed version")
 		}
 	}
-	// Dry run first: a transaction that would remove packages is refused.
-	args := []string{"-s", "install", pkg + "=" + target}
+	if candidateOut, _, cErr := runPhase("preflight-candidate", Command{Name: "apt-cache", Args: []string{"policy", pkgArg}}); cErr == nil && strings.TrimSpace(candidateOut) != "" {
+		candidate := parseAptCandidate(candidateOut)
+		if candidate != "" && (strings.EqualFold(candidate, "(none)") || !strings.EqualFold(candidate, target)) {
+			return fail("preflight", fmt.Sprintf("configured vendor repositories do not offer exact candidate %s for %s (candidate=%s)", target, pkgArg, candidate))
+		}
+	}
+	// Dry run first: check exact candidate, signatures, removals, downgrades and
+	// changes outside the approved package scope before any mutating command.
+	simArgs := []string{"-s", "install"}
 	if !op.Rollback {
-		args = []string{"-s", "install", "--only-upgrade", pkg + "=" + target}
+		simArgs = append(simArgs, "--only-upgrade")
 	}
-	sim, serr, err := run(ctx, Command{Name: "apt-get", Args: args, Env: []string{"DEBIAN_FRONTEND=noninteractive"}})
-	appendOutput(&res, sim, serr)
-	if err != nil {
-		return fail("apt dry run refused the transaction: " + err.Error())
+	simArgs = append(simArgs, pkgArg+"="+target)
+	sim, serr, simErr := runPhase("simulate", Command{Name: "apt-get", Args: simArgs, Env: []string{"DEBIAN_FRONTEND=noninteractive"}})
+	if simErr != nil {
+		if ctx.Err() != nil {
+			return fail("simulate", "operation canceled during apt dry run: "+ctx.Err().Error())
+		}
+		return fail("simulate", "apt dry run refused the transaction: "+simErr.Error())
 	}
-	if strings.Contains(sim, "Remv ") {
-		return fail("apt dry run would remove packages; refusing an unattended change")
+	lowerSim := strings.ToLower(sim + "\n" + serr)
+	if strings.Contains(lowerSim, "no_pubkey") || strings.Contains(lowerSim, "not signed") ||
+		strings.Contains(lowerSim, "unauthenticated") || strings.Contains(lowerSim, "gpg error") {
+		return fail("simulate", "apt repository signature or trust verification failed; refusing the transaction")
 	}
-	if !strings.Contains(sim, target) {
-		return fail("configured vendor repositories do not offer " + pkg + "=" + target)
+	if strings.Contains(lowerSim, "unable to locate") || strings.Contains(lowerSim, "couldn't find") ||
+		strings.Contains(lowerSim, "not found") || strings.Contains(lowerSim, "has no installation candidate") {
+		return fail("simulate", "configured vendor repositories do not offer "+pkgArg+"="+target)
 	}
-	applyArgs := []string{"-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install", pkg + "=" + target}
+	parsedSim, parseErr := parseAptSimulation(sim, pkgArg, target)
+	if parseErr != nil {
+		return fail("simulate", parseErr.Error())
+	}
+	res.DependencyChanges = append([]string(nil), parsedSim.changes...)
+	if err := rejectUnsafeAptChanges(parsedSim); err != nil {
+		return fail("simulate", err.Error())
+	}
+	// Recompute authorization/context immediately before the mutating install.
+	if err := revalidate(); err != nil {
+		return fail("authorization", err.Error())
+	}
+	applyArgs := []string{"-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install"}
 	if !op.Rollback {
-		applyArgs = append([]string{"-y", "-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", "install", "--only-upgrade"}, pkg+"="+target)
+		applyArgs = append(applyArgs, "--only-upgrade")
 	}
-	out, errb, aerr := run(ctx, Command{Name: "apt-get", Args: applyArgs, Env: []string{"DEBIAN_FRONTEND=noninteractive"}})
-	appendOutput(&res, out, errb)
+	applyArgs = append(applyArgs, pkgArg+"="+target)
+	_, _, aerr := runPhase("install", Command{Name: "apt-get", Args: applyArgs, Env: []string{"DEBIAN_FRONTEND=noninteractive"}})
+	after, verr := queryVersion("query-after")
+	if verr == nil {
+		res.AfterVersion = after
+		res.Changed = after != before
+	}
 	if aerr != nil {
-		return fail("apt install failed: " + aerr.Error())
+		if verr == nil && after != before {
+			res.ChangeState = "partial"
+			return fail("install", fmt.Sprintf("apt install partially changed %s from %s to %s: %v", basePkg, before, after, aerr))
+		}
+		if verr != nil {
+			res.ChangeState = "uncertain"
+		} else {
+			res.ChangeState = "failed"
+		}
+		return fail("install", "apt install failed: "+aerr.Error())
 	}
-	after, verr := query()
 	if verr != nil {
-		return fail("cannot verify installed version after apt install: " + verr.Error())
+		res.ChangeState = "uncertain"
+		return fail("verify", "cannot verify installed version after apt install: "+verr.Error())
 	}
-	res.AfterVersion = after
 	if after != target && !(!op.Rollback && versionAtLeastDebian(after, target)) {
-		return fail(fmt.Sprintf("installed version %s does not match target %s after applying", after, target))
+		if after == before {
+			res.ChangeState = "failed"
+			return fail("verify", fmt.Sprintf("apt reported success but installed version %s did not change to target %s", after, target))
+		}
+		res.ChangeState = "partial"
+		return fail("verify", fmt.Sprintf("installed version %s does not match target %s after applying", after, target))
 	}
+	statusOut, _, statusErr := runPhase("health-status", Command{Name: "dpkg-query", Args: []string{"-W", "-f=${Status}", pkgArg}})
+	if statusErr != nil {
+		res.ChangeState = "installed_unhealthy"
+		return fail("verify", "package version changed but health status could not be read: "+statusErr.Error())
+	}
+	if looksUnhealthyStatus(statusOut) {
+		res.ChangeState = "installed_unhealthy"
+		return fail("verify", "package status is not healthy after install: "+strings.TrimSpace(statusOut))
+	}
+	auditOut, _, auditErr := runPhase("health-audit", Command{Name: "dpkg", Args: []string{"--audit"}})
+	if auditErr != nil {
+		res.ChangeState = "installed_unhealthy"
+		return fail("verify", "dpkg audit failed after install: "+auditErr.Error())
+	}
+	if audit := strings.TrimSpace(auditOut); audit != "" {
+		res.ChangeState = "installed_unhealthy"
+		return fail("verify", "dpkg audit reports unhealthy package state: "+truncateText(audit, 240))
+	}
+	res.Changed = after != before
+	res.ChangeState = "installed"
 	res.Status, res.Healthy = "done", true
-	if op.Rollback {
-		res.RollbackAttempted, res.RollbackSucceeded = true, true
-		res.Note = "rollback installed and verified"
-	} else if op.RestartRequired {
-		res.RestartPending = true
-		res.Note = "update installed; restart required to finish"
+	postPending, pendingReason := pendingFn()
+	if postPending || op.RestartRequired {
+		res.RebootRequired, res.RestartPending = true, true
+		if postPending && pendingReason != "" {
+			res.Note = "update installed; system reports restart required (" + pendingReason + ")"
+		} else {
+			res.Note = "update installed; restart required to finish"
+		}
 	} else {
 		res.Note = "update installed and verified"
+	}
+	if op.Rollback {
+		res.RollbackAttempted, res.RollbackSucceeded = true, true
+		if res.RestartPending {
+			res.Note = "rollback installed; restart required to finish"
+		} else {
+			res.Note = "rollback installed and verified"
+		}
 	}
 	return res
 }
@@ -300,9 +491,12 @@ func versionAtLeastDebian(installed, target string) bool {
 	return err == nil && cmp > 0
 }
 
-func runRPM(ctx context.Context, run CommandRunner, op patchwire.Operation, res patchwire.Result) patchwire.Result {
-	fail := func(note string) patchwire.Result {
-		res.Status, res.Healthy, res.Note = "failed", false, note
+func runRPM(ctx context.Context, run CommandRunner, op patchwire.Operation, res patchwire.Result, opts PatchOptions, revalidate func() error) patchwire.Result {
+	fail := func(stage, note string) patchwire.Result {
+		res.Status, res.Healthy, res.Stage, res.Note = "failed", false, stage, note
+		if res.ChangeState == "" {
+			res.ChangeState = "failed"
+		}
 		return res
 	}
 	pkg := strings.TrimSpace(op.PackageName)
@@ -310,78 +504,193 @@ func runRPM(ctx context.Context, run CommandRunner, op patchwire.Operation, res 
 	if op.Rollback {
 		target = strings.TrimSpace(op.PreviousVersion)
 	}
-	if !validPackage(pkg) {
-		return fail("package name is missing or not a safe package identifier")
+	if !validPackage(pkg) || strings.Contains(pkg, ":") {
+		return fail("eligibility", "package name is missing or not a safe RPM package identifier")
+	}
+	arch := strings.TrimSpace(op.PackageArchitecture)
+	if arch != "" && !regexp.MustCompile(`^[A-Za-z0-9_]+$`).MatchString(arch) {
+		return fail("eligibility", "package architecture is not a safe identifier")
 	}
 	if !validVersion(target) {
-		return fail("target version is missing or not a safe version")
+		return fail("eligibility", "target version is missing or not a safe version")
 	}
-	if out, _, err := run(ctx, Command{Name: "id", Args: []string{"-u"}}); err != nil || strings.TrimSpace(out) != "0" {
-		return fail("managed patching requires the root service account (id -u did not return 0)")
+	runPhase := func(phase string, cmd Command) (string, string, error) {
+		timeout := opts.CommandTimeout
+		if timeout <= 0 {
+			if phase == "install" {
+				timeout = 30 * time.Minute
+			} else {
+				timeout = 10 * time.Minute
+			}
+		}
+		cmdCtx, cancel := context.WithTimeout(ctx, timeout)
+		defer cancel()
+		out, errb, err := run(cmdCtx, cmd)
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
+		if err != nil && cmdCtx.Err() == context.DeadlineExceeded {
+			err = fmt.Errorf("timed out after %s: %w", timeout, err)
+		}
+		appendOutput(&res, out, errb)
+		recordCommandResult(&res, phase, cmd, out, errb, err)
+		return out, errb, err
 	}
-	query := func() (string, error) {
-		out, _, err := run(ctx, Command{Name: "rpm", Args: []string{"-q", "--qf", "%{EVR}", pkg}})
+	if out, _, err := runPhase("preflight-root", Command{Name: "id", Args: []string{"-u"}}); err != nil || strings.TrimSpace(out) != "0" {
+		return fail("preflight", "managed patching requires the root service account (id -u did not return 0)")
+	}
+	if err := ctx.Err(); err != nil {
+		return fail("preflight", "operation canceled before package preflight: "+err.Error())
+	}
+	pendingFn := opts.PendingRestart
+	if pendingFn == nil {
+		pendingFn = defaultPendingRestart
+	}
+	if prior, reason := pendingFn(); prior {
+		res.PriorPendingReboot = true
+		return fail("preflight", "system requires a restart before installing packages ("+reason+")")
+	}
+	lockFn := opts.CheckLocks
+	if lockFn == nil {
+		lockFn = defaultCheckPackageLocks
+	}
+	if err := lockFn("dnf"); err != nil {
+		return fail("preflight", "package-manager lock or preflight failed: "+err.Error())
+	}
+	diskFn := opts.DiskFree
+	if diskFn == nil {
+		diskFn = defaultDiskFree
+	}
+	free, derr := diskFn("/var/cache/dnf")
+	if derr != nil {
+		return fail("preflight", "cannot determine free disk space: "+derr.Error())
+	}
+	if free < minPatchDiskFreeBytes {
+		return fail("preflight", fmt.Sprintf("insufficient free disk space for packages: %d bytes available, need at least %d", free, minPatchDiskFreeBytes))
+	}
+	if excluded, reason := rpmConfigExcludes(pkg); excluded {
+		return fail("preflight", "package "+pkg+" is excluded or version-locked ("+reason+"); refusing change")
+	}
+	queryVersion := func(phase string) (string, error) {
+		out, _, err := runPhase(phase, Command{Name: "rpm", Args: []string{"-q", "--qf", "%{EVR}", pkg}})
 		if err != nil {
 			return "", err
 		}
 		return strings.TrimSpace(out), nil
 	}
-	before, err := query()
+	before, err := queryVersion("query-before")
 	if err != nil {
-		return fail("cannot determine installed version of " + pkg + ": " + err.Error())
+		return fail("preflight", "cannot determine installed version of "+pkg+": "+err.Error())
 	}
 	res.BeforeVersion = before
-	if before == target || (!op.Rollback && versionAtLeastRPM(before, target)) {
+	if arch != "" {
+		archOut, _, aerr := runPhase("preflight-arch", Command{Name: "rpm", Args: []string{"-q", "--qf", "%{ARCH}", pkg}})
+		if aerr != nil {
+			return fail("preflight", "cannot determine installed architecture of "+pkg+": "+aerr.Error())
+		}
+		if actual := strings.TrimSpace(archOut); actual != "" && !strings.EqualFold(actual, arch) {
+			return fail("preflight", fmt.Sprintf("installed package architecture %s does not match approved %s", actual, arch))
+		}
+	}
+	if before == target || (!op.Rollback && versionAtLeastRPM(before, target)) || (op.Rollback && before == target) {
 		res.AfterVersion, res.Status, res.Healthy, res.AlreadyApplied = before, "done", true, true
-		res.Note = "target version is already installed"
+		res.ChangeState, res.Changed, res.Note = "noop", false, "target version is already installed"
 		return res
 	}
 	if op.Rollback && before != "" {
 		if cmp, cerr := version.Compare("Rocky Linux", before, target); cerr == nil && cmp <= 0 {
-			return fail("rollback target is not older than the installed version")
+			return fail("eligibility", "rollback target is not older than the installed version")
 		}
 	}
-	dryArgs := []string{"-y", "--assumeno", "upgrade", pkg + "-" + target}
-	if op.Rollback {
-		dryArgs = []string{"-y", "--assumeno", "downgrade", pkg + "-" + target}
+	spec := pkg + "-" + target
+	if arch != "" {
+		spec += "." + arch
 	}
-	sim, serr, serrExit := run(ctx, Command{Name: "dnf", Args: dryArgs})
-	appendOutput(&res, sim, serr)
-	// dnf --assumeno exits non-zero when it aborts the planned transaction. A
-	// successful simulation must mention the target and no error.
-	lowerSim := strings.ToLower(sim + "\n" + serr)
-	if !strings.Contains(sim, target) || strings.Contains(lowerSim, "no match for argument") || strings.Contains(lowerSim, "error:") {
-		if serrExit != nil {
-			return fail("dnf dry run refused the transaction: " + serrExit.Error())
+	dryArgs := []string{"-y", "--assumeno", "upgrade", spec}
+	if op.Rollback {
+		dryArgs = []string{"-y", "--assumeno", "downgrade", spec}
+	}
+	sim, serr, serrExit := runPhase("simulate", Command{Name: "dnf", Args: dryArgs})
+	if ctx.Err() != nil {
+		return fail("simulate", "operation canceled during dnf dry run: "+ctx.Err().Error())
+	}
+	if _, parseErr := parseDNFSimulation(sim, serr, pkg, target, op.Rollback); parseErr != nil {
+		msg := parseErr.Error()
+		if serrExit != nil && !strings.Contains(msg, "remove packages") && !strings.Contains(msg, "outside the approved scope") &&
+			!strings.Contains(msg, "held") && !strings.Contains(msg, "signature") && !strings.Contains(msg, "do not offer") {
+			msg += ": " + serrExit.Error()
 		}
-		return fail("configured vendor repositories do not offer " + pkg + "-" + target)
+		return fail("simulate", msg)
 	}
-	applyArgs := []string{"-y", "upgrade", "--refresh", pkg + "-" + target}
+	// Recompute authorization/context immediately before the mutating install.
+	if err := revalidate(); err != nil {
+		return fail("authorization", err.Error())
+	}
+	applyArgs := []string{"-y", "upgrade", "--refresh", spec}
 	if op.Rollback {
-		applyArgs = []string{"-y", "downgrade", pkg + "-" + target}
+		applyArgs = []string{"-y", "downgrade", spec}
 	}
-	out, errb, aerr := run(ctx, Command{Name: "dnf", Args: applyArgs})
-	appendOutput(&res, out, errb)
+	_, _, aerr := runPhase("install", Command{Name: "dnf", Args: applyArgs})
+	after, verr := queryVersion("query-after")
+	if verr == nil {
+		res.AfterVersion = after
+		res.Changed = after != before
+	}
 	if aerr != nil {
-		return fail("dnf transaction failed: " + aerr.Error())
+		if verr == nil && after != before {
+			res.ChangeState = "partial"
+			return fail("install", fmt.Sprintf("dnf transaction partially changed %s from %s to %s: %v", pkg, before, after, aerr))
+		}
+		if verr != nil {
+			res.ChangeState = "uncertain"
+		} else {
+			res.ChangeState = "failed"
+		}
+		return fail("install", "dnf transaction failed: "+aerr.Error())
 	}
-	after, verr := query()
 	if verr != nil {
-		return fail("cannot verify installed version after dnf transaction: " + verr.Error())
+		res.ChangeState = "uncertain"
+		return fail("verify", "cannot verify installed version after dnf transaction: "+verr.Error())
 	}
-	res.AfterVersion = after
 	if after != target && !(!op.Rollback && versionAtLeastRPM(after, target)) {
-		return fail(fmt.Sprintf("installed version %s does not match target %s after applying", after, target))
+		if after == before {
+			res.ChangeState = "failed"
+			return fail("verify", fmt.Sprintf("dnf reported success but installed version %s did not change to target %s", after, target))
+		}
+		res.ChangeState = "partial"
+		return fail("verify", fmt.Sprintf("installed version %s does not match target %s after applying", after, target))
 	}
+	checkOut, checkErrOut, checkErr := runPhase("health-check", Command{Name: "dnf", Args: []string{"-q", "check"}})
+	healthLower := strings.ToLower(checkOut + "\n" + checkErrOut)
+	if checkErr != nil && !strings.Contains(healthLower, "complete!") {
+		res.ChangeState = "installed_unhealthy"
+		return fail("verify", "dnf health check failed after install: "+checkErr.Error())
+	}
+	if strings.Contains(healthLower, "problem") || strings.Contains(healthLower, "broken") || strings.Contains(healthLower, "error:") {
+		res.ChangeState = "installed_unhealthy"
+		return fail("verify", "dnf health check reports unhealthy package state: "+truncateText(strings.TrimSpace(checkOut+" "+checkErrOut), 240))
+	}
+	res.Changed = after != before
+	res.ChangeState = "installed"
 	res.Status, res.Healthy = "done", true
-	if op.Rollback {
-		res.RollbackAttempted, res.RollbackSucceeded = true, true
-		res.Note = "rollback installed and verified"
-	} else if op.RestartRequired {
-		res.RestartPending = true
-		res.Note = "update installed; restart required to finish"
+	postPending, pendingReason := pendingFn()
+	if postPending || op.RestartRequired {
+		res.RebootRequired, res.RestartPending = true, true
+		if postPending && pendingReason != "" {
+			res.Note = "update installed; system reports restart required (" + pendingReason + ")"
+		} else {
+			res.Note = "update installed; restart required to finish"
+		}
 	} else {
 		res.Note = "update installed and verified"
+	}
+	if op.Rollback {
+		res.RollbackAttempted, res.RollbackSucceeded = true, true
+		if res.RestartPending {
+			res.Note = "rollback installed; restart required to finish"
+		} else {
+			res.Note = "rollback installed and verified"
+		}
 	}
 	return res
 }
