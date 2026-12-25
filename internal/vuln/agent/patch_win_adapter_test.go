@@ -358,3 +358,43 @@ func TestWindowsRollbackUnsupportedAndStagedOutcomes(t *testing.T) {
 		}
 	})
 }
+
+func TestWindowsExactIdentityMismatchFailsInstallationPreflight(t *testing.T) {
+	approvedID := "11111111-2222-3333-4444-555555555555"
+	otherID := "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
+	cases := []struct {
+		name string
+		wua  string
+		want string
+	}{
+		{"wrong update id", `{"status":"installed","stage":"installed","update_id":"` + otherID + `","revision":2,"download_result":2,"update_download_result":2,"install_result":2,"install_hresult":"0x00000000","reboot_required":false}`, "expected approved"},
+		{"wrong revision", `{"status":"installed","stage":"installed","update_id":"` + approvedID + `","revision":1,"download_result":2,"update_download_result":2,"install_result":2,"install_hresult":"0x00000000","reboot_required":false}`, "expected approved revision"},
+		{"missing identity in result", `{"status":"installed","stage":"installed","download_result":2,"update_download_result":2,"install_result":2,"install_hresult":"0x00000000","reboot_required":false}`, "did not include the approved exact UpdateID"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			op := withTestAuthorization(patchwire.Operation{
+				ID: "POP-WIN-IDMISMATCH", Platform: "windows", Manager: "windows_update",
+				KB: "KB5068865", TargetBuild: "10.0.22631.6199", UpdateID: approvedID, RevisionNumber: 2,
+			})
+			f := &wuaFake{
+				build:      "10.0.22631.5000",
+				afterBuild: "10.0.22631.6199", afterKB: boolPtr(true), afterPending: boolPtr(false),
+				wuaJSON: tc.wua,
+			}
+			res := RunPatchOperation(context.Background(), op, PatchOptions{Runner: f.run})
+			if res.Status != "failed" || res.Stage != "eligibility" || res.Healthy {
+				t.Fatalf("identity mismatch result = %+v", res)
+			}
+			if !strings.Contains(res.Note, tc.want) {
+				t.Fatalf("note = %q, want %q", res.Note, tc.want)
+			}
+			// The install mutation was never allowed to verify/return done.
+			for _, c := range f.calls {
+				if c.Name != "powershell.exe" {
+					t.Fatalf("identity mismatch invoked unexpected runner %+v", c)
+				}
+			}
+		})
+	}
+}

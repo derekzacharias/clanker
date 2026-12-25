@@ -69,6 +69,8 @@ func InputFromUpdateCandidate(c UpdateCandidateInput) Input {
 		Ecosystem:        ecosystem,
 		Category:         "os_package",
 		Source:           firstNonEmpty(c.Source, c.Provider),
+		UpdateID:         strings.TrimSpace(c.UpdateID),
+		UpdateRevision:   strings.TrimSpace(c.Revision),
 		EvidenceScope:    evidenceScope,
 		RequiredBuild:    strings.TrimSpace(c.TargetBuild),
 		PackageRef:       strings.TrimSpace(c.PackageName),

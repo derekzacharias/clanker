@@ -1035,6 +1035,15 @@ func runWindows(ctx context.Context, run CommandRunner, op patchwire.Operation, 
 	res.UpdateID = wua.UpdateID
 	res.RevisionNumber = wua.Revision
 	res.Stage = wua.Stage
+	if updateID != "" && wua.UpdateID != "" && !strings.EqualFold(strings.TrimSpace(wua.UpdateID), updateID) {
+		return fail("eligibility", fmt.Sprintf("Windows Update returned identity %s, expected approved %s", wua.UpdateID, updateID))
+	}
+	if op.RevisionNumber > 0 && wua.Revision > 0 && wua.Revision != op.RevisionNumber {
+		return fail("eligibility", fmt.Sprintf("Windows Update returned revision %d for %s, expected approved revision %d", wua.Revision, updateID, op.RevisionNumber))
+	}
+	if updateID != "" && wua.UpdateID == "" {
+		return fail("eligibility", "Windows Update result did not include the approved exact UpdateID")
+	}
 	res.RebootRequired = wua.RebootRequired
 	res.DownloadResultCode = wua.DownloadResult
 	res.DownloadHRESULT = wua.DownloadHResult

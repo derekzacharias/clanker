@@ -421,6 +421,10 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		previous = prev
 	}
 
+	var updateObservations []model.UpdateSnapshot
+	if in.Inventory.Windows != nil && (in.Inventory.Windows.LiveWUAOK || len(in.Inventory.Windows.ObservedUpdates) > 0 || len(in.Inventory.Windows.OfflineCatalogUpdates) > 0) {
+		updateObservations = inventory.UpdateSnapshotsFromWindowsState(*in.Inventory.Windows, opts.Now())
+	}
 	rep := report.Build(report.BuildOptions{
 		ToolVersion:          opts.ToolVersion,
 		Mode:                 in.Mode,
@@ -439,6 +443,7 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 		BootID:               hostBootID(),
 		EvidenceCompleteness: scopes,
 		WindowsDiagnostics:   windowsDiagnostics,
+		UpdateObservations:   updateObservations,
 	})
 	applyCompleteness(&rep, scopes)
 	complete := rep.Metadata.Complete != nil && *rep.Metadata.Complete

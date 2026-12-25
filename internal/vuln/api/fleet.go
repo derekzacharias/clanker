@@ -422,11 +422,15 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not encode the report")
 		return
 	}
+	runMode := strings.TrimSpace(rep.Metadata.Mode)
+	if runMode == "" {
+		runMode = "agent"
+	}
 	rec := model.RunRecord{
 		AgentID: ag.ID, TaskID: taskID, Attempt: attempt, Sequence: sequence, Digest: hex.EncodeToString(sum[:]),
 		Complete:          rep.Metadata.Complete,
 		IncompleteReasons: rep.Metadata.IncompleteReasons,
-		Mode:              "agent",
+		Mode:              runMode,
 		ToolVersion:       rep.Metadata.ToolVersion,
 		ID:                rep.ReportID,
 		Host:              ag.Host,

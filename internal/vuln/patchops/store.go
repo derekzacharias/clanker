@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -1872,6 +1873,16 @@ func (op Operation) Wire() patchwire.Operation {
 		PreviousVersion: op.PreviousVersion, RestartRequired: op.RestartRequired,
 		AllowReboot: op.AllowReboot, Rollback: op.Kind == patchwire.KindRollback || op.OriginalOperationID != "",
 		OriginalID: op.OriginalOperationID,
+	}
+	var planMeta struct {
+		UpdateID       string `json:"update_id"`
+		UpdateRevision string `json:"update_revision"`
+	}
+	if raw := strings.TrimSpace(op.PlanJSON); raw != "" && raw != "{}" && json.Unmarshal([]byte(raw), &planMeta) == nil {
+		w.UpdateID = strings.TrimSpace(planMeta.UpdateID)
+		if rev, err := strconv.Atoi(strings.TrimSpace(planMeta.UpdateRevision)); err == nil && rev > 0 {
+			w.RevisionNumber = rev
+		}
 	}
 	if op.AttemptID != "" && op.WindowStart != nil && op.WindowEnd != nil && op.WindowEnd.After(*op.WindowStart) {
 		status := patchwire.AuthorizationStatusAuthorized

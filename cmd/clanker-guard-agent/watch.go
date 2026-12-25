@@ -13,8 +13,11 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/inventory"
+	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
+	"github.com/bgdnvk/clanker/internal/vuln/report"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
 
@@ -314,17 +317,13 @@ func runTaskWithIdentity(ctx context.Context, cfg agent.Config, task *agent.Task
 		return
 	}
 	if task.Kind == "update_refresh" {
-		// Prompt 15 defines the read-only refresh channel. Until native source
-		// adapters (Prompts 16-18) populate typed update observations, the
-		// refresh runs the existing read-only assessment and reports honestly
-		// (the server records an unknown/unsupported update source rather than
-		// treating absence as a clean snapshot).
 		agent.AppendLog("task %s: starting read-only update refresh", task.ID)
 		fmt.Fprintf(os.Stderr, "task %s: running read-only update refresh\n", task.ID)
-	} else {
-		agent.AppendLog("task %s: starting scan", task.ID)
-		fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
+		runUpdateRefreshTask(ctx, cfg, task, configPath)
+		return
 	}
+	agent.AppendLog("task %s: starting scan", task.ID)
+	fmt.Fprintf(os.Stderr, "task %s: running scan\n", task.ID)
 	client := agent.New(cfg.Server, cfg.Token)
 	rep, err := startReporting(configPath, false)
 	if err != nil || rep == nil || rep.cfg.AgentID != cfg.AgentID || rep.cfg.Server != cfg.Server {
@@ -374,6 +373,67 @@ func runTaskWithIdentity(ctx context.Context, cfg agent.Config, task *agent.Task
 	}
 	printSummary(res)
 	agent.AppendLog("task %s: %s", task.ID, rep.claim.Note)
+}
+
+// collectUpdateSnapshots is an injection seam for the read-only update refresh
+// task. Production uses the existing native Windows collector seam; Linux
+// source adapters arrive in Prompts 17-18 and report unsupported honestly.
+var collectUpdateSnapshots = productionCollectUpdateSnapshots
+
+func productionCollectUpdateSnapshots(ctx context.Context, cfg agent.Config) ([]model.UpdateSnapshot, error) {
+	if runtime.GOOS == "windows" {
+		collector := &inventory.WindowsStateCollector{}
+		return collector.CollectUpdateSnapshots(ctx, inventory.Options{Root: "/"})
+	}
+	return []model.UpdateSnapshot{{
+		Provider: "agent", Platform: runtime.GOOS, Source: "agent-refresh",
+		SourceKind: "unavailable", Status: model.UpdateSourceUnsupported,
+		Reason:      "native available-update discovery for " + runtime.GOOS + " is not implemented yet (Prompts 17-18)",
+		CollectedAt: time.Now().UTC(),
+	}}, nil
+}
+
+// runUpdateRefreshTask collects available-update observations independently of
+// a full vulnerability assessment and delivers them through the existing
+// task-bound durable report channel. It never downloads or installs anything.
+func runUpdateRefreshTask(ctx context.Context, cfg agent.Config, task *agent.Task, configPath string) {
+	collectorCtx, cancelCollect := context.WithTimeout(ctx, 10*time.Minute)
+	snapshots, collectErr := collectUpdateSnapshots(collectorCtx, cfg)
+	cancelCollect()
+	if collectErr != nil && len(snapshots) == 0 {
+		snapshots = []model.UpdateSnapshot{{
+			Provider: "agent", Platform: runtime.GOOS, Source: "agent-refresh",
+			SourceKind: "unavailable", Status: model.UpdateSourceUnreachable,
+			Reason: "update refresh collection failed: " + collectErr.Error(), CollectedAt: time.Now().UTC(),
+		}}
+	}
+	now := time.Now().UTC()
+	assetOS := osName()
+	rep := report.Build(report.BuildOptions{
+		ToolVersion: version, Mode: "update_refresh",
+		Inventory: model.Inventory{Asset: model.Asset{Hostname: cfg.Host, OS: assetOS, Arch: runtime.GOARCH}, CollectedAt: now},
+		Started:   now, Finished: now, UpdateObservations: snapshots,
+	})
+	complete := true
+	rep.Metadata.Complete = &complete
+	rep.Metadata.IncompleteReasons = nil
+	if collectErr != nil {
+		rep.Metadata.Errors = append(rep.Metadata.Errors, "update refresh partial: "+collectErr.Error())
+	}
+	repObj, err := startReporting(configPath, false)
+	if err != nil || repObj == nil {
+		agent.AppendLog("task %s: reporting unavailable for update refresh: %v", task.ID, err)
+		return
+	}
+	repObj.claim = agent.Delivery{TaskID: task.ID, Attempt: task.Attempts}
+	deliveryCtx, cancelDelivery := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancelDelivery()
+	if id := repObj.upload(deliveryCtx, scan.Result{Report: rep}, os.Stderr); id == "" {
+		agent.AppendLog("task %s: update refresh delivery unconfirmed", task.ID)
+		return
+	}
+	agent.AppendLog("task %s: update refresh delivered (%d snapshot(s))", task.ID, len(snapshots))
+	fmt.Fprintf(os.Stderr, "task %s: update refresh delivered (%d snapshot(s))\n", task.ID, len(snapshots))
 }
 
 // runPatchTask executes one explicitly authorized structured patch operation.

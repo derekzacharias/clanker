@@ -73,6 +73,7 @@ func (s *Server) processReportDerivationLocked(ctx context.Context, reportID, sn
 		return s.failDerivation(ctx, reportID, derr)
 	}
 	if s.updates != nil {
+		s.enrichWindowsUpdateObservations(ctx, &rep)
 		if uerr := s.updates.ApplyReport(ctx, rep, rec); uerr != nil {
 			return s.failDerivation(ctx, reportID, uerr)
 		}

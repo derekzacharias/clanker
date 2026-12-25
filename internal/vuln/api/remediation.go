@@ -55,6 +55,13 @@ func (s *Server) reconcileReport(rep model.Report) (reopened, remediated int) {
 // snapshot Record dedupes by (asset, scan_id), and read-model projection is
 // replace-by-host.
 func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSource string) (reopened, remediated int, err error) {
+	// A read-only update-refresh report carries available-update observations
+	// only. It must never be treated as a vulnerability assessment, absence
+	// evidence, trend snapshot or read-model replacement; the update store is
+	// applied by the derivation outbox after this returns.
+	if strings.EqualFold(strings.TrimSpace(rep.Metadata.Mode), "update_refresh") {
+		return 0, 0, nil
+	}
 	// Historical endpoint reports were stored before host binding was enforced
 	// and some carry an application/package name in finding.asset. Reclassify
 	// those findings to the report host during derivation (never to another

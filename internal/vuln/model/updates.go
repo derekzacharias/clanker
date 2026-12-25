@@ -34,12 +34,16 @@ const (
 // agent report (or produced by a refresh/assessment task). Absence of any
 // snapshot on an old-agent report is treated as unknown, never as clean.
 type UpdateSnapshot struct {
-	Provider     string            `json:"provider,omitempty"` // apt | dnf | windows_update
-	Platform     string            `json:"platform,omitempty"` // debian | rhel | windows
-	Source       string            `json:"source,omitempty"`   // native source identifier (repo/wsus/wua)
-	Status       string            `json:"status"`             // fresh_complete|partial|stale|unsupported|unreachable|unknown
+	Provider     string            `json:"provider,omitempty"`    // apt | dnf | windows_update
+	Platform     string            `json:"platform,omitempty"`    // debian | rhel | windows
+	Source       string            `json:"source,omitempty"`      // native source identifier (repo/wsus/wua/offline_catalog)
+	Status       string            `json:"status"`                // fresh_complete|partial|stale|unsupported|unreachable|unknown
+	SourceKind   string            `json:"source_kind,omitempty"` // live_wua|offline_catalog|unavailable|native
 	Reason       string            `json:"reason,omitempty"`
 	Freshness    string            `json:"freshness,omitempty"`
+	Product      string            `json:"product,omitempty"`
+	Build        string            `json:"build,omitempty"`
+	Architecture string            `json:"architecture,omitempty"`
 	CollectedAt  time.Time         `json:"collected_at"`
 	MetadataTime *time.Time        `json:"metadata_time,omitempty"`
 	Candidates   []UpdateCandidate `json:"candidates,omitempty"`
@@ -55,6 +59,9 @@ type UpdateCandidate struct {
 	PackageName      string     `json:"package_name,omitempty"`
 	Architecture     string     `json:"architecture,omitempty"`
 	KB               string     `json:"kb,omitempty"`
+	KBs              []string   `json:"kbs,omitempty"`
+	Product          string     `json:"product,omitempty"`
+	Build            string     `json:"build,omitempty"`
 	TargetVersion    string     `json:"target_version,omitempty"`
 	TargetBuild      string     `json:"target_build,omitempty"`
 	Title            string     `json:"title,omitempty"`
@@ -140,6 +147,9 @@ type UpdateCatalogItem struct {
 	PackageName             string              `json:"package_name,omitempty"`
 	Architecture            string              `json:"architecture,omitempty"`
 	KB                      string              `json:"kb,omitempty"`
+	KBs                     []string            `json:"kbs,omitempty"`
+	Product                 string              `json:"product,omitempty"`
+	Build                   string              `json:"build,omitempty"`
 	TargetVersion           string              `json:"target_version,omitempty"`
 	TargetBuild             string              `json:"target_build,omitempty"`
 	Title                   string              `json:"title,omitempty"`

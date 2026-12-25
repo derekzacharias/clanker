@@ -599,7 +599,7 @@ func (s *Store) AssessmentByID(ctx context.Context, id string) (model.RunRecord,
 // LatestReportFor returns the newest stored assessment for a host.
 func (s *Store) LatestReportFor(ctx context.Context, host string) (model.RunRecord, model.Report, error) {
 	var id string
-	err := s.db.QueryRowContext(ctx, `SELECT id FROM runs WHERE host = ? ORDER BY finished_at DESC LIMIT 1`, host).Scan(&id)
+	err := s.db.QueryRowContext(ctx, `SELECT id FROM runs WHERE host = ? AND COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh' ORDER BY finished_at DESC LIMIT 1`, host).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.RunRecord{}, model.Report{}, fmt.Errorf("no assessment stored for %q", host)
 	}
@@ -1301,7 +1301,7 @@ var ErrRunOwnedByAnotherHost = errors.New("report id already belongs to another 
 // PreviousRun returns the most recent run for a host, excluding the given id.
 func (s *Store) PreviousRun(ctx context.Context, host, excludeID string) (*model.RunRecord, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT record FROM runs
-		WHERE host = ? AND id <> ? ORDER BY finished_at DESC LIMIT 1`, host, excludeID)
+		WHERE host = ? AND id <> ? AND COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh' ORDER BY finished_at DESC LIMIT 1`, host, excludeID)
 	var payload string
 	if err := row.Scan(&payload); err != nil {
 		if err == sql.ErrNoRows {
@@ -1319,7 +1319,7 @@ func (s *Store) PreviousRun(ctx context.Context, host, excludeID string) (*model
 // LatestRun returns the newest stored run for a host (empty host = any host).
 func (s *Store) LatestRun(ctx context.Context, host string) (model.RunRecord, []byte, error) {
 	row := s.db.QueryRowContext(ctx, `SELECT record, report FROM runs
-		WHERE (? = '' OR host = ?) ORDER BY finished_at DESC LIMIT 1`, host, host)
+		WHERE (? = '' OR host = ?) AND COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh' ORDER BY finished_at DESC LIMIT 1`, host, host)
 	var recPayload, reportPayload string
 	if err := row.Scan(&recPayload, &reportPayload); err != nil {
 		return model.RunRecord{}, nil, err

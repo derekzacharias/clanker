@@ -841,6 +841,9 @@ export interface UpdateCatalogItem {
   package_name?: string;
   architecture?: string;
   kb?: string;
+  kbs?: string[];
+  product?: string;
+  build?: string;
   target_version?: string;
   target_build?: string;
   title?: string;

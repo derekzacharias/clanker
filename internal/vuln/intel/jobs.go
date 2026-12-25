@@ -267,6 +267,7 @@ func (s *Store) ListRuns(ctx context.Context, limit int) ([]RunSummary, error) {
 		limit = 50
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
+		WHERE COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh'
 		ORDER BY finished_at DESC, id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -281,7 +282,7 @@ func (s *Store) LatestRunsPerHost(ctx context.Context) ([]RunSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `WITH ranked AS (
 			SELECT id, host, started_at, finished_at, record,
 			       ROW_NUMBER() OVER (PARTITION BY host ORDER BY finished_at DESC, id DESC) AS rn
-			FROM runs)
+			FROM runs WHERE COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh')
 		SELECT id, host, started_at, finished_at, record FROM ranked WHERE rn = 1 ORDER BY host`)
 	if err != nil {
 		return nil, err
@@ -293,7 +294,7 @@ func (s *Store) LatestRunsPerHost(ctx context.Context) ([]RunSummary, error) {
 // Used by the read-model projector; the result is scoped to a single host.
 func (s *Store) AllHostRuns(ctx context.Context, host string) ([]RunSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
-		WHERE host = ? ORDER BY finished_at DESC, id DESC`, host)
+		WHERE host = ? AND COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh' ORDER BY finished_at DESC, id DESC`, host)
 	if err != nil {
 		return nil, err
 	}
@@ -303,7 +304,7 @@ func (s *Store) AllHostRuns(ctx context.Context, host string) ([]RunSummary, err
 // ListHostRuns limits the requested host's history independently of fleet traffic.
 func (s *Store) ListHostRuns(ctx context.Context, host string, limit int) ([]RunSummary, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
-        WHERE host = ? ORDER BY finished_at DESC, id DESC LIMIT ?`, host, limit)
+        WHERE host = ? AND COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh' ORDER BY finished_at DESC, id DESC LIMIT ?`, host, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +315,7 @@ func (s *Store) ListHostRuns(ctx context.Context, host string, limit int) ([]Run
 // visitor must not query the store until the cursor has been closed.
 func (s *Store) WalkRunSummaries(ctx context.Context, visit func(RunSummary)) error {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, host, started_at, finished_at, record FROM runs
+        WHERE COALESCE(json_extract(record, '$.mode'), '') <> 'update_refresh'
         ORDER BY finished_at DESC, id DESC`)
 	if err != nil {
 		return err

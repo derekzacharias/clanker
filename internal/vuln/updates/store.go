@@ -35,6 +35,9 @@ CREATE TABLE IF NOT EXISTS update_catalog (
   package_name TEXT NOT NULL DEFAULT '',
   architecture TEXT NOT NULL DEFAULT '',
   kb TEXT NOT NULL DEFAULT '',
+  kbs_json TEXT NOT NULL DEFAULT '[]',
+  product TEXT NOT NULL DEFAULT '',
+  build TEXT NOT NULL DEFAULT '',
   target_version TEXT NOT NULL DEFAULT '',
   target_build TEXT NOT NULL DEFAULT '',
   title TEXT NOT NULL DEFAULT '',
@@ -175,6 +178,15 @@ func New(db *sql.DB) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("initialise update tables: %w", err)
 	}
+	for _, col := range []struct{ name, ddl string }{
+		{"update_catalog", "kbs_json TEXT NOT NULL DEFAULT '[]'"},
+		{"update_catalog", "product TEXT NOT NULL DEFAULT ''"},
+		{"update_catalog", "build TEXT NOT NULL DEFAULT ''"},
+	} {
+		if _, err := db.Exec(`ALTER TABLE ` + col.name + ` ADD COLUMN ` + col.ddl); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+			return nil, fmt.Errorf("migrate update tables: %w", err)
+		}
+	}
 	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
 }
 
@@ -186,6 +198,7 @@ func (s *Store) SetClock(now func() time.Time) {
 
 var (
 	sourceIdentifierRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`)
+	sourceValueRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}$`)
 	updateFieldRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:+@~/-]{0,200}$`)
 	kbValueRe          = regexp.MustCompile(`^KB[0-9]{6,}$`)
 	cveValueRe         = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
@@ -284,9 +297,29 @@ func normalizeCandidate(c model.UpdateCandidate) (model.UpdateCandidate, error) 
 	c.PackageName = strings.TrimSpace(c.PackageName)
 	c.Architecture = strings.TrimSpace(c.Architecture)
 	c.KB = strings.ToUpper(strings.TrimSpace(c.KB))
+	var kbs []string
+	if c.KB != "" {
+		kbs = append(kbs, c.KB)
+	}
+	for _, raw := range c.KBs {
+		kb := strings.ToUpper(strings.TrimSpace(raw))
+		if kb == "" {
+			continue
+		}
+		if !kbValueRe.MatchString(kb) {
+			return c, fmt.Errorf("%w: invalid KB %q", ErrInvalidUpdateReport, kb)
+		}
+		kbs = append(kbs, kb)
+	}
+	c.KBs = normalizeList(kbs, 20, 32, true)
+	if c.KB == "" && len(c.KBs) > 0 {
+		c.KB = c.KBs[0]
+	}
 	if c.KB != "" && !kbValueRe.MatchString(c.KB) {
 		return c, fmt.Errorf("%w: invalid KB %q", ErrInvalidUpdateReport, c.KB)
 	}
+	c.Product = truncate(strings.TrimSpace(c.Product), 200)
+	c.Build = truncate(strings.TrimSpace(c.Build), 100)
 	c.TargetVersion = strings.TrimSpace(c.TargetVersion)
 	c.TargetBuild = strings.TrimSpace(c.TargetBuild)
 	if c.UpdateID == "" {
@@ -386,7 +419,7 @@ func ValidateReportSnapshots(snapshots []model.UpdateSnapshot) error {
 		if !sourceIdentifierRe.MatchString(strings.TrimSpace(snap.Platform)) && strings.TrimSpace(snap.Platform) != "" {
 			return fmt.Errorf("%w: invalid update platform", ErrInvalidUpdateReport)
 		}
-		if source := strings.TrimSpace(snap.Source); source != "" && !sourceIdentifierRe.MatchString(source) {
+		if source := strings.TrimSpace(snap.Source); source != "" && !sourceValueRe.MatchString(source) {
 			return fmt.Errorf("%w: invalid update source", ErrInvalidUpdateReport)
 		}
 		status := strings.ToLower(strings.TrimSpace(snap.Status))
@@ -693,14 +726,14 @@ func (s *Store) applySnapshot(ctx context.Context, st sourceState, candidates []
 func upsertCatalogTx(ctx context.Context, tx *sql.Tx, catalogID, identity string, st sourceState, c model.UpdateCandidate, revision, obsS, nowS string) error {
 	var existing struct {
 		title, vendor, classifications, severity, releaseDate, source, metadataTime string
-		supersedes, supersededBy, cves                                              string
+		supersedes, supersededBy, cves, kbs, product, build                         string
 		firstSeen, lastSeen                                                         string
 	}
 	err := tx.QueryRowContext(ctx, `SELECT title, vendor, classifications_json, severity, release_date, source, metadata_time,
-		supersedes_json, superseded_by_json, cves_json, first_seen, last_seen FROM update_catalog WHERE id = ?`, catalogID).
+		supersedes_json, superseded_by_json, cves_json, kbs_json, product, build, first_seen, last_seen FROM update_catalog WHERE id = ?`, catalogID).
 		Scan(&existing.title, &existing.vendor, &existing.classifications, &existing.severity, &existing.releaseDate,
 			&existing.source, &existing.metadataTime, &existing.supersedes, &existing.supersededBy, &existing.cves,
-			&existing.firstSeen, &existing.lastSeen)
+			&existing.kbs, &existing.product, &existing.build, &existing.firstSeen, &existing.lastSeen)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -752,6 +785,21 @@ func upsertCatalogTx(ctx context.Context, tx *sql.Tx, catalogID, identity string
 		supersededBy = existing.supersededBy
 	}
 	cves := mergeLists(existing.cves, c.CVEs)
+	kbs := jsonList(c.KBs)
+	if kbs == "[]" && exists {
+		kbs = existing.kbs
+	}
+	if kbs == "[]" && c.KB != "" {
+		kbs = jsonList([]string{c.KB})
+	}
+	product := c.Product
+	if product == "" {
+		product = existing.product
+	}
+	build := c.Build
+	if build == "" {
+		build = existing.build
+	}
 	firstSeen := obsS
 	if exists && existing.firstSeen != "" {
 		firstSeen = existing.firstSeen
@@ -762,18 +810,20 @@ func upsertCatalogTx(ctx context.Context, tx *sql.Tx, catalogID, identity string
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO update_catalog
 		(id, identity_key, provider, platform, update_id, revision, package_name, architecture, kb,
-		 target_version, target_build, title, vendor, classifications_json, severity, release_date,
-		 source, metadata_time, supersedes_json, superseded_by_json, cves_json, first_seen, last_seen, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		 kbs_json, product, build, target_version, target_build, title, vendor, classifications_json, severity,
+		 release_date, source, metadata_time, supersedes_json, superseded_by_json, cves_json, first_seen,
+		 last_seen, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 		  title=excluded.title, vendor=excluded.vendor, classifications_json=excluded.classifications_json,
 		  severity=excluded.severity, release_date=excluded.release_date, source=excluded.source,
 		  metadata_time=excluded.metadata_time, supersedes_json=excluded.supersedes_json,
 		  superseded_by_json=excluded.superseded_by_json, cves_json=excluded.cves_json,
+		  kbs_json=excluded.kbs_json, product=excluded.product, build=excluded.build,
 		  last_seen=excluded.last_seen, updated_at=excluded.updated_at`,
 		catalogID, identity, st.provider, st.platform, c.UpdateID, revision, c.PackageName, c.Architecture, c.KB,
-		c.TargetVersion, c.TargetBuild, title, vendor, classJSON, severity, releaseDate, source, metadata,
-		supersedes, supersededBy, cves, firstSeen, lastSeen, nowS); err != nil {
+		kbs, product, build, c.TargetVersion, c.TargetBuild, title, vendor, classJSON, severity, releaseDate,
+		source, metadata, supersedes, supersededBy, cves, firstSeen, lastSeen, nowS); err != nil {
 		return err
 	}
 	return nil
@@ -941,7 +991,7 @@ func buildCatalogQuery(f CatalogFilter) (where string, args []any, obsWhere stri
 	}
 	for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(f.Query))) {
 		pat := "%" + tok + "%"
-		catClauses = append(catClauses, `lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?`)
+		catClauses = append(catClauses, `lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.kbs_json || ' ' || uc.product || ' ' || uc.build || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?`)
 		args = append(args, pat)
 	}
 	if v := strings.TrimSpace(f.OS); v != "" {
@@ -1066,10 +1116,10 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 
 	offset := (page - 1) * size
 	rows, err := s.db.QueryContext(ctx, `SELECT uc.id, uc.identity_key, uc.provider, uc.platform, uc.update_id,
-		uc.revision, uc.package_name, uc.architecture, uc.kb, uc.target_version, uc.target_build,
-		uc.title, uc.vendor, uc.classifications_json, uc.severity, uc.release_date, uc.source,
-		uc.metadata_time, uc.supersedes_json, uc.superseded_by_json, uc.cves_json, uc.first_seen,
-		uc.last_seen FROM update_catalog uc WHERE `+where+` ORDER BY uc.last_seen DESC, uc.id ASC LIMIT ? OFFSET ?`,
+		uc.revision, uc.package_name, uc.architecture, uc.kb, uc.kbs_json, uc.product, uc.build,
+		uc.target_version, uc.target_build, uc.title, uc.vendor, uc.classifications_json, uc.severity,
+		uc.release_date, uc.source, uc.metadata_time, uc.supersedes_json, uc.superseded_by_json,
+		uc.cves_json, uc.first_seen, uc.last_seen FROM update_catalog uc WHERE `+where+` ORDER BY uc.last_seen DESC, uc.id ASC LIMIT ? OFFSET ?`,
 		append(append([]any{}, args...), size, offset)...)
 	if err != nil {
 		return CatalogPage{}, err
@@ -1153,7 +1203,7 @@ func buildJoinedCatalogWhere(f CatalogFilter) (string, []any) {
 	}
 	for _, tok := range strings.Fields(strings.ToLower(strings.TrimSpace(f.Query))) {
 		pat := "%" + tok + "%"
-		clauses = append(clauses, `lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?`)
+		clauses = append(clauses, `lower(uc.title || ' ' || uc.update_id || ' ' || uc.package_name || ' ' || uc.kb || ' ' || uc.kbs_json || ' ' || uc.product || ' ' || uc.build || ' ' || uc.target_version || ' ' || uc.target_build || ' ' || uc.vendor || ' ' || uc.cves_json) LIKE ?`)
 		args = append(args, pat)
 	}
 	if v := strings.TrimSpace(f.OS); v != "" {
@@ -1186,15 +1236,19 @@ func buildJoinedCatalogWhere(f CatalogFilter) (string, []any) {
 
 func scanCatalogItem(scanner interface{ Scan(...any) error }) (model.UpdateCatalogItem, error) {
 	var item model.UpdateCatalogItem
-	var classJSON, metaS, superJSON, superByJSON, cvesJSON, firstS, lastS string
+	var classJSON, metaS, superJSON, superByJSON, cvesJSON, kbsJSON, firstS, lastS string
 	err := scanner.Scan(&item.ID, &item.IdentityKey, &item.Provider, &item.Platform, &item.UpdateID,
-		&item.Revision, &item.PackageName, &item.Architecture, &item.KB, &item.TargetVersion,
-		&item.TargetBuild, &item.Title, &item.Vendor, &classJSON, &item.Severity, &item.ReleaseDate,
-		&item.Source, &metaS, &superJSON, &superByJSON, &cvesJSON, &firstS, &lastS)
+		&item.Revision, &item.PackageName, &item.Architecture, &item.KB, &kbsJSON, &item.Product, &item.Build,
+		&item.TargetVersion, &item.TargetBuild, &item.Title, &item.Vendor, &classJSON, &item.Severity,
+		&item.ReleaseDate, &item.Source, &metaS, &superJSON, &superByJSON, &cvesJSON, &firstS, &lastS)
 	if err != nil {
 		return model.UpdateCatalogItem{}, err
 	}
 	item.Classifications = parseList(classJSON)
+	item.KBs = parseList(kbsJSON)
+	if len(item.KBs) == 0 && item.KB != "" {
+		item.KBs = []string{item.KB}
+	}
 	item.Supersedes = parseList(superJSON)
 	item.SupersededBy = parseList(superByJSON)
 	item.CVEs = parseList(cvesJSON)
@@ -1289,10 +1343,10 @@ func (s *Store) GetCatalog(ctx context.Context, id string) (model.UpdateCatalogI
 		return model.UpdateCatalogItem{}, ErrNotFound
 	}
 	row := s.db.QueryRowContext(ctx, `SELECT uc.id, uc.identity_key, uc.provider, uc.platform, uc.update_id,
-		uc.revision, uc.package_name, uc.architecture, uc.kb, uc.target_version, uc.target_build,
-		uc.title, uc.vendor, uc.classifications_json, uc.severity, uc.release_date, uc.source,
-		uc.metadata_time, uc.supersedes_json, uc.superseded_by_json, uc.cves_json, uc.first_seen,
-		uc.last_seen FROM update_catalog uc WHERE uc.id = ? OR uc.identity_key = ?`, id, id)
+		uc.revision, uc.package_name, uc.architecture, uc.kb, uc.kbs_json, uc.product, uc.build,
+		uc.target_version, uc.target_build, uc.title, uc.vendor, uc.classifications_json, uc.severity,
+		uc.release_date, uc.source, uc.metadata_time, uc.supersedes_json, uc.superseded_by_json,
+		uc.cves_json, uc.first_seen, uc.last_seen FROM update_catalog uc WHERE uc.id = ? OR uc.identity_key = ?`, id, id)
 	item, err := scanCatalogItem(row)
 	if errors.Is(err, sql.ErrNoRows) {
 		return model.UpdateCatalogItem{}, ErrNotFound
@@ -1611,6 +1665,9 @@ type UpdateOperationRequest struct {
 	PackageName        string    `json:"package_name,omitempty"`
 	Architecture       string    `json:"architecture,omitempty"`
 	KB                 string    `json:"kb,omitempty"`
+	KBs                []string  `json:"kbs,omitempty"`
+	Product            string    `json:"product,omitempty"`
+	Build              string    `json:"build,omitempty"`
 	TargetVersion      string    `json:"target_version,omitempty"`
 	TargetBuild        string    `json:"target_build,omitempty"`
 	Title              string    `json:"title,omitempty"`
@@ -1650,7 +1707,8 @@ func (s *Store) CandidateOperationRequest(ctx context.Context, catalogID, endpoi
 		CatalogID: item.ID, EndpointID: obs.EndpointID, Host: obs.Host,
 		SnapshotObservedAt: obs.ObservedAt, SourceStatus: obs.SourceStatus, State: obs.State,
 		Provider: item.Provider, Platform: item.Platform, UpdateID: item.UpdateID, Revision: item.Revision,
-		PackageName: item.PackageName, Architecture: item.Architecture, KB: item.KB,
+		PackageName: item.PackageName, Architecture: item.Architecture, KB: item.KB, KBs: append([]string(nil), item.KBs...),
+		Product: item.Product, Build: item.Build,
 		TargetVersion: item.TargetVersion, TargetBuild: item.TargetBuild, Title: item.Title,
 		Vendor: item.Vendor, Severity: item.Severity, Source: item.Source, CVEs: append([]string(nil), item.CVEs...),
 		Supersedes: append([]string(nil), item.Supersedes...), SupersededBy: append([]string(nil), item.SupersededBy...),
