@@ -1,5 +1,10 @@
 # Clanker Guard Remediation Implementation Plan
 
+## Current product alignment
+
+The December 25 [implementation prompt backlog](docs/patch-management-prompts/README.md) expands the earlier Fix & Verify implementation into a patch-first product. It supersedes the earlier navigation/preserve-Fleet design decision for future UI work while retaining the historical deliverables and test evidence below. The new sequence prioritizes safe execution, vendor-offered update discovery, unified Endpoints, exact campaign preview, dedicated Deployments, policies and independent proof. Existing #28-37 and roadmap #38 remain the tracking spine. No listed prompt is considered implemented without its own verification.
+
+
 ## 1. Milestones and status
 
 **2026-12-24 review.** P0 through P4 in this table identify delivery milestones.

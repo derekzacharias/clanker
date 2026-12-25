@@ -1,5 +1,10 @@
 # Backlog
 
+## Patch management implementation prompt sequence
+
+The [DeepSeek 4.1 Flash prompt backlog](patch-management-prompts/README.md) is the current implementation sequence for the Action1 alignment plan. It references the existing reliability issues and extends the roadmap with an independent update catalog, unified Endpoints, simplified navigation, safe deployment preview, groups, policies, rings, third-party updates and reporting. Follow it before expanding routine patch automation. Prior ticketing milestones below are retained as historical/optional capabilities; completing a patch workflow must not depend on creating or updating an external ticket. Existing configured integrations and confirmed audit/verification controls are preserved.
+
+
 This backlog covers remediation milestones and their remaining acceptance criteria.
 For current patch work, see the [patch management priorities](../CLANKER_IMPROVEMENT_BACKLOG.md#patch-management-priorities)
 and [proposed roadmap](../CLANKER_IMPROVEMENT_BACKLOG.md#patch-management-roadmap).

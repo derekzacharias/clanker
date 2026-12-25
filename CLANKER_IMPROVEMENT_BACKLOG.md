@@ -1,5 +1,9 @@
 # Clanker Guard — Prioritized Improvement Backlog
 
+## DeepSeek implementation prompts
+
+The [step-by-step implementation prompt backlog](docs/patch-management-prompts/README.md) expands the December 25 Action1 alignment plan into 32 standalone, repository-specific coding assignments. Start with [Prompt 00](docs/patch-management-prompts/00-baseline.md), then follow the dependency order in the index. Each prompt includes evidence, starting files, implementation requirements, acceptance tests, scope boundaries and a required handoff. Existing #28–37 remain the owners of their defects; roadmap #38 tracks the new product work. Preserve the original assessment below. These documentation prompts are planned work, not completed implementation or release authorization.
+
 ## Patch management priorities
 
 **2026-12-24** · [Reviewed revision `de35de3b`](https://github.com/derekzacharias/clanker/tree/de35de3b1d004fb6792ddadb792085c02e394c88) · Server 0.16.5 · Agent 0.5.1
