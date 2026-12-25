@@ -698,7 +698,14 @@ func (s *Server) handlePatchRetry(w http.ResponseWriter, r *http.Request) {
 		patchError(w, err)
 		return
 	}
-	s.audit(r, "patch.retry", op.ID, "asset="+op.Asset)
+	winStart, winEnd := "", ""
+	if op.WindowStart != nil {
+		winStart = op.WindowStart.UTC().Format(time.RFC3339)
+	}
+	if op.WindowEnd != nil {
+		winEnd = op.WindowEnd.UTC().Format(time.RFC3339)
+	}
+	s.audit(r, "patch.retry", op.ID, fmt.Sprintf("asset=%s attempt=%s window=%s..%s actor=%s", op.Asset, op.AttemptID, winStart, winEnd, s.actorName(r)))
 	s.runPatchQueue(r.Context())
 	if updated, err := s.patchops.GetOperation(r.Context(), op.ID); err == nil {
 		op = updated

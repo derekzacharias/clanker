@@ -69,6 +69,7 @@ const schema = `
 CREATE TABLE IF NOT EXISTS patch_operations (
   id                     TEXT PRIMARY KEY,
   attempt_id             TEXT NOT NULL DEFAULT '',
+  attempt_no             INTEGER NOT NULL DEFAULT 1,
   action_id              TEXT NOT NULL DEFAULT '',
   action_key             TEXT NOT NULL DEFAULT '',
   action_label           TEXT NOT NULL DEFAULT '',
@@ -209,6 +210,9 @@ func New(db *sql.DB) (*Store, error) {
 	if err := ensureColumn(db, "patch_operations", "attempt_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
 		return nil, fmt.Errorf("migrate patch operations schema: %w", err)
 	}
+	if err := ensureColumn(db, "patch_operations", "attempt_no", "INTEGER NOT NULL DEFAULT 1"); err != nil {
+		return nil, fmt.Errorf("migrate patch operations schema: %w", err)
+	}
 	if err := ensureColumn(db, "patch_attempts", "window_overrun", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return nil, fmt.Errorf("migrate patch attempts schema: %w", err)
 	}
@@ -286,6 +290,7 @@ type Operation struct {
 	Result              *patchwire.Result `json:"result,omitempty"`
 	OriginalOperationID string            `json:"original_operation_id,omitempty"`
 	AttemptID           string            `json:"attempt_id,omitempty"`
+	AttemptNo           int               `json:"attempt_no,omitempty"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
 }
@@ -461,7 +466,7 @@ const opColumns = `id, action_id, action_key, action_label, asset, agent_id, pla
 	package_name, installed_version, target_version, target_build, kb, previous_version,
 	restart_required, allow_reboot, state, requested_by, requested_at, approved_by, approved_at,
 	window_start, window_end, scheduled_for, reboot_policy, campaign_id, task_id, scan_task_id,
-	attempts, note, plan_json, item_ids_json, result_json, original_operation_id, created_at, updated_at, attempt_id`
+	attempts, note, plan_json, item_ids_json, result_json, original_operation_id, created_at, updated_at, attempt_id, attempt_no`
 
 func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 	var (
@@ -471,13 +476,14 @@ func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 		approvedAt, winStartT, winEndT, schedT        sql.NullString
 		plan, itemsJSON, resultJSON, created, updated string
 		attemptID                                     string
+		attemptNo                                     int
 	)
 	if err := r.Scan(&op.ID, &op.ActionID, &op.ActionKey, &op.ActionLabel, &op.Asset, &op.AgentID,
 		&op.Platform, &op.Kind, &op.Manager, &op.PackageName, &op.InstalledVersion,
 		&op.TargetVersion, &op.TargetBuild, &op.KB, &op.PreviousVersion, &restart, &allow,
 		&op.State, &op.RequestedBy, &requested, &op.ApprovedBy, &approvedAt, &winStartT, &winEndT,
 		&schedT, &op.RebootPolicy, &op.CampaignID, &op.TaskID, &op.ScanTaskID, &op.Attempts,
-		&op.Note, &plan, &itemsJSON, &resultJSON, &op.OriginalOperationID, &created, &updated, &attemptID); err != nil {
+		&op.Note, &plan, &itemsJSON, &resultJSON, &op.OriginalOperationID, &created, &updated, &attemptID, &attemptNo); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Operation{}, ErrNotFound
 		}
@@ -505,6 +511,7 @@ func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 		op.ScheduledFor = parseTimePtr(schedT.String)
 	}
 	op.AttemptID = strings.TrimSpace(attemptID)
+	op.AttemptNo = attemptNo
 	op.PlanJSON = plan
 	if itemsJSON != "" {
 		_ = json.Unmarshal([]byte(itemsJSON), &op.ItemIDs)
@@ -667,11 +674,11 @@ func (s *Store) RequestOperation(ctx context.Context, req OperationRequest) (Ope
 		return Operation{}, ErrOperationExists
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_operations
-		(id, attempt_id, action_id, action_key, action_label, asset, agent_id, platform, kind, manager,
+		(id, attempt_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform, kind, manager,
 		 package_name, installed_version, target_version, target_build, kb, restart_required,
 		 state, requested_by, requested_at, reboot_policy, plan_json, item_ids_json, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, attemptID, req.ActionID, req.ActionKey, req.ActionLabel, req.Asset, req.AgentID, req.Platform,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, attemptID, 1, req.ActionID, req.ActionKey, req.ActionLabel, req.Asset, req.AgentID, req.Platform,
 		req.Kind, req.Manager, req.PackageName, req.InstalledVersion, req.TargetVersion,
 		req.TargetBuild, req.KB, boolInt(req.RestartRequired), StateAwaitingApproval,
 		req.RequestedBy, nowS, "manual", req.PlanJSON, string(itemsJSON), nowS, nowS); err != nil {
@@ -1090,7 +1097,7 @@ func validateAttemptAuthorization(op Operation, att Attempt, now time.Time) (sta
 // validateAttemptCampaignTx revokes authorization when the owning campaign is
 // no longer active. Campaign bounds are deliberately not consulted here; the
 // attempt's own authorization window is authoritative.
-func validateAttemptCampaignTx(ctx context.Context, q queryer, op Operation) (state, reason string, ok bool, err error) {
+func validateAttemptCampaignTx(ctx context.Context, q queryer, op Operation, att Attempt) (state, reason string, ok bool, err error) {
 	if strings.TrimSpace(op.CampaignID) == "" {
 		return "", "", true, nil
 	}
@@ -1105,6 +1112,13 @@ func validateAttemptCampaignTx(ctx context.Context, q queryer, op Operation) (st
 	if cstate == CampaignApproved || cstate == CampaignDeploying {
 		return "", "", true, nil
 	}
+	// A retry attempt carries its own explicit administrator approval. A parent
+	// campaign that stopped because its window expired or a prior batch failed
+	// does not cancel that independently approved attempt; an explicit campaign
+	// cancellation still revokes authorization.
+	if att.AttemptNo > 1 && cstate == CampaignStopped {
+		return "", "", true, nil
+	}
 	return StateCanceled, fmt.Sprintf("campaign is %s; authorization revoked before execution", cstate), false, nil
 }
 
@@ -1112,7 +1126,7 @@ func attemptAuthorizationProblem(ctx context.Context, q queryer, op Operation, a
 	if state, reason, ok := validateAttemptAuthorization(op, att, now); !ok {
 		return state, reason, false, nil
 	}
-	return validateAttemptCampaignTx(ctx, q, op)
+	return validateAttemptCampaignTx(ctx, q, op, att)
 }
 
 // failUnstartedOperationTx expires an unclaimed approved/queued operation (and
@@ -1160,8 +1174,10 @@ func (s *Store) activeOperationsTx(ctx context.Context, q queryer, campaignID st
 }
 
 func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, now time.Time, maxGlobal int, currentGlobal *int) (*Queued, error) {
-	if op.CampaignID != "" {
-		// Campaign concurrency is enforced by the caller; check global too.
+	isRetry := op.AttemptNo > 1
+	if op.CampaignID != "" && !isRetry {
+		// Campaign concurrency is enforced by the caller; retries are scheduled
+		// independently and use the global cap below.
 	} else if *currentGlobal >= maxGlobal {
 		return nil, nil
 	}
@@ -1179,6 +1195,14 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 		if aerr == nil {
 			att = a
 		}
+	}
+	// A future window is not an authorization failure; keep the operation
+	// approved until its attempt's scheduled/start time arrives.
+	if att.WindowStart != nil && now.Before(*att.WindowStart) {
+		return nil, nil
+	}
+	if att.ScheduledFor != nil && now.Before(*att.ScheduledFor) {
+		return nil, nil
 	}
 	if state, reason, ok, aerr := attemptAuthorizationProblem(ctx, tx, op, att, now); aerr != nil {
 		return nil, aerr
@@ -1343,13 +1367,17 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
-				WHERE state = ? AND operation_id IN (SELECT id FROM patch_operations WHERE campaign_id = ? AND state = ?)`,
+				WHERE state = ? AND operation_id IN (SELECT id FROM patch_operations
+					WHERE campaign_id = ? AND state = ?
+					AND COALESCE((SELECT attempt_no FROM patch_attempts pa WHERE pa.id = patch_operations.attempt_id), 1) = 1)`,
 				StateMissedWindow, "campaign maintenance window expired before start", now.Format(time.RFC3339),
 				StateApproved, c.ID, StateApproved); err != nil {
 				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
-				WHERE campaign_id = ? AND state = ?`, StateMissedWindow, "campaign maintenance window expired before start",
+				WHERE campaign_id = ? AND state = ?
+				AND COALESCE((SELECT attempt_no FROM patch_attempts pa WHERE pa.id = patch_operations.attempt_id), 1) = 1`,
+				StateMissedWindow, "campaign maintenance window expired before start",
 				now.Format(time.RFC3339), c.ID, StateApproved); err != nil {
 				return nil, err
 			}
@@ -1358,7 +1386,9 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 		// Load ordered campaign items and their operation states.
 		iRows, err := tx.QueryContext(ctx, `SELECT i.operation_id, i.batch, i.position, o.state
 			FROM patch_campaign_items i JOIN patch_operations o ON o.id = i.operation_id
-			WHERE i.campaign_id = ? ORDER BY i.batch, i.position`, c.ID)
+			WHERE i.campaign_id = ?
+			AND COALESCE((SELECT attempt_no FROM patch_attempts pa WHERE pa.id = o.attempt_id), 1) = 1
+			ORDER BY i.batch, i.position`, c.ID)
 		if err != nil {
 			return nil, err
 		}
@@ -1488,9 +1518,12 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 		}
 	}
 
-	// Individual approved operations (not part of a campaign).
+	// Individual approved operations plus retries under campaign history. Retry
+	// attempts are scheduled by their own attempt window, not the parent
+	// campaign's window or batches.
 	oRows, err := tx.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations
-		WHERE state = ? AND campaign_id = '' ORDER BY COALESCE(scheduled_for, window_start), created_at, id`, StateApproved)
+		WHERE state = ? AND (campaign_id = '' OR COALESCE((SELECT attempt_no FROM patch_attempts pa WHERE pa.id = patch_operations.attempt_id), 1) > 1)
+		ORDER BY COALESCE(scheduled_for, window_start), created_at, id`, StateApproved)
 	if err != nil {
 		return nil, err
 	}
@@ -1509,20 +1542,28 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 	}
 	oRows.Close()
 	for _, op := range ops {
-		if op.WindowStart == nil || op.WindowEnd == nil {
-			continue
-		}
-		if op.ScheduledFor != nil && now.Before(*op.ScheduledFor) {
-			continue
-		}
-		if now.Before(*op.WindowStart) {
-			continue
-		}
-		if !now.Before(*op.WindowEnd) {
-			if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateMissedWindow, "maintenance window expired before the operation could start", now); err != nil {
-				return nil, err
+		var att Attempt
+		if op.AttemptID != "" {
+			if a, aerr := s.getAttemptQ(ctx, tx, op.AttemptID); aerr == nil {
+				att = a
+			} else if !errors.Is(aerr, sql.ErrNoRows) {
+				return nil, aerr
 			}
-			continue
+		}
+		if att.ID != "" {
+			if att.ScheduledFor != nil && now.Before(*att.ScheduledFor) {
+				continue
+			}
+			if att.WindowStart != nil && now.Before(*att.WindowStart) {
+				continue
+			}
+			if att.WindowEnd != nil && !now.Before(*att.WindowEnd) {
+				reason := fmt.Sprintf("maintenance window expired at %s before the operation could start", att.WindowEnd.UTC().Format(time.RFC3339))
+				if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateMissedWindow, reason, now); err != nil {
+					return nil, err
+				}
+				continue
+			}
 		}
 		q, err := s.queueOperationTx(ctx, tx, op, now, maxGlobal, &currentGlobal)
 		if err != nil {
@@ -2004,6 +2045,69 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	if op.State != StateFailed && op.State != StateCanceled {
 		return Operation{}, ErrNotRetryable
 	}
+	var prior Attempt
+	hasPrior := false
+	if op.AttemptID != "" {
+		if a, aerr := s.getAttemptQ(ctx, tx, op.AttemptID); aerr == nil {
+			prior = a
+			hasPrior = true
+		}
+	}
+	if hasPrior {
+		if prior.Result != nil {
+			if prior.Result.Status == "done" && prior.Result.Healthy {
+				return Operation{}, fmt.Errorf("%w: the endpoint already completed this installation successfully", ErrNotRetryable)
+			}
+			if prior.Result.Status == "done" && !prior.Result.Healthy {
+				return Operation{}, fmt.Errorf("%w: prior install completed unhealthy and requires reconciliation", ErrNotRetryable)
+			}
+			if prior.Result.AlreadyApplied {
+				return Operation{}, fmt.Errorf("%w: target was already applied; reconciliation is required before retry", ErrNotRetryable)
+			}
+		}
+		noteLower := strings.ToLower(prior.Note)
+		if strings.Contains(noteLower, "lease expired") || strings.Contains(noteLower, "did not report back") ||
+			strings.Contains(noteLower, "interrupted") || strings.Contains(noteLower, "reconciliation") {
+			return Operation{}, fmt.Errorf("%w: prior attempt outcome is uncertain and requires reconciliation before retry", ErrNotRetryable)
+		}
+	}
+	if op.CampaignID != "" {
+		var cstate string
+		cerr := tx.QueryRowContext(ctx, `SELECT state FROM patch_campaigns WHERE id = ?`, op.CampaignID).Scan(&cstate)
+		if cerr == nil && cstate == CampaignCanceled {
+			return Operation{}, fmt.Errorf("%w: the parent campaign is canceled", ErrNotRetryable)
+		} else if cerr != nil && !errors.Is(cerr, sql.ErrNoRows) {
+			return Operation{}, cerr
+		}
+	}
+	// Recheck endpoint eligibility/role before authorizing another attempt.
+	var revoked, managed int
+	err = tx.QueryRowContext(ctx, `SELECT revoked, managed_patching FROM agents WHERE id = ?`, op.AgentID).Scan(&revoked, &managed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Operation{}, fmt.Errorf("%w: endpoint agent is no longer enrolled", ErrNotRetryable)
+	}
+	if err != nil {
+		return Operation{}, err
+	}
+	if revoked != 0 {
+		return Operation{}, fmt.Errorf("%w: endpoint agent is revoked", ErrNotRetryable)
+	}
+	if managed == 0 {
+		return Operation{}, fmt.Errorf("%w: endpoint has not enabled managed patching", ErrNotRetryable)
+	}
+	// Only retry when there is still open remediation work for this action.
+	if op.ActionID != "" {
+		var open int
+		if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM remediation_items
+			WHERE action_id = ? AND state NOT IN (?,?,?,?,?)`,
+			op.ActionID, "resolved", "risk_accepted", "false_positive",
+			"pending_verification", "remediation_applied").Scan(&open); err != nil {
+			return Operation{}, err
+		}
+		if open == 0 {
+			return Operation{}, fmt.Errorf("%w: no open findings remain for this action", ErrNotRetryable)
+		}
+	}
 	// A retry needs a future window; reuse the existing one only if it is still open.
 	start, end := approval.WindowStart, approval.WindowEnd
 	if strings.TrimSpace(start) == "" || strings.TrimSpace(end) == "" {
@@ -2022,14 +2126,6 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	// Copy the frozen request/target/baseline/scope from the prior attempt (or
 	// legacy operation snapshot) into a fresh immutable attempt. The prior
 	// attempt row is never modified by this retry.
-	var prior Attempt
-	hasPrior := false
-	if op.AttemptID != "" {
-		if a, aerr := s.getAttemptQ(ctx, tx, op.AttemptID); aerr == nil {
-			prior = a
-			hasPrior = true
-		}
-	}
 	var nextNo int
 	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(attempt_no),0)+1 FROM patch_attempts WHERE operation_id = ?`, id).Scan(&nextNo); err != nil {
 		return Operation{}, err
@@ -2074,12 +2170,13 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 		"retry requested by "+strings.TrimSpace(approval.Actor), nowS, nowS); err != nil {
 		return Operation{}, err
 	}
+	noteText := fmt.Sprintf("retry requested by %s for %s..%s", strings.TrimSpace(approval.Actor), ps.UTC().Format(time.RFC3339), pe.UTC().Format(time.RFC3339))
 	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET
-		state = ?, attempt_id = ?, task_id = '', scan_task_id = '', result_json = '', note = ?,
+		state = ?, attempt_id = ?, attempt_no = ?, task_id = '', scan_task_id = '', result_json = '', note = ?,
 		approved_by = ?, approved_at = ?, window_start = ?, window_end = ?, scheduled_for = ?,
 		reboot_policy = ?, allow_reboot = ?, updated_at = ?
 		WHERE id = ? AND state IN (?,?)`,
-		StateApproved, attemptID, "retry requested by "+strings.TrimSpace(approval.Actor),
+		StateApproved, attemptID, nextNo, noteText,
 		strings.TrimSpace(approval.Actor), nowS, ps.Format(time.RFC3339), pe.Format(time.RFC3339),
 		fmtTimePtr(sched), policy, boolInt(policy == "automatic"), nowS, id, StateFailed, StateCanceled)
 	if err != nil {
@@ -2087,13 +2184,6 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	}
 	if n, _ := res.RowsAffected(); n != 1 {
 		return Operation{}, ErrNotRetryable
-	}
-	if op.CampaignID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE patch_campaigns SET state = ?, note = ?, updated_at = ?
-			WHERE id = ? AND state = ?`, CampaignApproved, "retry requested for operation "+id,
-			nowS, op.CampaignID, CampaignStopped); err != nil {
-			return Operation{}, err
-		}
 	}
 	if err := tx.Commit(); err != nil {
 		return Operation{}, err

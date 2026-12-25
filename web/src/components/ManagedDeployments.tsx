@@ -96,6 +96,19 @@ function stateLabel(state: string): string {
   return state.replaceAll("_", " ");
 }
 
+function RetryHistory({ operationId }: { operationId: string }) {
+  const attempts = useAsync(() => api.patchOperationAttempts(operationId), [operationId]);
+  if (!attempts.data || attempts.data.total < 2) return null;
+  return (
+    <p className="mt-1 text-xs text-subtle">
+      Attempt history:{" "}
+      {attempts.data.items
+        .map((a) => `#${a.attempt_no} ${stateLabel(a.state)}${a.note ? ` — ${a.note}` : ""}`)
+        .join(" · ")}
+    </p>
+  );
+}
+
 /** Modal used from Fix Plan to request and (for an admin) approve a managed operation. */
 export function ManagedRequestModal({
   open,
@@ -660,9 +673,11 @@ export function ManagedDeployments({
                     <p className="mt-1 text-xs text-subtle">
                       {op.window_start && op.window_end ? `window ${formatDate(op.window_start)} → ${formatDate(op.window_end)}` : "no maintenance window"}
                       {op.approved_by ? ` · approved by ${op.approved_by}` : ""}
-                      {op.attempts ? ` · attempt ${op.attempts}` : ""}
+                      {op.attempt_no ? ` · attempt ${op.attempt_no}` : ""}
+                      {op.attempts ? ` · claim ${op.attempts}` : ""}
                     </p>
                     {op.note ? <p className="mt-1 text-xs text-muted">Note: {op.note}</p> : null}
+                    {op.attempt_no && op.attempt_no > 1 ? <RetryHistory operationId={op.id} /> : null}
                     {op.result ? (
                       <p className="mt-1 text-xs text-muted">
                         Result: {op.result.status}{op.result.healthy ? " · healthy" : " · unhealthy"}
@@ -735,6 +750,14 @@ export function ManagedDeployments({
         description="Choose a maintenance window and reboot policy. The operation can only run inside the window, on an opted-in endpoint."
       >
         <div className="space-y-3">
+          {opModal?.kind === "retry" ? (
+            <Banner tone="info" title={`Retry ${opModal.op.asset} only`}>
+              {opModal.op.action_label || opModal.op.kind} · {opModal.op.kb || opModal.op.target_version || "recorded target"}. This
+              creates a new independently approved attempt and preserves the prior {stateLabel(opModal.op.state)} attempt and its
+              evidence. Prior reason: {opModal.op.note || "not recorded"}. The retry can run only inside the new window below;
+              successful endpoints and unrelated batches are not repeated.
+            </Banner>
+          ) : null}
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Window starts" htmlFor="managed-op-start">
               <Input id="managed-op-start" type="datetime-local" value={start} onChange={(e) => setStart(e.target.value)} />

@@ -2395,6 +2395,7 @@ export interface PatchAttempt {
 export interface PatchOperation {
   id: string;
   attempt_id?: string;
+  attempt_no?: number;
   action_id?: string;
   action_label?: string;
   asset: string;
