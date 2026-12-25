@@ -117,6 +117,17 @@ type UpdateObservation struct {
 	DispositionReason        string `json:"disposition_reason,omitempty"`
 	DispositionExpired       bool   `json:"disposition_expired,omitempty"`
 	DispositionExpiredReason string `json:"disposition_expired_reason,omitempty"`
+	// Additive catalog identity/title fields enriched by the endpoint update
+	// API for shared catalog tables. Empty on older/raw observation records.
+	UpdateID            string `json:"update_id,omitempty"`
+	PackageName         string `json:"package_name,omitempty"`
+	Architecture        string `json:"architecture,omitempty"`
+	KB                  string `json:"kb,omitempty"`
+	TargetVersion       string `json:"target_version,omitempty"`
+	Title               string `json:"title,omitempty"`
+	Vendor              string `json:"vendor,omitempty"`
+	Severity            string `json:"severity,omitempty"`
+	CanonicalEndpointID string `json:"canonical_endpoint_id,omitempty"`
 }
 
 // UpdateSourceState is the latest per-endpoint/provider/source collection

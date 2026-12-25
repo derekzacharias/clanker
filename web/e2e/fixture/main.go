@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/cpe"
+	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
@@ -225,6 +226,9 @@ func build(path string) error {
 	if err := seedFixtureUpdates(ctx, store, now); err != nil {
 		return fmt.Errorf("fixture updates: %w", err)
 	}
+	if err := seedFixtureEndpoints(ctx, store, now); err != nil {
+		return fmt.Errorf("fixture endpoints: %w", err)
+	}
 	return nil
 }
 
@@ -243,6 +247,10 @@ func fixtureUpdateCandidate(updateID, version, severity string, restart bool, cv
 }
 
 func fixtureApplyUpdate(store *updates.Store, host, reportID, source, status string, at time.Time, candidates ...model.UpdateCandidate) error {
+	return fixtureApplyUpdateWithAgent(store, host, "", reportID, source, status, at, candidates...)
+}
+
+func fixtureApplyUpdateWithAgent(store *updates.Store, host, agentID, reportID, source, status string, at time.Time, candidates ...model.UpdateCandidate) error {
 	freshness := "fresh"
 	switch status {
 	case model.UpdateSourceStale:
@@ -266,7 +274,7 @@ func fixtureApplyUpdate(store *updates.Store, host, reportID, source, status str
 		UpdateObservations: []model.UpdateSnapshot{snap},
 	}
 	rec := model.RunRecord{
-		ID: reportID, Host: host, StartedAt: at.Add(-time.Minute), FinishedAt: at,
+		ID: reportID, Host: host, AgentID: agentID, StartedAt: at.Add(-time.Minute), FinishedAt: at,
 		Mode: "update_refresh", ToolVersion: "fixture",
 	}
 	return store.ApplyReport(context.Background(), rep, rec)
@@ -347,6 +355,138 @@ func seedFixtureUpdates(ctx context.Context, store *intel.Store, now time.Time) 
 		return err
 	}
 	return nil
+}
+
+// seedFixtureEndpoints creates 300 deterministic enrolled endpoints (plus
+// duplicate-name and renamed examples) covering newly enrolled/unassessed,
+// assessed/offline, failed/incomplete, revoked and capable-but-blocked states.
+func seedFixtureEndpoints(ctx context.Context, store *intel.Store, now time.Time) error {
+	if _, err := fleet.New(store.DB()); err != nil {
+		return err
+	}
+	updateStore, err := updates.New(store.DB())
+	if err != nil {
+		return err
+	}
+	insertAgent := func(id, host, osName, state string, lastSeen time.Time, revoked bool, managed bool, mismatch string, capabilities string) error {
+		_, err := store.DB().ExecContext(ctx, `INSERT OR REPLACE INTO agents
+			(id, host, os, version, token_hash, state, phase, percent, message, findings, last_report_id,
+			 enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch, patch_capability_json, capabilities_json)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			id, host, osName, "0.5.1", "fixture-hash-"+id, state, "", 0,
+			"fixture endpoint", 0, "", now.Add(-30*24*time.Hour).UTC().Format(time.RFC3339),
+			lastSeen.UTC().Format(time.RFC3339), boolFixtureInt(revoked), boolFixtureInt(managed), mismatch, "", capabilities)
+		return err
+	}
+	saveRun := func(host, agentID, reportID string, at time.Time, complete bool, osName string, findings int) error {
+		inv := model.Inventory{
+			Asset: model.Asset{Hostname: host, OS: osName, OSVersion: "fixture", Arch: "amd64"},
+			Packages: []model.Package{{
+				Name: "openssl", Version: "3.0.11-1", Ecosystem: "Ubuntu:24.04", Source: model.OriginDpkg, Manager: "dpkg",
+			}},
+		}
+		rep := report(host, reportID, inv, nil, at)
+		if !complete {
+			c := false
+			rep.Metadata.Complete = &c
+			rep.Metadata.IncompleteReasons = []string{"fixture: one evidence collector failed to run"}
+			rep.Metadata.Errors = []string{"fixture simulated collector failure"}
+		}
+		payload, err := json.Marshal(rep)
+		if err != nil {
+			return err
+		}
+		rec := model.RunRecord{
+			ID: reportID, Host: host, AgentID: agentID,
+			StartedAt: at.Add(-time.Minute), FinishedAt: at, Complete: rep.Metadata.Complete,
+			IncompleteReasons: rep.Metadata.IncompleteReasons, FindingIDs: []string{},
+			FindingCount: findings, Actionable: findings, Mode: "local", ToolVersion: "fixture",
+		}
+		return store.SaveRun(ctx, rec, payload)
+	}
+	for i := 0; i < 300; i++ {
+		id := fmt.Sprintf("AGT-FIXTURE%04d", i)
+		host := fmt.Sprintf("fixture-endpoint-%03d", i)
+		osName := "Ubuntu 24.04"
+		if i%3 == 0 {
+			osName = "Rocky Linux 9.4"
+		} else if i%3 == 1 {
+			osName = "Windows 11 Pro"
+		}
+		lastSeen := now.Add(-time.Duration(1+i%40) * time.Hour)
+		revoked := i >= 13 && i < 18
+		failed := i >= 3 && i < 13
+		unassessed := i%10 == 5 && !failed && !revoked
+		managed := i < 3
+		capabilities := "[]"
+		if i < 3 {
+			capabilities = `["update-refresh"]`
+		}
+		state := "idle"
+		if revoked {
+			state = "error"
+		}
+		if err := insertAgent(id, host, osName, state, lastSeen, revoked, managed, "", capabilities); err != nil {
+			return err
+		}
+		if revoked {
+			if _, err := store.DB().ExecContext(ctx, `UPDATE agents SET message = 'revoked by operator' WHERE id = ?`, id); err != nil {
+				return err
+			}
+		}
+		if unassessed {
+			continue
+		}
+		complete := !failed
+		runAt := now.Add(-time.Duration(2+i%24) * time.Hour)
+		if failed {
+			// Keep simulated incomplete assessments recent so the endpoint is
+			// classified as an incomplete/failed assessment rather than stale.
+			runAt = time.Now().UTC().Add(-2 * time.Hour)
+		}
+		if err := saveRun(host, id, fmt.Sprintf("SCAN-FIXTURE-EP-%03d", i), runAt, complete, osName, 0); err != nil {
+			return err
+		}
+	}
+	// Capable active endpoint with real update observations for missing-updates/detail tests.
+	updAt := now.Add(-3 * time.Hour)
+	agentUpdate := fixtureUpdateCandidate("fixture-agent-pkg", "2.0-1", "high", false,
+		[]string{"CVE-2026-9101"}, []string{"Security Updates"})
+	if err := fixtureApplyUpdateWithAgent(updateStore, "fixture-endpoint-000", "AGT-FIXTURE0000",
+		"FIX-UPD-EP-000", "ubuntu-main", model.UpdateSourceFreshComplete, updAt, agentUpdate); err != nil {
+		return err
+	}
+	if err := fixtureApplyUpdateWithAgent(updateStore, "fixture-endpoint-001", "AGT-FIXTURE0001",
+		"FIX-UPD-EP-001", "ubuntu-main", model.UpdateSourceStale, updAt, agentUpdate); err != nil {
+		return err
+	}
+	// Renamed/mismatched agent and a duplicate display-name pair (revoked + active).
+	if err := insertAgent("AGT-FIXTURERENAMED", "fixture-renamed", "Ubuntu 24.04", "error",
+		now.Add(-5*time.Hour), false, false, "fixture-renamed-new", "[]"); err != nil {
+		return err
+	}
+	if err := insertAgent("AGT-FIXTUREDUPOLD", "fixture-dup-host", "Ubuntu 24.04", "error",
+		now.Add(-8*time.Hour), true, false, "", "[]"); err != nil {
+		return err
+	}
+	if err := saveRun("fixture-dup-host", "AGT-FIXTUREDUPOLD", "SCAN-FIXTURE-DUP-OLD", now.Add(-8*time.Hour), true, "Ubuntu 24.04", 0); err != nil {
+		return err
+	}
+	if err := insertAgent("AGT-FIXTUREDUPNEW", "fixture-dup-host", "Ubuntu 24.04", "idle",
+		now.Add(-2*time.Hour), false, false, "", "[]"); err != nil {
+		return err
+	}
+	if err := saveRun("fixture-dup-host", "AGT-FIXTUREDUPNEW", "SCAN-FIXTURE-DUP-NEW", now.Add(-2*time.Hour), true, "Ubuntu 24.04", 0); err != nil {
+		return err
+	}
+	return nil
+}
+
+func boolFixtureInt(v bool) int {
+	if v {
+		return 1
+	}
+	return 0
 }
 
 var fixtureFeedAt = time.Date(2026, 11, 15, 0, 0, 0, 0, time.UTC)

@@ -8,7 +8,6 @@ import {
   Plus,
   Radar,
   Search,
-  Server,
   Settings as SettingsIcon,
   Wrench,
   ShieldAlert,
@@ -29,17 +28,16 @@ import { ApiError, api, getToken, setToken, type AuthSession } from "../lib/api"
 import { useAppVersion } from "../lib/version";
 
 // Navigation follows the workflow: scan → prioritize → review fix → apply → verify → proof.
-// Primary navigation is Overview, Assets, Scans, Findings, Remediation, Fleet, Administration.
-// Fleet owns endpoint agents as a top-level destination; legacy /fix-verify and /ownership
-// routes render Remediation so old bookmarks keep working.
+// Primary navigation is Overview, Endpoints, Updates, Scans, Findings, Remediation, Administration.
+// Endpoints unifies Assets and Fleet; legacy /assets, /assets/:host and /fleet URLs
+// remain as safe views. Legacy /fix-verify and /ownership routes render Remediation.
 const NAV = [
   { to: "/", label: "Overview", icon: LayoutDashboard },
-  { to: "/assets", label: "Assets", icon: Server },
+  { to: "/endpoints", label: "Endpoints", icon: Network },
   { to: "/updates", label: "Updates", icon: Package },
   { to: "/scans", label: "Scans", icon: Radar },
   { to: "/vulnerabilities", label: "Findings", icon: ShieldAlert },
   { to: "/remediation", label: "Remediation", icon: Wrench },
-  { to: "/fleet", label: "Fleet", icon: Network },
 ];
 
 // Administration is separated: it is not part of the daily loop, and mixing it into the list

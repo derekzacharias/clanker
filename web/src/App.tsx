@@ -19,6 +19,8 @@ const Account = lazy(() => import("./pages/Account"));
 const FixVerify = lazy(() => import("./pages/FixVerify"));
 const Fleet = lazy(() => import("./pages/Fleet"));
 const Updates = lazy(() => import("./pages/Updates"));
+const Endpoints = lazy(() => import("./pages/Endpoints"));
+const EndpointDetail = lazy(() => import("./pages/EndpointDetail"));
 
 function Routes() {
   const pathname = usePathname();
@@ -26,6 +28,9 @@ function Routes() {
   if (pathname === "/" || pathname === "") return <Overview />;
   if (pathname === "/assets") return <Assets />;
   if (pathname === "/updates") return <Updates />;
+  if (pathname === "/endpoints") return <Endpoints />;
+  const endpoint = matchRoute("/endpoints/:id", pathname);
+  if (endpoint) return <EndpointDetail id={endpoint.id} />;
   const asset = matchRoute("/assets/:host", pathname);
   if (asset) return <AssetDetail host={asset.host} />;
   if (pathname === "/vulnerabilities") return <Vulnerabilities />;

@@ -836,6 +836,15 @@ export interface UpdateObservation {
   disposition_reason?: string;
   disposition_expired?: boolean;
   disposition_expired_reason?: string;
+  update_id?: string;
+  package_name?: string;
+  architecture?: string;
+  kb?: string;
+  target_version?: string;
+  title?: string;
+  vendor?: string;
+  severity?: string;
+  canonical_endpoint_id?: string;
 }
 
 export interface UpdateCatalogItem {
@@ -965,13 +974,172 @@ export interface UpdateDispositionBulkInput extends UpdateDispositionInput {
   criteria?: Record<string, string | number | boolean | undefined>;
 }
 
-export interface EndpointOption {
+export interface EndpointLinks {
+  self: string;
+  updates?: string;
+  report?: string;
+  enrollment?: string;
+  assessment?: string;
+}
+
+export interface EndpointUpdateSummary {
+  endpoint_id: string;
+  host?: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  provider?: string;
+  platform?: string;
+  providers?: string[];
+  status: string;
+  freshness: string;
+  reported: boolean;
+  stale: boolean;
+  reason?: string;
+  observed_at?: string;
+  metadata_time?: string;
+  sources?: UpdateSourceState[];
+  counts: {
+    total: number;
+    offered: number;
+    eligible: number;
+    excluded: number;
+    hidden: number;
+    installed: number;
+    superseded: number;
+    unknown: number;
+    states?: Record<string, number>;
+    source_statuses?: Record<string, number>;
+  };
+}
+
+export interface EndpointRecord {
   id: string;
-  host: string;
-  lifecycle: string;
+  endpoint_id: string;
   type: string;
-  connectivity?: string;
-  patch_status?: string;
+  identity_basis: string;
+  identity_conflict?: boolean;
+  identity_conflict_reason?: string;
+  agent_id?: string;
+  agent_version?: string;
+  agent_state?: string;
+  capabilities?: string[];
+  enrolled_at?: string;
+  group?: string;
+  managed_patching?: boolean;
+  host: string;
+  enrolled_hostname?: string;
+  reported_hostname?: string;
+  hostname_mismatch?: boolean;
+  hostname_collision?: boolean;
+  hostname_collision_with?: string[];
+  hostname_status?: string;
+  lifecycle: string;
+  lifecycle_reason?: string;
+  connectivity: string;
+  connectivity_reason?: string;
+  online?: boolean;
+  last_seen?: string;
+  last_assessment_at?: string;
+  latest_report_id?: string;
+  report_count?: number;
+  os?: string;
+  os_version?: string;
+  distro_id?: string;
+  os_family?: string;
+  arch?: string;
+  is_container?: boolean;
+  assessment_status: string;
+  collection_status: string;
+  assessment_freshness: string;
+  assessment_complete?: boolean;
+  stale?: boolean;
+  stale_reason?: string;
+  tool_version?: string;
+  scan_mode?: string;
+  findings?: number;
+  actionable?: number;
+  critical?: number;
+  high?: number;
+  kev?: number;
+  updates: EndpointUpdateSummary;
+  patch_status: string;
+  patch_eligible?: boolean;
+  patch_ready?: boolean;
+  patch_eligibility_reason?: string;
+  patch_capability?: PatchCapability;
+  reboot_pending?: boolean;
+  reboot_pending_known?: boolean;
+  reboot_pending_reasons?: string[];
+  compliance: string;
+  freshness: string;
+  legacy_host_route_unambiguous?: boolean;
+  links?: EndpointLinks;
+}
+
+export type EndpointOption = Pick<EndpointRecord, "id" | "host" | "lifecycle" | "type" | "connectivity" | "patch_status">;
+
+export interface EndpointSelection {
+  mode: string;
+  criteria: Record<string, unknown>;
+  snapshot_version: string;
+  matching_count: number;
+  endpoint_ids?: string[];
+  query_token?: string;
+  review_only: boolean;
+  execution_authorization: boolean;
+  notice: string;
+}
+
+export interface EndpointListResponse {
+  items: EndpointRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  counts: {
+    total: number;
+    lifecycle: Record<string, number>;
+    connectivity: Record<string, number>;
+    patch_status: Record<string, number>;
+    assessment_status: Record<string, number>;
+    os_family: Record<string, number>;
+    freshness: Record<string, number>;
+    types: Record<string, number>;
+    failure?: number;
+  };
+  snapshot_version: string;
+  selection: EndpointSelection;
+  criteria: Record<string, unknown>;
+  generated_at: string;
+}
+
+export interface EndpointHistoryEntry {
+  report_id: string;
+  host: string;
+  finished_at: string;
+  mode?: string;
+  tool_version?: string;
+  findings: number;
+  actionable: number;
+  kev_count: number;
+}
+
+export interface EndpointDetailResponse extends EndpointRecord {
+  endpoint: EndpointRecord;
+  history: EndpointHistoryEntry[];
+}
+
+export interface EndpointSelectionResolution {
+  selection: EndpointSelection;
+  requested_snapshot_version?: string;
+  current_snapshot_version: string;
+  drifted: boolean;
+  drift_reasons?: string[];
+  matched_count: number;
+  matched_endpoint_ids: string[];
+  missing_endpoint_ids?: string[];
+  review_only: boolean;
+  execution_authorization: boolean;
 }
 
 export interface UpdateCatalogListResponse {
@@ -1736,7 +1904,19 @@ export const api = {
       body: JSON.stringify(body),
     }),
   endpoints: (params?: Record<string, string | number | boolean | undefined>) =>
-    request<{ items: EndpointOption[]; total: number }>(`/api/endpoints${qs(params ?? {})}`),
+    request<EndpointListResponse>(`/api/endpoints${qs(params ?? {})}`),
+  endpoint: (id: string) => request<EndpointDetailResponse>(`/api/endpoints/${encodeURIComponent(id)}`),
+  resolveEndpointSelection: (body: {
+    query_token?: string;
+    snapshot_version?: string;
+    expected_count?: number;
+    ids?: string[];
+    criteria?: Record<string, string | number | boolean | undefined>;
+  }) =>
+    request<EndpointSelectionResolution>("/api/endpoints/selection", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   endpointUpdates: (asset: string, params?: Record<string, string | number | boolean | undefined>) =>
     request<EndpointUpdatesResponse>(`/api/updates/endpoints/${encodeURIComponent(asset)}${qs(params ?? {})}`),
   requestAgentUpdateRefresh: (agentId: string, force = false) =>

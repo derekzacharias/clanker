@@ -138,6 +138,10 @@ func (s *Server) handleEndpointUpdates(w http.ResponseWriter, r *http.Request) {
 			Generated: s.opts.Now().UTC().Format(time.RFC3339),
 		}
 	}
+	if err := s.enrichEndpointUpdateObservations(r.Context(), &result); err != nil {
+		writeError(w, http.StatusInternalServerError, "updates_error", err.Error())
+		return
+	}
 	writeJSON(w, http.StatusOK, result)
 }
 

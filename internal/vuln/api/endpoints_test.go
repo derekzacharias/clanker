@@ -91,7 +91,7 @@ func (f *endpointFixture) checkinManaged(ag fleet.Agent, platform, manager strin
 	cap := managedTestCapability(platform, manager)
 	if err := f.srv.fleet.Checkin(context.Background(), ag.ID, fleet.Checkin{
 		State: fleet.StateIdle, OS: ag.OS, Version: ag.Version,
-		ManagedPatching: true, PatchCapability: &cap,
+		ManagedPatching: true, PatchCapability: &cap, Capabilities: []string{"update-refresh"},
 	}); err != nil {
 		f.t.Fatalf("checkin %s: %v", ag.ID, err)
 	}
@@ -357,8 +357,46 @@ func TestCanonicalEndpointsReconcileIdentityFilteringAndPagination(t *testing.T)
 	if ready.ID != f.ids["ready"] || ready.PatchStatus != endpointPatchEligible || !ready.PatchEligible || !ready.PatchReady ||
 		ready.Updates.Counts.Eligible != 2 || ready.Updates.Counts.Offered != 2 || ready.Updates.Counts.Total != 2 ||
 		ready.Compliance != endpointComplianceNonCompliant || !ready.Online || ready.Connectivity != "online" ||
-		ready.Links.Updates == "" || ready.Links.Enrollment == "" || len(ready.History) != 1 || ready.Endpoint.ID != ready.ID {
+		ready.Links.Updates == "" || ready.Links.Enrollment == "" || len(ready.History) != 1 || ready.Endpoint.ID != ready.ID ||
+		ready.Group != "unassigned" || len(ready.Capabilities) != 1 || ready.Capabilities[0] != "update-refresh" {
 		t.Fatalf("ready endpoint = %+v", ready)
+	}
+	// Additive Prompt 21 filters/counts: failure=true matches identity/assessment/
+	// update-evidence failure states and reports an exact filtered total.
+	var failurePage struct {
+		Items  []EndpointRecord    `json:"items"`
+		Total  int                 `json:"total"`
+		Counts EndpointFacetCounts `json:"counts"`
+	}
+	endpointGet(t, srv, "/api/endpoints?failure=true&page_size=200", &failurePage)
+	if failurePage.Total == 0 || failurePage.Total != failurePage.Counts.Failure || len(failurePage.Items) != failurePage.Total {
+		t.Fatalf("failure filter = total %d counts %+v items %d", failurePage.Total, failurePage.Counts, len(failurePage.Items))
+	}
+	for i := range failurePage.Items {
+		if !endpointRecordFailure(&failurePage.Items[i]) {
+			t.Fatalf("failure filter returned non-failure endpoint: %+v", failurePage.Items[i])
+		}
+	}
+	// Endpoint update observations include shared catalog identity fields and
+	// effective disposition for the endpoint missing-updates table.
+	var endpointUpdates struct {
+		Items []struct {
+			UpdateID      string   `json:"update_id"`
+			PackageName   string   `json:"package_name"`
+			TargetVersion string   `json:"target_version"`
+			Title         string   `json:"title"`
+			Severity      string   `json:"severity"`
+			CVEs          []string `json:"cves"`
+		} `json:"items"`
+	}
+	endpointGet(t, srv, "/api/updates/endpoints/"+f.ids["ready"], &endpointUpdates)
+	if len(endpointUpdates.Items) != 2 {
+		t.Fatalf("endpoint updates enriched = %+v", endpointUpdates.Items)
+	}
+	for _, it := range endpointUpdates.Items {
+		if it.UpdateID == "" || it.PackageName == "" || it.TargetVersion == "" || it.Title == "" || it.Severity == "" {
+			t.Fatalf("endpoint update observation missing catalog fields: %+v", it)
+		}
 	}
 	var blocked EndpointDetailResponse
 	endpointGet(t, srv, "/api/endpoints/"+f.ids["blocked"], &blocked)

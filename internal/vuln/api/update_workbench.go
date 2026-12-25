@@ -771,8 +771,10 @@ func (s *Server) enrichUpdateDetailData(ctx context.Context, item *model.UpdateC
 			break
 		}
 	}
-	if needEndpoints {
+	allEndpoints := []EndpointRecord{}
+	if needEndpoints || len(item.Observations) > 0 {
 		if endpoints, eerr := s.canonicalEndpointRecords(ctx); eerr == nil {
+			allEndpoints = endpoints
 			for _, rec := range endpoints {
 				endpointByID[rec.ID] = rec
 			}
@@ -801,6 +803,27 @@ func (s *Server) enrichUpdateDetailData(ctx context.Context, item *model.UpdateC
 	// Resolve per-endpoint effective disposition for each observation.
 	for i := range item.Observations {
 		obs := &item.Observations[i]
+		// Resolve a canonical endpoint ID when possible so update detail can link
+		// to the Endpoints workspace missing-updates tab without exposing raw IDs
+		// in the default UI.
+		matchedCanonical := 0
+		for _, rec := range allEndpoints {
+			match := false
+			if rec.AgentID != "" && obs.AgentID != "" && strings.EqualFold(rec.AgentID, obs.AgentID) {
+				match = true
+			} else if rec.AgentID == "" && obs.AgentID == "" && (rec.Type == endpointTypeScanOnly || rec.Type == endpointTypeUpdateOnly) &&
+				strings.EqualFold(rec.Host, obs.Host) {
+				match = true
+			}
+			if match {
+				obs.CanonicalEndpointID = rec.ID
+				matchedCanonical++
+			}
+		}
+		if matchedCanonical > 1 {
+			// Ambiguous host-only match: do not pick one canonical device.
+			obs.CanonicalEndpointID = ""
+		}
 		state, rawState, scopeType, scopeValue, expired, expiredReason := updates.EffectiveForEndpoint(records, item.Platform, func(d updates.Disposition) bool {
 			return matchesEndpoint(d, *obs)
 		})
@@ -1279,3 +1302,46 @@ func (s *Server) handleUpdateDispositionBulk(w http.ResponseWriter, r *http.Requ
 
 // ensure the workbench list handler satisfies the old route method name.
 var _ = context.Background
+
+// enrichEndpointUpdateObservations adds shared catalog identity/title fields and
+// effective per-endpoint disposition to one endpoint's update observations so
+// endpoint detail tables do not need one request per observation.
+func (s *Server) enrichEndpointUpdateObservations(ctx context.Context, result *updates.EndpointUpdatesResult) error {
+	if s == nil || s.updates == nil || result == nil || len(result.Items) == 0 {
+		return nil
+	}
+	dispositions, _ := s.updates.AllDispositions(ctx)
+	items := map[string]model.UpdateCatalogItem{}
+	for i := range result.Items {
+		obs := &result.Items[i]
+		item, ok := items[obs.CatalogID]
+		if !ok {
+			loaded, err := s.updates.GetCatalog(ctx, obs.CatalogID)
+			if err != nil {
+				if errors.Is(err, updates.ErrNotFound) {
+					continue
+				}
+				return err
+			}
+			items[obs.CatalogID] = loaded
+			item = loaded
+		}
+		obs.UpdateID, obs.PackageName, obs.Architecture = item.UpdateID, item.PackageName, item.Architecture
+		obs.KB, obs.TargetVersion, obs.Title = item.KB, item.TargetVersion, item.Title
+		obs.Vendor, obs.Severity = item.Vendor, item.Severity
+		if len(obs.CVEs) == 0 {
+			obs.CVEs = append([]string(nil), item.CVEs...)
+		}
+		records := dispositions[item.IdentityKey]
+		state, rawState, scopeType, scopeValue, expired, expiredReason := updates.EffectiveForEndpoint(records, item.Platform, func(d updates.Disposition) bool {
+			if d.ScopeType != "endpoint" {
+				return false
+			}
+			return strings.EqualFold(d.ScopeValue, obs.AgentID) || strings.EqualFold(d.ScopeValue, obs.EndpointID) || strings.EqualFold(d.ScopeValue, obs.Host)
+		})
+		obs.DispositionState, obs.DispositionRawState = state, rawState
+		obs.DispositionScopeType, obs.DispositionScopeValue = scopeType, scopeValue
+		obs.DispositionExpired, obs.DispositionExpiredReason = expired, expiredReason
+	}
+	return nil
+}

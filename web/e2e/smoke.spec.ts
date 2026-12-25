@@ -8,6 +8,8 @@ import { trackIssues, expectNoIssues } from "./helpers";
 const ROUTES: { path: string; heading: RegExp }[] = [
   { path: "/", heading: /^Overview$|Run your first scan/i },
   { path: "/assets", heading: /^Assets$/i },
+  { path: "/endpoints", heading: /^Endpoints$/i },
+  { path: "/endpoints/AGT-FIXTURE0000", heading: /fixture-endpoint-000/i },
   { path: "/assets/openclaw", heading: /openclaw/i },
   { path: "/vulnerabilities", heading: /^Findings$/i },
   { path: "/scans", heading: /^Scans$/i },
@@ -49,11 +51,11 @@ test("unknown route shows a recoverable 404 screen", async ({ page }) => {
 test("sidebar navigation reaches every section", async ({ page }) => {
   await page.goto("/");
   for (const [label, url] of [
-    ["Assets", /\/assets$/],
+    ["Endpoints", /\/endpoints$/],
+    ["Updates", /\/updates$/],
     ["Scans", /\/scans$/],
     ["Findings", /\/vulnerabilities/],
     ["Remediation", /\/remediation/],
-    ["Fleet", /\/fleet$/],
     ["Administration", /\/settings/],
     ["Overview", /\/$/],
   ] as const) {

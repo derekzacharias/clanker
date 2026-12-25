@@ -58,6 +58,9 @@ if [ "$MODE" = "password" ]; then
 fi
 
 export CLANKER_GUARD_TOKEN="$TOKEN"
+# Deterministic published artifact base so install/Add endpoint instructions are
+# testable; the URL is never fetched by these tests.
+export CLANKER_GUARD_RELEASE_BASE="${CLANKER_GUARD_RELEASE_BASE:-https://github.com/derekzacharias/clanker/releases/download/v0.5.1}"
 # Token-only on purpose: the suite exercises the token path, and a password on the
 # developer's machine must not change what the harness tests.
 exec "$ROOT/bin/clanker" vuln serve \

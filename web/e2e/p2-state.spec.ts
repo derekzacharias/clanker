@@ -33,10 +33,12 @@ test.describe("P2 state consistency", () => {
   });
 
   test("Fleet is a top-level screen and the old settings tab redirects", async ({ page }) => {
+    // Legacy Fleet remains a compatible safe view; primary navigation now uses
+    // the unified Endpoints workspace.
     await page.goto("/fleet");
     await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Workflow", exact: true });
-    await expect(nav.getByRole("link", { name: "Fleet", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(nav.getByRole("link", { name: "Endpoints", exact: true })).toBeVisible();
     await page.goto("/settings?tab=agents");
     await expect(page).toHaveURL(/\/fleet$/);
     await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();

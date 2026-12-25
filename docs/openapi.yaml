@@ -37,11 +37,15 @@ paths:
         agent IDs or host-only scan assets. Filters: q, os, os_family,
         connectivity, lifecycle, patch_status, assessment_status, freshness,
         status, group (all only until Prompt 26), managed, has_updates,
-        reboot_pending, last_seen_within, last_seen_after, last_seen_before,
+        reboot_pending, failure (identity conflict, incomplete/stale/unknown
+        assessment, or partial/stale/unsupported/unreachable update evidence),
+        last_seen_within, last_seen_after, last_seen_before,
         last_assessment_after, last_assessment_before, sort, page, page_size,
-        ids (unique canonical ID set). Returns full filtered totals and facet
-        counts, stable pagination, snapshot_version and a review-only
-        selection query_token. Never grants execution authority.
+        ids (unique canonical ID set). Records include capabilities and
+        authoritative group (unassigned until Prompt 26). Returns full filtered
+        totals and facet counts (including failure), stable pagination,
+        snapshot_version and a review-only selection query_token. Never grants
+        execution authority.
       responses:
         "200": { description: EndpointListResponse with items, filtered totals/counts, snapshot_version and review-only selection token }
         "400": { description: invalid_pagination, invalid_filter, invalid_endpoint_id, duplicate_endpoint_id or unknown_endpoint_id }
@@ -288,9 +292,9 @@ paths:
         - { name: source_status, in: query, schema: { type: string } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
         - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
-      summary: Endpoint offered-update/missing list with per-source freshness status, provenance, state counts and read-only eligibility
+      summary: Endpoint offered-update/missing list with source freshness, catalog identity/title fields, per-endpoint eligibility and effective disposition
       responses:
-        "200": { description: "EndpointUpdatesResult (sources, items, total, counts, state_counts); old agents without observations report status unknown" }
+        "200": { description: "EndpointUpdatesResult (sources, items enriched with update_id/package_name/target_version/title/vendor/severity/CVEs and effective disposition_state, total, counts, state_counts); old agents without observations report status unknown" }
         "404": { description: Unknown endpoint with no observations or enrolled agent }
   /api/assets/{host}/updates:
     get:

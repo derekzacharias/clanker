@@ -78,7 +78,9 @@ type EndpointRecord struct {
 	AgentID                    string                        `json:"agent_id,omitempty"`
 	AgentVersion               string                        `json:"agent_version,omitempty"`
 	AgentState                 string                        `json:"agent_state,omitempty"`
+	Capabilities               []string                      `json:"capabilities,omitempty"`
 	EnrolledAt                 *time.Time                    `json:"enrolled_at,omitempty"`
+	Group                      string                        `json:"group"`
 	ManagedPatching            bool                          `json:"managed_patching"`
 	Host                       string                        `json:"host"`
 	EnrolledHostname           string                        `json:"enrolled_hostname,omitempty"`
@@ -139,6 +141,7 @@ type EndpointFacetCounts struct {
 	OSFamily         map[string]int `json:"os_family"`
 	Freshness        map[string]int `json:"freshness"`
 	Types            map[string]int `json:"types"`
+	Failure          int            `json:"failure"`
 }
 
 type endpointFilterCriteria struct {
@@ -156,6 +159,7 @@ type endpointFilterCriteria struct {
 	Managed              *bool    `json:"managed,omitempty"`
 	HasUpdates           *bool    `json:"has_updates,omitempty"`
 	RebootPending        *bool    `json:"reboot_pending,omitempty"`
+	Failure              *bool    `json:"failure,omitempty"`
 	LastSeenAfter        string   `json:"last_seen_after,omitempty"`
 	LastSeenBefore       string   `json:"last_seen_before,omitempty"`
 	LastAssessmentAfter  string   `json:"last_assessment_after,omitempty"`
@@ -713,6 +717,7 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 		rec := EndpointRecord{
 			ID: a.ID, EndpointID: a.ID, Type: endpointTypeAgent, IdentityBasis: "enrolled_agent_id",
 			AgentID: a.ID, AgentVersion: a.Version, AgentState: a.State,
+			Capabilities: append([]string(nil), a.Capabilities...), Group: "unassigned",
 			Host: a.Host, EnrolledHostname: a.Host,
 			Lifecycle: endpointLifecycleActive, Connectivity: "offline", OS: a.OS,
 			PatchStatus: endpointPatchUnknown, Compliance: endpointComplianceUnknown,
@@ -915,6 +920,9 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 		hostGroups[h] = append(hostGroups[h], rec.ID)
 	}
 	for i := range records {
+		if records[i].Group == "" {
+			records[i].Group = "unassigned"
+		}
 		h := strings.ToLower(strings.TrimSpace(records[i].Host))
 		group := hostGroups[h]
 		if len(group) > 1 {
@@ -1031,6 +1039,9 @@ func parseEndpointQuery(r *http.Request, now time.Time) (endpointFilterCriteria,
 		return c, 0, 0, err
 	}
 	if c.RebootPending, err = endpointBoolQuery(q, "reboot_pending"); err != nil {
+		return c, 0, 0, err
+	}
+	if c.Failure, err = endpointBoolQuery(q, "failure"); err != nil {
 		return c, 0, 0, err
 	}
 	if raw := strings.TrimSpace(q.Get("last_seen_within")); raw != "" {
@@ -1237,6 +1248,24 @@ func endpointTimeInRange(t *time.Time, after, before *time.Time) bool {
 	return true
 }
 
+func endpointRecordFailure(r *EndpointRecord) bool {
+	if r == nil {
+		return false
+	}
+	if r.IdentityConflict {
+		return true
+	}
+	switch r.AssessmentStatus {
+	case "incomplete", "stale", "unknown":
+		return true
+	}
+	switch r.Updates.Status {
+	case model.UpdateSourcePartial, model.UpdateSourceStale, model.UpdateSourceUnsupported, model.UpdateSourceUnreachable:
+		return true
+	}
+	return false
+}
+
 func (m *endpointFilterMatcher) matches(r *EndpointRecord) bool {
 	c := m.f
 	if len(m.ids) > 0 && !m.ids[r.ID] {
@@ -1281,6 +1310,9 @@ func (m *endpointFilterMatcher) matches(r *EndpointRecord) bool {
 		}
 	}
 	if c.RebootPending != nil && r.RebootPending != *c.RebootPending {
+		return false
+	}
+	if c.Failure != nil && endpointRecordFailure(r) != *c.Failure {
 		return false
 	}
 	if !endpointTimeInRange(r.LastSeen, m.seenAfter, m.seenBefore) {
@@ -1367,6 +1399,9 @@ func endpointFacetCounts(items []EndpointRecord) EndpointFacetCounts {
 		c.OSFamily[r.OSFamily]++
 		c.Freshness[r.Freshness]++
 		c.Types[r.Type]++
+		if endpointRecordFailure(&r) {
+			c.Failure++
+		}
 	}
 	return c
 }

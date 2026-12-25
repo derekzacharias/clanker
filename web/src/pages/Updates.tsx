@@ -494,7 +494,16 @@ function ObservationRow({ obs }: { obs: UpdateObservation }) {
   return (
     <Tr>
       <Td>
-        <span className="font-medium">{obs.host || "Unknown endpoint"}</span>
+        {obs.canonical_endpoint_id ? (
+          <Link
+            to={`/endpoints/${encodeURIComponent(obs.canonical_endpoint_id)}?tab=missing-updates`}
+            className="font-medium text-accent underline underline-offset-2"
+          >
+            {obs.host || "Unknown endpoint"}
+          </Link>
+        ) : (
+          <span className="font-medium">{obs.host || "Unknown endpoint"}</span>
+        )}
         {obs.endpoint_os ? <span className="block text-xs text-muted">{obs.endpoint_os}</span> : null}
       </Td>
       <Td className="mono text-xs">

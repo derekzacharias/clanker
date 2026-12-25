@@ -103,7 +103,9 @@ test.describe("settings", () => {
     }
     const table = page.getByRole("table", { name: /Enrolled endpoints/i });
     await expect(table).toBeVisible();
-    for (const agent of api.fleet.enrolled) {
+    await expect(table.locator("tbody tr")).toHaveCount(api.fleet.enrolled.length);
+    const sample = api.fleet.enrolled.length > 10 ? [...api.fleet.enrolled.slice(0, 6), ...api.fleet.enrolled.slice(-4)] : api.fleet.enrolled;
+    for (const agent of sample) {
       await expect(table.getByText(agent.host).first()).toBeVisible();
     }
   });

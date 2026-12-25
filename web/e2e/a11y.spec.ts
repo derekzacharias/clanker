@@ -10,6 +10,8 @@ const PAGES: { path: string; name: string }[] = [
   { path: "/assets", name: "assets" },
   { path: "/assets/openclaw", name: "asset detail" },
   { path: "/updates", name: "updates" },
+  { path: "/endpoints", name: "endpoints" },
+  { path: "/endpoints/AGT-FIXTURE0000", name: "endpoint detail" },
   { path: "/vulnerabilities?q=CVE-2023-48795", name: "vulnerabilities" },
   { path: "/scans", name: "scans" },
   { path: "/scans/new", name: "new scan" },

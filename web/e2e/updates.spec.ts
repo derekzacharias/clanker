@@ -109,38 +109,41 @@ test.describe("Updates workspace", () => {
 
   test("selects all matching across pages, excludes a row, records a bulk approval and persists it", async ({ page }) => {
     const issues = trackIssues(page);
+    const initial = await apiGet<{ total: number }>(page, "/api/updates?page_size=1");
+    const total = initial.total;
+    expect(total).toBeGreaterThan(25);
     await page.goto("/updates");
     const table = page.getByRole("table", { name: "Applicable updates grouped by stable update identity" });
     await expect(table.locator("tbody tr")).toHaveCount(25);
     await page.getByRole("checkbox", { name: "Select all updates on this page" }).check();
     await expect(page.getByText(/25 updates selected/).first()).toBeVisible();
-    await page.getByRole("button", { name: "Select all 30 matching" }).click();
-    await expect(page.getByText(/All 30 updates matching these filters are selected/)).toBeVisible();
+    await page.getByRole("button", { name: `Select all ${total} matching` }).click();
+    await expect(page.getByText(new RegExp(`All ${total} updates matching these filters are selected`))).toBeVisible();
     await page.getByRole("button", { name: /Next/ }).click();
     await expect(page).toHaveURL(/page=2/);
-    await expect(page.getByText(/All 30 updates matching these filters are selected/)).toBeVisible();
+    await expect(page.getByText(new RegExp(`All ${total} updates matching these filters are selected`))).toBeVisible();
     // Reload keeps all-matching selection and page state from the URL.
     await page.reload();
-    await expect(page.getByText(/All 30 updates matching these filters are selected/)).toBeVisible();
+    await expect(page.getByText(new RegExp(`All ${total} updates matching these filters are selected`))).toBeVisible();
     const firstPageTwoRow = table.locator("tbody tr").first();
     const excludedCheckbox = firstPageTwoRow.getByRole("checkbox");
     const excludedLabel = await excludedCheckbox.getAttribute("aria-label");
     await excludedCheckbox.uncheck();
-    await expect(page.getByText(/All 30 updates matching these filters are selected \(1 excluded\)/)).toBeVisible();
+    await expect(page.getByText(new RegExp(`All ${total} updates matching these filters are selected \\(1 excluded\\)`))).toBeVisible();
     await expect(page.getByRole("button", { name: "Review & deploy" })).toBeDisabled();
     await expect(page.getByText(/never creates a campaign, operation or endpoint task/)).toBeVisible();
     await page.getByRole("button", { name: /^Approve$/ }).click();
-    const modal = page.getByRole("dialog", { name: /Approve 29 updates/ });
+    const modal = page.getByRole("dialog", { name: new RegExp(`Approve ${total - 1} updates`) });
     await expect(modal).toBeVisible();
     await expect(modal.getByText(/never creates a patch task or campaign/)).toBeVisible();
-    await modal.getByRole("button", { name: /Approve 29 updates/ }).click();
-    await expect(page.getByText(/Approve complete: 29 updates selected/)).toBeVisible();
+    await modal.getByRole("button", { name: new RegExp(`Approve ${total - 1} updates`) }).click();
+    await expect(page.getByText(new RegExp(`Approve complete: ${total - 1} updates selected`))).toBeVisible();
     // Approval creates zero endpoint tasks.
     const apiAfter = await apiGet<{ items: { id: string; disposition: { state: string } }[]; total: number }>(
       page,
       "/api/updates?disposition=approved&page_size=100",
     );
-    expect(apiAfter.total).toBe(29);
+    expect(apiAfter.total).toBe(total - 1);
     expect(apiAfter.items.every((it) => it.disposition.state === "approved")).toBe(true);
     // Reload and filter pending: exactly the excluded update remains pending.
     await page.reload();
