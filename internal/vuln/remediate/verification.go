@@ -20,6 +20,7 @@ const (
 	OutcomeVerified     = "verified"
 	OutcomeStillPresent = "still_present"
 	OutcomeInconclusive = "inconclusive"
+	OutcomeRolledBack   = "rolled_back"
 
 	ActionAwaitingVerification = "awaiting_verification"
 	ActionVerified             = "verified"
@@ -880,6 +881,30 @@ func (s *Store) fillActionCountsQ(ctx context.Context, q queryer, a *Verificatio
 // GetAction reads one applied action with roll-up counts.
 func (s *Store) GetAction(ctx context.Context, id string) (VerificationAction, error) {
 	return s.getActionQ(ctx, s.db, strings.TrimSpace(id))
+}
+
+// RecordRollbackReceipt stores the independent verification proof for a
+// successful, freshly rescanned reversal. The original attempt's receipts and
+// evidence are left untouched.
+func (s *Store) RecordRollbackReceipt(ctx context.Context, actionID, attemptID, asset, target, kb, label, reportID, taskID string, taskAttempt int, sequence int64, bootID, scope string) error {
+	now := s.now()
+	targetText := strings.TrimSpace(firstNonEmptyString(target, kb))
+	reason := "Rollback reversal verified by independent assessment " + reportID
+	if targetText != "" {
+		reason += " (recovery target " + targetText + ")"
+	}
+	receipt := VerificationReceipt{
+		ActionID: strings.TrimSpace(actionID), AttemptID: strings.TrimSpace(attemptID),
+		VerificationTaskID: strings.TrimSpace(taskID), VerificationTaskAttempt: taskAttempt,
+		VerificationSequence: sequence, BootID: strings.TrimSpace(bootID),
+		ItemID: "", Asset: asset, VulnerabilityID: "", Product: "", ActionLabel: label,
+		Outcome: OutcomeRolledBack, Reason: reason, EvidenceScope: scope,
+		VerificationReportID: strings.TrimSpace(reportID), VerifiedAt: now, Source: "report", CreatedAt: now,
+	}
+	if receipt.VerificationReportID == "" {
+		return errors.New("rollback verification requires a report id")
+	}
+	return s.insertReceiptTx(ctx, s.db, receipt)
 }
 
 // BindVerificationTask records the expected post-change scan task for an

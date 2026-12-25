@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
@@ -718,12 +719,38 @@ func (s *Server) handlePatchRollback(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "managed_execution_disabled", reason)
 		return
 	}
-	op, err := s.patchops.RollbackOperation(r.Context(), r.PathValue("id"), s.actorName(r))
+	var body struct {
+		WindowStart  string `json:"window_start"`
+		WindowEnd    string `json:"window_end"`
+		ScheduledFor string `json:"scheduled_for"`
+		RebootPolicy string `json:"reboot_policy"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 8<<10)).Decode(&body); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
+		return
+	}
+	var approval *patchops.Approval
+	if strings.TrimSpace(body.WindowStart) != "" || strings.TrimSpace(body.WindowEnd) != "" ||
+		strings.TrimSpace(body.ScheduledFor) != "" || strings.TrimSpace(body.RebootPolicy) != "" {
+		approval = &patchops.Approval{
+			WindowStart: body.WindowStart, WindowEnd: body.WindowEnd,
+			ScheduledFor: body.ScheduledFor, RebootPolicy: body.RebootPolicy, Actor: s.actorName(r),
+		}
+	}
+	op, err := s.patchops.RollbackOperationWithApproval(r.Context(), r.PathValue("id"), s.actorName(r), approval)
 	if err != nil {
 		patchError(w, err)
 		return
 	}
-	s.audit(r, "patch.rollback_request", op.ID, "original="+op.OriginalOperationID+" asset="+op.Asset)
+	target := op.TargetVersion
+	if target == "" {
+		target = op.TargetBuild
+	}
+	if target == "" {
+		target = op.KB
+	}
+	s.audit(r, "patch.rollback_request", op.ID, fmt.Sprintf("original=%s asset=%s target=%s attempt=%s actor=%s",
+		op.OriginalOperationID, op.Asset, target, op.AttemptID, s.actorName(r)))
 	s.runPatchQueue(r.Context())
 	if updated, err := s.patchops.GetOperation(r.Context(), op.ID); err == nil {
 		op = updated
@@ -791,13 +818,15 @@ func (s *Server) handleAgentPatchResult(w http.ResponseWriter, r *http.Request) 
 		"status", body.Result.Status, "healthy", body.Result.Healthy, "state", op.State)
 	if body.Result.Status == "done" && body.Result.Healthy {
 		if op.Kind == patchwire.KindRollback {
-			// Automatic verification scan after rollback; no new remediation action
-			// is opened, so the earlier pending action can re-evaluate honestly.
-			if task, _, qerr := s.fleet.QueueScan(r.Context(), op.AgentID); qerr == nil {
-				_ = s.patchops.MarkVerificationPending(r.Context(), op.ID, task.ID)
-				s.presence.notify(op.AgentID, task)
-			} else {
-				s.log.Warn("queue verification scan after rollback failed", "operation", op.ID, "err", qerr)
+			// Queue an independent verification scan after the reversal unless a
+			// reboot is required first (post-boot checkin binds that scan).
+			if op.State != patchops.StateRebootRequired {
+				if task, _, qerr := s.fleet.QueueScan(r.Context(), op.AgentID); qerr == nil {
+					_ = s.patchops.MarkVerificationPending(r.Context(), op.ID, task.ID)
+					s.presence.notify(op.AgentID, task)
+				} else {
+					s.log.Warn("queue verification scan after rollback failed", "operation", op.ID, "err", qerr)
+				}
 			}
 		} else if op.State == patchops.StateRebootRequired {
 			s.finishManagedRebootVerification(r.Context(), op)
@@ -830,7 +859,8 @@ func (s *Server) handleAgentBoot(ctx context.Context, agentID, bootID string) {
 			s.log.Warn("queue post-boot verification scan", "operation", op.ID, "err", qerr)
 			continue
 		}
-		if berr := s.remediate.BindVerificationTask(ctx, op.AttemptID, task.ID); berr != nil {
+		if berr := s.remediate.BindVerificationTask(ctx, op.AttemptID, task.ID); berr != nil &&
+			!(op.Kind == patchwire.KindRollback && errors.Is(berr, remediate.ErrNotFound)) {
 			s.log.Warn("bind post-boot verification task", "operation", op.ID, "err", berr)
 			continue
 		}
@@ -941,6 +971,102 @@ func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Oper
 	if _, err := s.patchops.SyncActionStates(ctx); err != nil {
 		s.log.Warn("sync managed operation state", "operation", op.ID, "err", err)
 	}
+}
+
+// verifyRollbacksFromReport settles rollback operations whose dedicated
+// post-reversal verification scan produced a complete, target-matching report.
+// The original operation and attempt are never modified.
+func (s *Server) verifyRollbacksFromReport(ctx context.Context, rep model.Report) {
+	if s.patchops == nil || s.remediate == nil {
+		return
+	}
+	taskID := strings.TrimSpace(rep.Metadata.TaskID)
+	if taskID == "" {
+		return
+	}
+	ops, err := s.patchops.RollbacksPendingVerification(ctx, taskID)
+	if err != nil || len(ops) == 0 {
+		return
+	}
+	for _, op := range ops {
+		att, aerr := s.patchops.GetAttempt(ctx, op.AttemptID)
+		if aerr != nil {
+			continue
+		}
+		if att.BootRequired {
+			bootID := strings.TrimSpace(rep.Metadata.BootID)
+			if bootID == "" || strings.TrimSpace(att.BootMarker) == "" || strings.EqualFold(bootID, att.BootMarker) {
+				continue
+			}
+		}
+		scope, ok := rollbackReportScope(op, rep)
+		if !ok || !rollbackInventoryMatches(op, rep) {
+			continue
+		}
+		if err := s.remediate.RecordRollbackReceipt(ctx, op.ID, op.AttemptID, op.Asset, op.TargetVersion, op.KB, op.ActionLabel,
+			rep.ReportID, rep.Metadata.TaskID, rep.Metadata.TaskAttempt, rep.Metadata.Sequence, rep.Metadata.BootID, scope); err != nil {
+			s.log.Warn("record rollback verification receipt", "operation", op.ID, "err", err)
+			continue
+		}
+		if err := s.patchops.MarkRollbackVerified(ctx, op.ID, rep.ReportID); err != nil {
+			s.log.Warn("mark rollback verified", "operation", op.ID, "err", err)
+			continue
+		}
+		s.log.Info("rollback verified", "operation", op.ID, "original", op.OriginalOperationID, "report", rep.ReportID)
+	}
+}
+
+func rollbackReportScope(op patchops.Operation, rep model.Report) (string, bool) {
+	if rep.Metadata.TaskAttempt <= 0 {
+		return "", false
+	}
+	var scopes []model.EvidenceScope
+	switch op.Manager {
+	case "apt", "dnf":
+		scopes = []model.EvidenceScope{model.EvidenceScopePackages}
+	case "windows_update", "wusa":
+		scopes = []model.EvidenceScope{model.EvidenceScopeWindowsBuild, model.EvidenceScopeWindowsUpdates, model.EvidenceScopePackages}
+	default:
+		return "", false
+	}
+	for _, scope := range scopes {
+		if ok, _ := rep.Metadata.ScopeVerdict(scope); ok {
+			return string(scope), true
+		}
+	}
+	return "", false
+}
+
+func rollbackInventoryMatches(op patchops.Operation, rep model.Report) bool {
+	if op.Manager == "apt" || op.Manager == "dnf" {
+		if len(rep.Inventory.Packages) == 0 {
+			return true
+		}
+		for _, pkg := range rep.Inventory.Packages {
+			if strings.EqualFold(strings.TrimSpace(pkg.Name), strings.TrimSpace(op.PackageName)) {
+				return strings.EqualFold(strings.TrimSpace(pkg.Version), strings.TrimSpace(op.TargetVersion))
+			}
+		}
+		return false
+	}
+	if w := rep.Inventory.Windows; w != nil {
+		if op.TargetBuild != "" && strings.EqualFold(strings.TrimSpace(w.Build), strings.TrimSpace(op.TargetBuild)) {
+			return true
+		}
+		kb := strings.ToUpper(strings.TrimSpace(op.KB))
+		for _, u := range w.InstalledUpdates {
+			if strings.ToUpper(strings.TrimSpace(u)) == kb {
+				return false
+			}
+		}
+		for _, u := range w.InstalledUpdateDetails {
+			if strings.ToUpper(strings.TrimSpace(u.KB)) == kb {
+				return false
+			}
+		}
+		return true
+	}
+	return true
 }
 
 func parsePlanJSON(raw string) (patchplan.Plan, error) {

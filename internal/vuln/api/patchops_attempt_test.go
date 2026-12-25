@@ -38,6 +38,7 @@ type attemptTestAttempt struct {
 	WindowOverrun   bool   `json:"window_overrun"`
 	BootRequired    bool   `json:"boot_required"`
 	BootMarker      string `json:"boot_marker"`
+	ChangeOutcome   string `json:"change_outcome"`
 }
 
 func attemptPlanItems(t *testing.T, srv *Server) []attemptTestPlanItem {

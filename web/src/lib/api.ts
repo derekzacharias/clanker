@@ -2261,7 +2261,7 @@ export interface VerificationReceipt {
   vulnerability_id: string;
   product?: string;
   action_label?: string;
-  outcome: "verified" | "still_present" | "inconclusive";
+  outcome: "verified" | "still_present" | "inconclusive" | "rolled_back";
   reason?: string;
   evidence_scope?: string;
   reporting_report_id?: string;
@@ -2393,6 +2393,7 @@ export interface PatchAttempt {
   installer_started_at?: string;
   installer_finished_at?: string;
   result_phase?: string;
+  change_outcome?: "changed" | "noop" | "uncertain" | string;
   boot_required?: boolean;
   boot_marker?: string;
   outcome_at?: string;

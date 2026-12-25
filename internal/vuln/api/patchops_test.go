@@ -529,7 +529,7 @@ func TestManagedCancelRetryAndRollback(t *testing.T) {
 		} `json:"operation"`
 	}
 	_ = json.Unmarshal(rb.Body.Bytes(), &rollback)
-	if rollback.Operation.Kind != "rollback" || rollback.Operation.PreviousVersion != "3.0.11-1ubuntu3.1" ||
+	if rollback.Operation.Kind != "rollback" || rollback.Operation.PreviousVersion != "3.0.11" ||
 		rollback.Operation.OriginalOperationID != created.Operation.ID ||
 		(rollback.Operation.State != "approved" && rollback.Operation.State != "queued") {
 		t.Fatalf("rollback operation = %+v", rollback.Operation)
@@ -551,7 +551,7 @@ func TestManagedCancelRetryAndRollback(t *testing.T) {
 	}
 	rollTask := claimAgentTask(t, srv, token)
 	if rollTask.ID == "" || rollTask.Kind != "patch" || rollTask.Patch == nil || rollTask.Patch.Manager != "apt" ||
-		rollTask.Patch.PreviousVersion != "3.0.11-1ubuntu3.1" {
+		rollTask.Patch.PreviousVersion != "3.0.11" {
 		t.Fatalf("rollback task = %+v", rollTask)
 	}
 }

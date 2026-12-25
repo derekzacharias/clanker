@@ -147,7 +147,7 @@ func legacyMigrationDB(t *testing.T) *sql.DB {
 			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			[]any{"POP-3", "ACT-B", "key-b", "curl 2.0", "web02", "AGT-2", "debian", "package_upgrade", "apt",
 				"curl", "1.0", "2.0", "verified", "admin", now, "admin", now, now, "2026-12-20T15:00:00Z",
-				"TASK-3", `{"operation_id":"POP-3","status":"done","healthy":true,"after_version":"2.0"}`, "{}", "[]", now, now}},
+				"TASK-3", `{"operation_id":"POP-3","status":"done","healthy":true,"before_version":"1.0","after_version":"2.0"}`, "{}", "[]", now, now}},
 		{`INSERT INTO remediation_actions (id, action_key, asset, product, kind, target_version, package_name, action_label, state, created_at, updated_at)
 			VALUES (?,?,?,?,?,?,?,?,?,?,?)`, []any{"ACT-A", "key-a", "web01", "openssl", "debian_package", "2.0", "openssl", "openssl", "verified", now, now}},
 		{`INSERT INTO remediation_actions (id, action_key, asset, product, kind, target_version, package_name, action_label, state, created_at, updated_at)

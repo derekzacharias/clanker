@@ -98,6 +98,35 @@ function stateLabel(state: string): string {
   return state.replaceAll("_", " ");
 }
 
+function rollbackEligibility(op: PatchOperation): { eligible: boolean; reason?: string } {
+  if (!["apt", "dnf", "windows_update", "wusa"].includes(op.manager)) {
+    return { eligible: false, reason: "Automated rollback is not supported for this platform; use the documented recovery path." };
+  }
+  if (op.kind === "rollback" || op.original_operation_id) {
+    return { eligible: false, reason: "Rollback unavailable: this operation is already a rollback." };
+  }
+  const result = op.result;
+  if (!result) {
+    return { eligible: false, reason: "Rollback unavailable: no observed patch result is recorded." };
+  }
+  if (result.already_applied) {
+    return { eligible: false, reason: "Rollback unavailable: the patch reported no change (already applied)." };
+  }
+  if (result.status !== "done" || !result.healthy) {
+    return { eligible: false, reason: "Rollback unavailable: patch outcome is uncertain or unhealthy; reconciliation is required." };
+  }
+  const windows = op.manager === "windows_update" || op.manager === "wusa";
+  const before = (windows ? result.before_build : result.before_version)?.trim();
+  const after = (windows ? result.after_build : result.after_version)?.trim();
+  if (!before || !after) {
+    return { eligible: false, reason: "Rollback unavailable: observed before/after state was not recorded." };
+  }
+  if (before.toLowerCase() === after.toLowerCase()) {
+    return { eligible: false, reason: "Rollback unavailable: no observed change; refusing a no-op reversal." };
+  }
+  return { eligible: true };
+}
+
 function RetryHistory({ operationId }: { operationId: string }) {
   const attempts = useAsync(() => api.patchOperationAttempts(operationId), [operationId]);
   if (!attempts.data || attempts.data.total < 2) return null;
@@ -706,12 +735,20 @@ export function ManagedDeployments({
                           <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Retry
                         </Button>
                       ) : null}
-                      {["applied", "verification_pending", "verified", "partially_verified", "still_present", "inconclusive"].includes(op.state) &&
-                      (op.manager === "apt" || op.manager === "dnf" || op.manager === "windows_update") ? (
-                        <Button size="sm" variant="secondary" onClick={() => setRollbackOp(op)}>
-                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Rollback
-                        </Button>
-                      ) : null}
+                      {["applied", "verification_pending", "verified", "partially_verified", "still_present", "inconclusive"].includes(op.state)
+                        ? (() => {
+                            const eligibility = rollbackEligibility(op);
+                            return eligibility.eligible ? (
+                              <Button size="sm" variant="secondary" onClick={() => setRollbackOp(op)}>
+                                <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" /> Rollback
+                              </Button>
+                            ) : (
+                              <span className="self-center text-xs text-subtle" data-testid={`rollback-unavailable-${op.id}`}>
+                                {eligibility.reason}
+                              </span>
+                            );
+                          })()
+                        : null}
                     </div>
                   ) : null}
                 </div>
@@ -839,14 +876,21 @@ export function ManagedDeployments({
           if (!open) setRollbackOp(null);
         }}
         title={rollbackOp ? `Roll back ${rollbackOp.action_label || rollbackOp.id} on ${rollbackOp.asset}?` : "Rollback"}
-        description="A rollback creates a new controlled operation targeting the previously installed version (or removing the Windows KB). It still requires an opted-in endpoint and is audited."
+        description="A rollback creates a new independently approved, bounded operation for the exact observed change (or removes the Windows KB). It requires an opted-in endpoint, preflight/dry-run revalidation and is audited."
       >
         <div className="space-y-3">
+          {rollbackOp ? (
+            <Banner tone="info" title={`Recovery target for ${rollbackOp.asset}`}>
+              {rollbackOp.manager === "windows_update" || rollbackOp.manager === "wusa"
+                ? `Observed build ${rollbackOp.result?.before_build || "?"} → ${rollbackOp.result?.after_build || "?"}. This requests removal of ${rollbackOp.kb}; if the KB is unavailable for uninstall or the current build changed, reconciliation is required. Manual recovery guidance remains available.`
+                : `Observed version ${rollbackOp.result?.before_version || "?"} → ${rollbackOp.result?.after_version || "?"}. This targets exactly ${rollbackOp.result?.before_version || "the recorded prior version"} for ${rollbackOp.package_name}; the package must still be available from trusted repositories or the recovery fails safely.`}
+            </Banner>
+          ) : null}
           <p className="text-sm text-muted">
             {rollbackOp ? (
               rollbackOp.manager === "windows_update" || rollbackOp.manager === "wusa"
                 ? `This will remove ${rollbackOp.kb} from ${rollbackOp.asset}.`
-                : `This will reinstall ${rollbackOp.package_name} ${rollbackOp.installed_version} on ${rollbackOp.asset}.`
+                : `This will reinstall ${rollbackOp.package_name} ${rollbackOp.result?.before_version || rollbackOp.installed_version} on ${rollbackOp.asset}.`
             ) : null}
           </p>
           <div className="flex flex-wrap gap-2">

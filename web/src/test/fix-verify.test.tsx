@@ -106,7 +106,7 @@ const RECEIPT = {
 
 type Call = { url: string; method: string; body?: string };
 
-function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean } = {}) {
+function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean; managedNoop?: boolean } = {}) {
   const calls: Call[] = [];
   const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
   vi.stubGlobal(
@@ -124,7 +124,10 @@ function mockApi(options: { ticketsReady?: boolean; managedEnabled?: boolean } =
         return json({ operation: { id: "POP-1", action_id: "ACT-ready1", asset: "web01", state: "queued", reboot_policy: "manual", target_version: "3.0.13", kind: "package_upgrade" } });
       }
       if (url.startsWith("/api/patch/operations")) {
-        return json({ items: options.managedEnabled ? [{ id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "queued", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] : [], total: options.managedEnabled ? 1 : 0 });
+        const ops = options.managedEnabled ? [options.managedNoop ? {
+          id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "applied", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, attempt_no: 1, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", result: { status: "done", healthy: true, already_applied: true, before_version: "2.0", after_version: "2.0" },
+        } : { id: "POP-1", action_id: "ACT-ready1", action_label: "Apply 3.0.13 to openssl on web01", asset: "web01", agent_id: "AGT-1", platform: "debian", kind: "package_upgrade", manager: "apt", target_version: "3.0.13", restart_required: false, allow_reboot: false, state: "queued", requested_at: "2026-01-01T00:00:00Z", reboot_policy: "manual", attempts: 0, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" }] : [];
+        return json({ items: ops, total: ops.length });
       }
       if (url.startsWith("/api/patch/campaigns/from-actions") && method === "POST") {
         return json({ campaign: { id: "CAMP-1", name: "Patch selected fixes", state: "queued", created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z", window_start: "2026-01-01T00:00:00Z", window_end: "2026-01-01T01:00:00Z", max_concurrency: 1, canary_count: 1, reboot_policy: "manual", stop_on_failure: true, items: [] }, created: 1 });
@@ -293,6 +296,15 @@ describe("Remediation workspace", () => {
       const post = calls.find((c) => c.url === "/api/remediation/REM-9/verify" && c.method === "POST");
       expect(post).toBeDefined();
     });
+  });
+
+  it("disables rollback with an explanation for a no-op observed patch", async () => {
+    mockApi({ managedEnabled: true, managedNoop: true });
+    window.history.replaceState({}, "", "/fix-verify?tab=verification");
+    renderPage();
+    expect(await screen.findByText("Proof & reporting")).toBeInTheDocument();
+    expect(await screen.findByText(/Rollback unavailable: the patch reported no change \(already applied\)/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Rollback/ })).not.toBeInTheDocument();
   });
 
   it("manages exceptions and can return an accepted risk to the Fix Plan", async () => {

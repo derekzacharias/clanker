@@ -180,6 +180,7 @@ CREATE TABLE IF NOT EXISTS patch_attempts (
   installer_started_at   TEXT,
   installer_finished_at  TEXT,
   result_phase           TEXT NOT NULL DEFAULT '',
+  change_outcome         TEXT NOT NULL DEFAULT '',
   boot_required          INTEGER NOT NULL DEFAULT 0,
   boot_marker            TEXT NOT NULL DEFAULT '',
   outcome_at             TEXT,
@@ -227,6 +228,7 @@ func New(db *sql.DB) (*Store, error) {
 		{"installer_started_at", "TEXT"},
 		{"installer_finished_at", "TEXT"},
 		{"result_phase", "TEXT NOT NULL DEFAULT ''"},
+		{"change_outcome", "TEXT NOT NULL DEFAULT ''"},
 		{"boot_required", "INTEGER NOT NULL DEFAULT 0"},
 		{"boot_marker", "TEXT NOT NULL DEFAULT ''"},
 	} {
@@ -361,6 +363,7 @@ type Attempt struct {
 	InstallerStartedAt  *time.Time        `json:"installer_started_at,omitempty"`
 	InstallerFinishedAt *time.Time        `json:"installer_finished_at,omitempty"`
 	ResultPhase         string            `json:"result_phase,omitempty"`
+	ChangeOutcome       string            `json:"change_outcome,omitempty"`
 	BootRequired        bool              `json:"boot_required,omitempty"`
 	BootMarker          string            `json:"boot_marker,omitempty"`
 	OutcomeAt           *time.Time        `json:"outcome_at,omitempty"`
@@ -557,14 +560,14 @@ const attemptColumns = `id, operation_id, attempt_no, action_id, action_key, act
 	previous_version, restart_required, allow_reboot, item_ids_json, plan_json, approved_by, approved_at,
 	window_start, window_end, scheduled_for, reboot_policy, state, task_id, task_attempt, scan_task_id,
 	result_json, before_version, after_version, before_build, after_build, already_applied,
-	restart_pending, window_overrun, installer_started_at, installer_finished_at, result_phase, boot_required, boot_marker, outcome_at, original_attempt_id, legacy, legacy_ambiguous, note, created_at, updated_at`
+	restart_pending, window_overrun, installer_started_at, installer_finished_at, result_phase, change_outcome, boot_required, boot_marker, outcome_at, original_attempt_id, legacy, legacy_ambiguous, note, created_at, updated_at`
 
 func scanAttempt(r interface{ Scan(dest ...any) error }) (Attempt, error) {
 	var (
 		a                                                                       Attempt
 		restart, allow, already, restartPending, overrun, bootReq, leg, amb     int
 		itemsJSON, resultJSON, note                                             string
-		resultPhase                                                             string
+		resultPhase, changeOutcome                                              string
 		requested, created, updated, approved, winStart                         sql.NullString
 		winEnd, sched, outcome, installerStarted, installerFinished, bootMarker sql.NullString
 	)
@@ -574,7 +577,7 @@ func scanAttempt(r interface{ Scan(dest ...any) error }) (Attempt, error) {
 		&a.PlanJSON, &a.ApprovedBy, &approved, &winStart, &winEnd, &sched, &a.RebootPolicy, &a.State,
 		&a.TaskID, &a.TaskAttempt, &a.ScanTaskID, &resultJSON, &a.BeforeVersion, &a.AfterVersion,
 		&a.BeforeBuild, &a.AfterBuild, &already, &restartPending, &overrun, &installerStarted, &installerFinished,
-		&resultPhase, &bootReq, &bootMarker, &outcome, &a.OriginalAttemptID,
+		&resultPhase, &changeOutcome, &bootReq, &bootMarker, &outcome, &a.OriginalAttemptID,
 		&leg, &amb, &note, &created, &updated); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Attempt{}, ErrNotFound
@@ -590,6 +593,7 @@ func scanAttempt(r interface{ Scan(dest ...any) error }) (Attempt, error) {
 	a.BootRequired = bootReq != 0
 	a.BootMarker = strings.TrimSpace(bootMarker.String)
 	a.ResultPhase = resultPhase
+	a.ChangeOutcome = strings.TrimSpace(changeOutcome)
 	if installerStarted.Valid {
 		a.InstallerStartedAt = parseTimePtr(installerStarted.String)
 	}
@@ -1103,6 +1107,35 @@ func markOperationFailedTx(ctx context.Context, q queryer, id, note string, now 
 // validateAttemptAuthorization checks the immutable attempt binding and its
 // start-inclusive/end-exclusive UTC window. It never reads campaign bounds as
 // authority (campaign state is checked separately).
+// observeChangeOutcome classifies the observed endpoint change from the final
+// result. Only "changed" can authorize a later rollback.
+func observeChangeOutcome(manager string, result *patchwire.Result) string {
+	if result == nil {
+		return "uncertain"
+	}
+	if result.AlreadyApplied {
+		return "noop"
+	}
+	if result.Status != "done" || !result.Healthy {
+		return "uncertain"
+	}
+	var before, after string
+	switch manager {
+	case "apt", "dnf":
+		before, after = result.BeforeVersion, result.AfterVersion
+	default:
+		before, after = result.BeforeBuild, result.AfterBuild
+	}
+	before, after = strings.TrimSpace(before), strings.TrimSpace(after)
+	if before == "" || after == "" {
+		return "uncertain"
+	}
+	if strings.EqualFold(before, after) {
+		return "noop"
+	}
+	return "changed"
+}
+
 func validateAttemptAuthorization(op Operation, att Attempt, now time.Time) (state, reason string, ok bool) {
 	if att.ID == "" || att.ID != op.AttemptID || att.OperationID != op.ID {
 		return StateMissedWindow, "attempt authorization is missing or malformed", false
@@ -1924,20 +1957,7 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	state := StateFailed
 	noteText := result.Note
 	if result.Status == "done" && result.Healthy {
-		if op.Kind == patchwire.KindRollback || op.OriginalOperationID != "" {
-			state = StateRolledBack
-			if op.OriginalOperationID != "" {
-				if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
-					WHERE id = ?`, StateRolledBack, "rolled back by operation "+op.ID, nowS, op.OriginalOperationID); err != nil {
-					return Operation{}, false, err
-				}
-				if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
-					WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?) AND state <> ?`,
-					StateRolledBack, "rolled back by operation "+op.ID, nowS, op.OriginalOperationID, StateRolledBack); err != nil {
-					return Operation{}, false, err
-				}
-			}
-		} else if result.RestartPending {
+		if result.RestartPending {
 			state = StateRebootRequired
 		} else {
 			state = StateApplied
@@ -1988,11 +2008,11 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if op.AttemptID != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, result_json = ?, task_attempt = ?,
 			before_version = ?, after_version = ?, before_build = ?, after_build = ?, already_applied = ?, restart_pending = ?,
-			window_overrun = ?, installer_started_at = ?, installer_finished_at = ?, result_phase = ?, boot_required = ?, boot_marker = ?,
+			window_overrun = ?, installer_started_at = ?, installer_finished_at = ?, result_phase = ?, change_outcome = ?, boot_required = ?, boot_marker = ?,
 			outcome_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?`,
 			state, truncate(noteText, 500), string(resultJSON), taskAttempts, result.BeforeVersion, result.AfterVersion,
 			result.BeforeBuild, result.AfterBuild, boolInt(result.AlreadyApplied), boolInt(result.RestartPending),
-			boolInt(overrun), installerStartS, outcomeS, result.Stage, boolInt(result.RestartPending), result.BootID,
+			boolInt(overrun), installerStartS, outcomeS, result.Stage, observeChangeOutcome(op.Manager, &result), boolInt(result.RestartPending), result.BootID,
 			outcomeS, nowS, op.AttemptID, op.ID); err != nil {
 			return Operation{}, false, err
 		}
@@ -2046,6 +2066,78 @@ func (s *Store) MarkVerificationLinkFailed(ctx context.Context, id, reason strin
 	_, err := s.db.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
 		WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`, StateFailed, note, nowS, id)
 	return err
+}
+
+// RollbacksPendingVerification returns rollback operations awaiting their
+// dedicated post-reversal verification scan.
+func (s *Store) RollbacksPendingVerification(ctx context.Context, taskID string) ([]Operation, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations
+		WHERE kind = ? AND state = ? AND scan_task_id = ? ORDER BY created_at, id`,
+		patchwire.KindRollback, StateVerificationPending, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
+}
+
+// MarkRollbackVerified settles a rollback operation with its own disqualifying
+// scan proof while leaving the original operation/attempt history immutable.
+func (s *Store) MarkRollbackVerified(ctx context.Context, id, reportID string) error {
+	id = strings.TrimSpace(id)
+	reportID = strings.TrimSpace(reportID)
+	if id == "" || reportID == "" {
+		return errors.New("rollback operation and verification report are required")
+	}
+	nowS := s.now().UTC().Format(time.RFC3339)
+	note := "rollback verified by independent assessment " + reportID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	op, err := s.getOperationQ(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if op.Kind != patchwire.KindRollback {
+		return ErrNotRollbackable
+	}
+	if op.State != StateVerificationPending && op.State != StateApplied {
+		if op.State == StateRolledBack {
+			return nil
+		}
+		return ErrTaskStale
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
+		WHERE id = ? AND state IN (?,?)`, StateRolledBack, note, nowS, id, StateVerificationPending, StateApplied)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil
+	}
+	if op.AttemptID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+			WHERE id = ? AND operation_id = ?`, StateRolledBack, note, nowS, op.AttemptID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // SyncActionStates maps remediation verification states back onto operations.
@@ -2387,11 +2479,18 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	return s.GetOperation(ctx, id)
 }
 
-// RollbackOperation creates a controlled inverse operation for a previously
-// applied package or Windows update. It requires administrator authority at
-// the API layer, uses a one-hour immediate window and is queued by the normal
-// scheduler (so concurrency and endpoint opt-in still apply).
+// RollbackOperation creates a controlled inverse operation with a default
+// one-hour immediate approval window. RollbackOperationWithApproval accepts an
+// explicit fresh approval window from the administrator.
 func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operation, error) {
+	return s.RollbackOperationWithApproval(ctx, id, actor, nil)
+}
+
+// RollbackOperationWithApproval creates a new independently approved rollback
+// operation only for an exact attempt whose observed outcome changed the
+// endpoint, whose observed recovery target is recorded, and which has not been
+// superseded by a later successful patch operation.
+func (s *Store) RollbackOperationWithApproval(ctx context.Context, id, actor string, approval *Approval) (Operation, error) {
 	id = strings.TrimSpace(id)
 	now := s.now()
 	nowS := now.Format(time.RFC3339)
@@ -2406,10 +2505,20 @@ func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operat
 	if err != nil {
 		return Operation{}, err
 	}
+	var att Attempt
+	hasAtt := false
 	if op.AttemptID != "" {
-		if att, aerr := s.getAttemptQ(ctx, tx, op.AttemptID); aerr == nil && att.LegacyAmbiguous {
-			return Operation{}, fmt.Errorf("%w: legacy attempt association requires reconciliation", ErrNotRollbackable)
+		a, aerr := s.getAttemptQ(ctx, tx, op.AttemptID)
+		if aerr != nil && !errors.Is(aerr, ErrNotFound) {
+			return Operation{}, aerr
 		}
+		if aerr == nil {
+			att = a
+			hasAtt = true
+		}
+	}
+	if hasAtt && att.LegacyAmbiguous {
+		return Operation{}, fmt.Errorf("%w: legacy attempt association requires reconciliation", ErrNotRollbackable)
 	}
 	switch op.State {
 	case StateApplied, StateVerificationPending, StateVerified, StatePartiallyVerified, StateStillPresent, StateInconclusive:
@@ -2417,19 +2526,90 @@ func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operat
 		return Operation{}, ErrNotRollbackable
 	}
 	if op.Kind == patchwire.KindRollback {
-		return Operation{}, ErrNotRollbackable
+		return Operation{}, fmt.Errorf("%w: a rollback operation cannot itself be rolled back", ErrNotRollbackable)
 	}
+	if !hasAtt {
+		return Operation{}, fmt.Errorf("%w: the exact patch attempt record is missing", ErrNotRollbackable)
+	}
+	switch att.ChangeOutcome {
+	case "changed":
+	case "noop":
+		return Operation{}, fmt.Errorf("%w: the patch attempt reported no change (already applied)", ErrNotRollbackable)
+	default:
+		return Operation{}, fmt.Errorf("%w: the patch attempt outcome is uncertain or unknown; reconciliation is required", ErrNotRollbackable)
+	}
+	if att.Result == nil || att.Result.Status != "done" || !att.Result.Healthy {
+		return Operation{}, fmt.Errorf("%w: no successful observed patch result is available for reversal", ErrNotRollbackable)
+	}
+	// Check for an existing rollback chain or a newer successful operation that
+	// changes the same package/OS state after this attempt.
+	var existingRollback int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_operations
+		WHERE original_operation_id = ? AND state NOT IN (?,?)`,
+		op.ID, StateFailed, StateCanceled).Scan(&existingRollback); err != nil {
+		return Operation{}, err
+	}
+	if existingRollback > 0 {
+		return Operation{}, fmt.Errorf("%w: a rollback operation already exists for this attempt", ErrNotRollbackable)
+	}
+	var newer int
+	err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_operations
+		WHERE id <> ? AND lower(asset) = lower(?) AND manager = ?
+		AND state IN (?,?,?,?,?,?,?) AND created_at >= ?
+		AND (? IN ('windows_update','wusa') OR package_name = ?)`,
+		op.ID, op.Asset, op.Manager,
+		StateApplied, StateRebootRequired, StateVerificationPending, StateVerified, StatePartiallyVerified,
+		StateStillPresent, StateInconclusive, op.CreatedAt.UTC().Format(time.RFC3339), op.Manager, op.PackageName).Scan(&newer)
+	if err != nil {
+		return Operation{}, err
+	}
+	if newer > 0 {
+		return Operation{}, fmt.Errorf("%w: a later patch operation changed this endpoint; reconciliation is required", ErrNotRollbackable)
+	}
+	var target, targetBuild, observedBefore, observedAfter string
 	switch op.Manager {
 	case "apt", "dnf":
-		if strings.TrimSpace(op.InstalledVersion) == "" || strings.TrimSpace(op.PackageName) == "" {
-			return Operation{}, fmt.Errorf("%w: the previous package version was not recorded", ErrNotRollbackable)
+		observedBefore = strings.TrimSpace(firstNonEmpty(att.BeforeVersion, att.Result.BeforeVersion))
+		observedAfter = strings.TrimSpace(firstNonEmpty(att.AfterVersion, att.Result.AfterVersion))
+		if strings.TrimSpace(op.PackageName) == "" || observedBefore == "" || observedAfter == "" {
+			return Operation{}, fmt.Errorf("%w: observed prior and installed versions are required for a supported package rollback", ErrNotRollbackable)
 		}
+		if strings.EqualFold(observedBefore, observedAfter) {
+			return Operation{}, fmt.Errorf("%w: no observed version change; rollback is not applicable", ErrNotRollbackable)
+		}
+		target = observedBefore
+		targetBuild = strings.TrimSpace(att.TargetBuild)
 	case "windows_update", "wusa":
-		if strings.TrimSpace(op.KB) == "" {
-			return Operation{}, fmt.Errorf("%w: the Microsoft KB identifier was not recorded", ErrNotRollbackable)
+		observedBefore = strings.TrimSpace(firstNonEmpty(att.BeforeBuild, att.Result.BeforeBuild))
+		observedAfter = strings.TrimSpace(firstNonEmpty(att.AfterBuild, att.Result.AfterBuild))
+		if strings.TrimSpace(op.KB) == "" || observedBefore == "" || observedAfter == "" {
+			return Operation{}, fmt.Errorf("%w: the Microsoft KB and observed prior/installed builds are required; automated Windows rollback is unavailable otherwise", ErrNotRollbackable)
 		}
+		if strings.EqualFold(observedBefore, observedAfter) {
+			return Operation{}, fmt.Errorf("%w: no observed Windows build change; rollback is not applicable", ErrNotRollbackable)
+		}
+		target = ""
+		targetBuild = observedBefore
 	default:
-		return Operation{}, ErrNotRollbackable
+		return Operation{}, fmt.Errorf("%w: automated rollback is not supported for manager %q; use the documented recovery path", ErrNotRollbackable, op.Manager)
+	}
+	if approval == nil {
+		approval = &Approval{}
+	}
+	actor = strings.TrimSpace(actor)
+	if approval.Actor == "" {
+		approval.Actor = actor
+	}
+	if strings.TrimSpace(approval.RebootPolicy) == "" {
+		approval.RebootPolicy = op.RebootPolicy
+	}
+	if strings.TrimSpace(approval.WindowStart) == "" && strings.TrimSpace(approval.WindowEnd) == "" {
+		approval.WindowStart = now.UTC().Format(time.RFC3339)
+		approval.WindowEnd = now.Add(time.Hour).UTC().Format(time.RFC3339)
+	}
+	ps, pe, sched, policy, err := parseApproval(now, *approval)
+	if err != nil {
+		return Operation{}, err
 	}
 	newID, err := randomID("POP-")
 	if err != nil {
@@ -2439,23 +2619,29 @@ func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operat
 	if err != nil {
 		return Operation{}, err
 	}
-	target := strings.TrimSpace(op.KB)
-	if op.Manager == "apt" || op.Manager == "dnf" {
-		target = strings.TrimSpace(op.InstalledVersion)
-	}
-	windowEnd := now.Add(time.Hour).Format(time.RFC3339)
+	itemsJSON := func() string {
+		if len(att.ItemIDs) > 0 {
+			b, _ := json.Marshal(att.ItemIDs)
+			return string(b)
+		}
+		if len(op.ItemIDs) > 0 {
+			b, _ := json.Marshal(op.ItemIDs)
+			return string(b)
+		}
+		return "[]"
+	}()
+	rollbackNote := fmt.Sprintf("rollback of %s (%s) requested by %s; observed %s -> %s; recovery target %s", op.ID, att.ID, actor, observedBefore, observedAfter, firstNonEmpty(target, targetBuild, op.KB))
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_operations
-		(id, attempt_id, action_id, action_label, asset, agent_id, platform, kind, manager, package_name,
+		(id, attempt_id, attempt_no, action_id, action_label, asset, agent_id, platform, kind, manager, package_name,
 		 installed_version, target_version, target_build, kb, previous_version, restart_required,
 		 allow_reboot, state, requested_by, requested_at, approved_by, approved_at, window_start,
-		 window_end, reboot_policy, note, plan_json, item_ids_json, original_operation_id, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		newID, attemptID, "", "Rollback: "+op.ActionLabel, op.Asset, op.AgentID, op.Platform,
-		patchwire.KindRollback, op.Manager, op.PackageName, op.InstalledVersion, target,
-		op.TargetBuild, op.KB, op.InstalledVersion, boolInt(op.RestartRequired), 0, StateApproved,
-		strings.TrimSpace(actor), nowS, strings.TrimSpace(actor), nowS, nowS,
-		windowEnd, op.RebootPolicy,
-		"controlled rollback requested by "+strings.TrimSpace(actor), op.PlanJSON, "[]", op.ID, nowS, nowS); err != nil {
+		 window_end, scheduled_for, reboot_policy, note, plan_json, item_ids_json, original_operation_id, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		newID, attemptID, 1, "", "Rollback: "+op.ActionLabel, op.Asset, op.AgentID, op.Platform,
+		patchwire.KindRollback, op.Manager, op.PackageName, observedAfter, target,
+		targetBuild, op.KB, observedBefore, boolInt(op.RestartRequired), 0, StateApproved,
+		actor, nowS, actor, nowS, ps.Format(time.RFC3339),
+		pe.Format(time.RFC3339), fmtTimePtr(sched), policy, rollbackNote, op.PlanJSON, itemsJSON, op.ID, nowS, nowS); err != nil {
 		return Operation{}, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_attempts
@@ -2465,10 +2651,10 @@ func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operat
 		 window_end, scheduled_for, reboot_policy, state, original_attempt_id, note, created_at, updated_at)
 		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		attemptID, newID, 1, "", "", "Rollback: "+op.ActionLabel, op.Asset, op.AgentID, op.Platform,
-		patchwire.KindRollback, op.Manager, op.PackageName, op.InstalledVersion, target, op.TargetBuild,
-		op.KB, op.InstalledVersion, boolInt(op.RestartRequired), 0, "[]", op.PlanJSON,
-		strings.TrimSpace(actor), nowS, nowS, windowEnd, "", op.RebootPolicy, StateApproved,
-		op.AttemptID, "controlled rollback requested by "+strings.TrimSpace(actor), nowS, nowS); err != nil {
+		patchwire.KindRollback, op.Manager, op.PackageName, observedAfter, target, targetBuild,
+		op.KB, observedBefore, boolInt(op.RestartRequired), 0, itemsJSON, op.PlanJSON,
+		actor, nowS, ps.Format(time.RFC3339), pe.Format(time.RFC3339), fmtTimePtr(sched), policy, StateApproved,
+		att.ID, rollbackNote, nowS, nowS); err != nil {
 		return Operation{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -2648,6 +2834,12 @@ func migrateLegacyAttempts(ctx context.Context, db *sql.DB) error {
 		if op.AttemptID != attemptID {
 			if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET attempt_id = ? WHERE id = ? AND attempt_id = ?`,
 				attemptID, op.ID, op.AttemptID); err != nil {
+				return err
+			}
+		}
+		if outcome := observeChangeOutcome(op.Manager, op.Result); outcome != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET change_outcome = ? WHERE id = ? AND change_outcome = ''`,
+				outcome, attemptID); err != nil {
 				return err
 			}
 		}
