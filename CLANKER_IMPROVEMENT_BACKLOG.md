@@ -8,6 +8,8 @@ The [step-by-step implementation prompt backlog](docs/patch-management-prompts/R
 
 **2026-12-24** · [Reviewed revision `de35de3b`](https://github.com/derekzacharias/clanker/tree/de35de3b1d004fb6792ddadb792085c02e394c88) · Server 0.16.5 · Agent 0.5.1
 
+**Baseline validation (2026-12-25):** [docs/quality/patch-management-baseline-2026-12-25.md](docs/quality/patch-management-baseline-2026-12-25.md) records current-checkout gates, reproduction status for each issue #28–#37, dependency/migration inventory and the disposable Windows/Linux validation plan. Issues remain open until fixed and verified.
+
 **Proposed 0.17 stabilization work** includes four release blockers and six high-priority items.
 Keep the existing planner, approvals, endpoint adapters and verification receipts.
 The linked issues track current status, code locations and acceptance tests.

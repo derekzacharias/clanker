@@ -102,4 +102,12 @@ Each file is complete and copyable. Existing defects #28-37 are mapped to one pr
 
 A release candidate must pass the existing [patch release criteria](../../CLANKER_IMPROVEMENT_BACKLOG.md#release-criteria), the issue-specific regression tests, prompt acceptance tests, and the final platform/scale/usability qualification. Keep the baseline and original backlog findings intact. Record actual outcomes and open blockers in the corresponding issues/quality notes. No real patch, restart, production deployment or production mail/ticket action occurred while authoring this prompt backlog.
 
+## Implementation status
+
+This section is updated as work packages are implemented on branch `feat/patch-management-prompts`. A prompt is complete only when its applicable acceptance criteria, tests and handoff are recorded with evidence. Issues remain open until fixed and verified; a later release qualification prompt closes nothing by itself.
+
+| Prompt | Status | Evidence / notes |
+| --- | --- | --- |
+| [00](./00-baseline.md) | Completed | [Baseline note](../../docs/quality/patch-management-baseline-2026-12-25.md): gates recorded, #28–#37 baseline probes reproduced red, dependency/migration inventory and disposable validation plan. No feature code or production target changed. |
+
 [Back to prioritized improvement backlog](../../CLANKER_IMPROVEMENT_BACKLOG.md#deepseek-implementation-prompts)
