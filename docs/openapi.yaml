@@ -29,6 +29,55 @@ paths:
     get:
       parameters: [{ name: host, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: AssetDetail including coverage_notices } }
+  /api/endpoints:
+    get:
+      summary: Canonical endpoint inventory and patch-readiness read model (permission read)
+      description: >
+        One record per unambiguously identified endpoint anchored to enrolled
+        agent IDs or host-only scan assets. Filters: q, os, os_family,
+        connectivity, lifecycle, patch_status, assessment_status, freshness,
+        status, group (all only until Prompt 26), managed, has_updates,
+        reboot_pending, last_seen_within, last_seen_after, last_seen_before,
+        last_assessment_after, last_assessment_before, sort, page, page_size,
+        ids (unique canonical ID set). Returns full filtered totals and facet
+        counts, stable pagination, snapshot_version and a review-only
+        selection query_token. Never grants execution authority.
+      responses:
+        "200": { description: EndpointListResponse with items, filtered totals/counts, snapshot_version and review-only selection token }
+        "400": { description: invalid_pagination, invalid_filter, invalid_endpoint_id, duplicate_endpoint_id or unknown_endpoint_id }
+  /api/endpoints/selection:
+    post:
+      summary: Resolve endpoint selection criteria/ids or a selection token and report snapshot/count/id drift (permission read; never execution authority)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query_token: { type: string, description: Review-only token returned by GET /api/endpoints }
+                snapshot_version: { type: string }
+                expected_count: { type: integer }
+                ids: { type: array, items: { type: string } }
+                criteria:
+                  type: object
+                  description: Normalized endpoint filter criteria (same fields as GET query parameters, excluding pagination)
+      responses:
+        "200": { description: EndpointSelectionResolution with drifted, drift_reasons, matched_endpoint_ids, missing_endpoint_ids, current snapshot and fresh review-only token }
+        "400": { description: invalid_selection_request, invalid_selection_token, invalid_filter, invalid_endpoint_id or duplicate_endpoint_id }
+  /api/endpoints/{id}:
+    get:
+      summary: Canonical endpoint detail with enrollment/assessment deep links and report history (permission read)
+      description: >
+        Accepts a canonical endpoint ID. A legacy hostname is mapped only when
+        it matches exactly one canonical endpoint; duplicate hostnames return
+        409 ambiguous_endpoint_host with candidate_ids instead of guessing.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: EndpointDetailResponse with record, endpoint alias and bounded report history }
+        "400": { description: invalid_endpoint_identifier }
+        "404": { description: endpoint_not_found }
+        "409": { description: ambiguous_endpoint_host with candidate_ids }
   /api/vulnerabilities:
     get:
       summary: Paginated vulnerability list (filters q, severity, applicability, category, kev, fix, asset, sort, order)

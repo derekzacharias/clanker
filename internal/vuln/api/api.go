@@ -443,6 +443,9 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/assets", s.handleAssets)
+	s.mux.HandleFunc("GET /api/endpoints", s.handleEndpointsList)
+	s.mux.HandleFunc("POST /api/endpoints/selection", s.handleEndpointSelectionResolve)
+	s.mux.HandleFunc("GET /api/endpoints/{id}", s.handleEndpointDetail)
 	s.mux.HandleFunc("GET /api/assets/{host}", s.handleAssetDetail)
 	s.mux.HandleFunc("GET /api/scan-targets", s.handleScanTargets)
 	s.mux.HandleFunc("POST /api/scan-targets/summary", s.handleScanTargetSummary)
