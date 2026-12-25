@@ -428,7 +428,10 @@ func (s *Server) handleFixVerifySummary(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) fixPlanInputFromItems(items []remediate.Item) patchplan.Input {
-	states := s.analystStates(context.Background())
+	return s.fixPlanInputFromItemsWithStates(items, s.analystStates(context.Background()))
+}
+
+func (s *Server) fixPlanInputFromItemsWithStates(items []remediate.Item, states map[string]improve.State) patchplan.Input {
 	in := patchplan.Input{}
 	for i, item := range items {
 		if i == 0 {
@@ -471,22 +474,6 @@ func (s *Server) fixPlanInputFromItems(items []remediate.Item) patchplan.Input {
 		}
 	}
 	return in
-}
-
-func (s *Server) agentForAsset(ctx context.Context, asset string) (fleet.Agent, bool) {
-	if s.fleet == nil {
-		return fleet.Agent{}, false
-	}
-	agents, err := s.fleet.List(ctx)
-	if err != nil {
-		return fleet.Agent{}, false
-	}
-	for _, a := range agents {
-		if !a.Revoked && strings.EqualFold(a.Host, strings.TrimSpace(asset)) {
-			return a, true
-		}
-	}
-	return fleet.Agent{}, false
 }
 
 // handleFixVerifyActionDetail returns one action's plan and individually

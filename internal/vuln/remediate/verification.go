@@ -1473,6 +1473,62 @@ func (s *Store) ItemsForActionID(ctx context.Context, actionID string, includeCl
 	return out, rows.Err()
 }
 
+// ItemsForActionIDs fetches open (or all) items for many action IDs in bounded
+// IN chunks, returning the same per-action ordering as ItemsForActionID. It is
+// used by bulk campaign creation to avoid one query per selected action.
+func (s *Store) ItemsForActionIDs(ctx context.Context, actionIDs []string, includeClosed bool) (map[string][]Item, error) {
+	ids := make([]string, 0, len(actionIDs))
+	seen := map[string]bool{}
+	for _, raw := range actionIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		ids = append(ids, id)
+	}
+	out := make(map[string][]Item, len(ids))
+	const chunk = 400
+	for start := 0; start < len(ids); start += chunk {
+		end := start + chunk
+		if end > len(ids) {
+			end = len(ids)
+		}
+		part := ids[start:end]
+		ph := make([]string, len(part))
+		args := make([]any, 0, len(part)+5)
+		for i, id := range part {
+			ph[i] = "?"
+			args = append(args, id)
+		}
+		q := `SELECT ` + remediationItemColumns + ` FROM remediation_items WHERE action_id IN (` + strings.Join(ph, ",") + `)`
+		if !includeClosed {
+			q += ` AND state NOT IN (?,?,?,?,?)`
+			args = append(args, string(StateResolved), string(StateRiskAccepted), string(StateFalsePositive),
+				string(StatePendingVerification), string(StateApplied))
+		}
+		q += ` ORDER BY action_id, asset, product, vulnerability_id, id`
+		rows, err := s.db.QueryContext(ctx, q, args...)
+		if err != nil {
+			return nil, err
+		}
+		for rows.Next() {
+			it, serr := scanItem(rows)
+			if serr != nil {
+				rows.Close()
+				return nil, serr
+			}
+			out[it.ActionID] = append(out[it.ActionID], it)
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
 // EncodePlanJSON is a small helper used by callers to avoid null plan blobs.
 func EncodePlanJSON(v any) string {
 	b, err := json.Marshal(v)

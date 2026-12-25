@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
@@ -197,7 +198,13 @@ type Store struct {
 	// active agents for the same hostname within one process. The partial unique
 	// index below is the database-level backstop across processes.
 	mu sync.Mutex
+	// listCalls counts full fleet List reads. It is an additive, atomic
+	// observability counter used to verify request-scoped index reuse.
+	listCalls atomic.Int64
 }
+
+// ListCalls returns the number of full fleet List reads performed by this store.
+func (s *Store) ListCalls() int64 { return s.listCalls.Load() }
 
 // SetReadDB attaches the server's bounded read pool. Passing nil keeps the
 // writer handle for standalone CLI/test use.
@@ -773,6 +780,7 @@ func (s *Store) ReleaseEnrollToken(ctx context.Context, token, usedBy string) er
 
 // List returns every enrolled agent, newest activity first.
 func (s *Store) List(ctx context.Context) ([]Agent, error) {
+	s.listCalls.Add(1)
 	rows, err := s.reader().QueryContext(ctx, `SELECT id, host, os, version, state, phase, percent, message,
 		findings, last_report_id, enrolled_at, last_seen, revoked, managed_patching, hostname_mismatch FROM agents
 		ORDER BY COALESCE(last_seen, enrolled_at) DESC`)

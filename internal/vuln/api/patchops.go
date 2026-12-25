@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/fleet"
+	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
@@ -232,19 +234,61 @@ func managedPlanSupported(plan patchplan.Plan) bool {
 	return ok
 }
 
+// managedBuildContext shares the immutable request-scoped fleet snapshot,
+// analyst overlay and batched remediation action items across every action in
+// one managed request. Nothing in it is cached between requests.
+type managedBuildContext struct {
+	agents        *fleetAgentIndex
+	states        map[string]improve.State
+	itemsByAction map[string][]remediate.Item
+	itemsLoaded   bool
+}
+
+func (s *Server) newManagedBuildContext(ctx context.Context, actionIDs []string) (*managedBuildContext, error) {
+	bc := &managedBuildContext{agents: s.newFleetAgentIndex(ctx), states: s.analystStates(ctx)}
+	if len(actionIDs) > 0 {
+		items, err := s.remediate.ItemsForActionIDs(ctx, actionIDs, false)
+		if err != nil {
+			return nil, err
+		}
+		bc.itemsByAction = items
+		bc.itemsLoaded = true
+	}
+	return bc, nil
+}
+
 func (s *Server) buildManagedOperationRequest(ctx context.Context, actionID, actor string) (patchops.OperationRequest, error) {
+	bc, err := s.newManagedBuildContext(ctx, nil)
+	if err != nil {
+		return patchops.OperationRequest{}, &managedActionError{http.StatusInternalServerError, "patch_request_error", err.Error()}
+	}
+	return s.buildManagedOperationRequestWith(ctx, actionID, actor, bc)
+}
+
+func (s *Server) buildManagedOperationRequestWith(ctx context.Context, actionID, actor string, bc *managedBuildContext) (patchops.OperationRequest, error) {
 	actionID = strings.TrimSpace(actionID)
 	if actionID == "" {
 		return patchops.OperationRequest{}, &managedActionError{http.StatusBadRequest, "invalid_request", "action_id is required"}
 	}
-	items, err := s.remediate.ItemsForActionID(ctx, actionID, false)
-	if err != nil {
-		return patchops.OperationRequest{}, &managedActionError{http.StatusInternalServerError, "patch_request_error", err.Error()}
+	var items []remediate.Item
+	if bc != nil && bc.itemsLoaded {
+		items = bc.itemsByAction[actionID]
+	} else {
+		var err error
+		items, err = s.remediate.ItemsForActionID(ctx, actionID, false)
+		if err != nil {
+			return patchops.OperationRequest{}, &managedActionError{http.StatusInternalServerError, "patch_request_error", err.Error()}
+		}
 	}
 	if len(items) == 0 {
 		return patchops.OperationRequest{}, &managedActionError{http.StatusNotFound, "not_found", "no open findings match this corrective action"}
 	}
-	states := s.analystStates(ctx)
+	var states map[string]improve.State
+	if bc != nil {
+		states = bc.states
+	} else {
+		states = s.analystStates(ctx)
+	}
 	actionable := make([]remediate.Item, 0, len(items))
 	itemIDs := make([]string, 0, len(items))
 	asset := ""
@@ -268,7 +312,7 @@ func (s *Server) buildManagedOperationRequest(ctx context.Context, actionID, act
 	if len(actionable) == 0 {
 		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "no_actionable_findings", "no actionable findings remain for this action"}
 	}
-	plan := patchplan.Build(s.fixPlanInputFromItems(actionable))
+	plan := patchplan.Build(s.fixPlanInputFromItemsWithStates(actionable, states))
 	platform, kind, manager, reason, ok := managedPlanTarget(plan)
 	if !ok {
 		code := "managed_unsupported"
@@ -281,7 +325,13 @@ func (s *Server) buildManagedOperationRequest(ctx context.Context, actionID, act
 		}
 		return patchops.OperationRequest{}, &managedActionError{status, code, reason}
 	}
-	ag, found := s.agentForAsset(ctx, plan.Asset)
+	var ag fleet.Agent
+	found := false
+	if bc != nil && bc.agents != nil {
+		ag, found = bc.agents.agentForAsset(plan.Asset)
+	} else {
+		ag, found = s.agentForAsset(ctx, plan.Asset)
+	}
 	if !found {
 		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "agent_required", "no active endpoint agent is enrolled for " + plan.Asset}
 	}
@@ -514,10 +564,15 @@ func (s *Server) handlePatchCampaignFromActions(w http.ResponseWriter, r *http.R
 	}
 	policy := s.loadPatchPolicy(r.Context())
 	actor := s.actorName(r)
+	buildCtx, err := s.newManagedBuildContext(r.Context(), ids)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "patch_request_error", err.Error())
+		return
+	}
 	reqs := make([]patchops.OperationRequest, 0, len(ids))
 	skipped := map[string]int{}
 	for _, id := range ids {
-		req, err := s.buildManagedOperationRequest(r.Context(), id, actor)
+		req, err := s.buildManagedOperationRequestWith(r.Context(), id, actor, buildCtx)
 		if err != nil {
 			var ae *managedActionError
 			if explicit || !errors.As(err, &ae) {
@@ -547,8 +602,12 @@ func (s *Server) handlePatchCampaignFromActions(w http.ResponseWriter, r *http.R
 	}
 	ops := make([]patchops.Operation, 0, len(reqs))
 	cleanup := func() {
+		// A canceled or timed-out request context must not prevent rollback of
+		// operations already created by this request.
+		cleanCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
 		for _, created := range ops {
-			_, _ = s.patchops.CancelOperation(r.Context(), created.ID, actor)
+			_, _ = s.patchops.CancelOperation(cleanCtx, created.ID, actor)
 		}
 	}
 	for _, req := range reqs {

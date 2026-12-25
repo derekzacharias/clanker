@@ -1140,20 +1140,30 @@ func (s *Store) ListCampaigns(ctx context.Context, limit int) ([]Campaign, error
 	return out, nil
 }
 
-func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID string, now time.Time) (bool, string, error) {
+// agentPatchCapabilityProblemTx re-reads the current endpoint agent row and
+// returns the operator-visible reason when the endpoint may no longer receive
+// managed patch work. It never uses a cached fleet snapshot.
+func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID string) (string, error) {
 	var revoked, managed int
 	err := q.QueryRowContext(ctx, `SELECT revoked, managed_patching FROM agents WHERE id = ?`, agentID).Scan(&revoked, &managed)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, "endpoint agent is not enrolled", nil
+		return "endpoint agent is not enrolled", nil
 	}
 	if err != nil {
-		return false, "", err
+		return "", err
 	}
 	if revoked != 0 {
-		return false, "endpoint agent is revoked", nil
+		return "endpoint agent is revoked", nil
 	}
 	if managed == 0 {
-		return false, "endpoint has not explicitly enabled managed patching", nil
+		return "endpoint has not explicitly enabled managed patching", nil
+	}
+	return "", nil
+}
+
+func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID string, now time.Time) (bool, string, error) {
+	if reason, err := agentPatchCapabilityProblemTx(ctx, q, agentID); err != nil || reason != "" {
+		return false, reason, err
 	}
 	var pending int
 	if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_tasks WHERE agent_id = ? AND status IN (?,?)`,
@@ -1558,6 +1568,14 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 			if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, state, reason, now); err != nil {
 				return nil, err
 			}
+			continue
+		}
+		if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID); cerr != nil {
+			return nil, cerr
+		} else if capReason != "" {
+			if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateFailed, capReason, now); err != nil {
+				return nil, err
+			}
 		}
 	}
 	currentGlobal, err = s.activeOperationsTx(ctx, tx, "")
@@ -1907,6 +1925,11 @@ func (s *Store) AuthorizeClaim(ctx context.Context, taskID string, now time.Time
 	}
 	if !ok {
 		return deny(state, reason)
+	}
+	if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID); cerr != nil {
+		return Operation{}, cerr
+	} else if capReason != "" {
+		return deny(StateFailed, capReason)
 	}
 	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
 		StateRunning, nowS, op.ID, StateQueued)
