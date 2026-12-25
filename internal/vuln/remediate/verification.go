@@ -33,6 +33,7 @@ const (
 // for every targeted finding; it never marks anything resolved.
 type ActionApply struct {
 	ActionID        string
+	AttemptID       string
 	ActionKey       string
 	Asset           string
 	Product         string
@@ -61,6 +62,8 @@ type ActionCounts struct {
 // VerificationAction is one applied corrective action awaiting verification.
 type VerificationAction struct {
 	ID              string       `json:"id"`
+	AttemptID       string       `json:"attempt_id,omitempty"`
+	LegacyAmbiguous bool         `json:"legacy_ambiguous,omitempty"`
 	ActionKey       string       `json:"-"`
 	Asset           string       `json:"asset"`
 	Product         string       `json:"product"`
@@ -97,6 +100,7 @@ type ActionItem struct {
 type VerificationReceipt struct {
 	ID                      string    `json:"id"`
 	ActionID                string    `json:"action_id,omitempty"`
+	AttemptID               string    `json:"attempt_id,omitempty"`
 	ItemID                  string    `json:"item_id,omitempty"`
 	Asset                   string    `json:"asset"`
 	VulnerabilityID         string    `json:"vulnerability_id"`
@@ -122,6 +126,7 @@ type ReceiptFilter struct {
 	Outcome string
 	Asset   string
 	Action  string
+	Attempt string
 	Item    string
 	Since   *time.Time
 	Limit   int
@@ -176,6 +181,7 @@ type ProofMetrics struct {
 // its targeted findings inside one transaction. It never resolves an item.
 func (s *Store) ApplyAction(ctx context.Context, req ActionApply) (VerificationAction, []Item, error) {
 	req.ActionID = strings.TrimSpace(req.ActionID)
+	req.AttemptID = strings.TrimSpace(req.AttemptID)
 	req.ActionKey = strings.TrimSpace(req.ActionKey)
 	req.Asset = strings.TrimSpace(req.Asset)
 	if req.ActionID == "" || req.Asset == "" {
@@ -210,19 +216,63 @@ func (s *Store) ApplyAction(ctx context.Context, req ActionApply) (VerificationA
 	now := s.now()
 	nowS := now.Format(time.RFC3339)
 
-	var existingAsset string
-	err = tx.QueryRowContext(ctx, `SELECT asset FROM remediation_actions WHERE id = ?`, req.ActionID).Scan(&existingAsset)
+	effectiveActionID := req.ActionID
+	var existingAsset, existingAttempt string
+	var existingAmbiguous int
+	err = tx.QueryRowContext(ctx, `SELECT asset, attempt_id, legacy_ambiguous FROM remediation_actions WHERE id = ?`, req.ActionID).Scan(&existingAsset, &existingAttempt, &existingAmbiguous)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return VerificationAction{}, nil, err
 	}
-	if err == nil && !strings.EqualFold(existingAsset, req.Asset) {
-		return VerificationAction{}, nil, errors.New("action id belongs to a different asset")
+	if err == nil {
+		if !strings.EqualFold(existingAsset, req.Asset) {
+			return VerificationAction{}, nil, errors.New("action id belongs to a different asset")
+		}
+		switch {
+		case req.AttemptID != "":
+			if existingAttempt == req.AttemptID {
+				effectiveActionID = req.ActionID
+			} else {
+				var byAttempt string
+				aerr := tx.QueryRowContext(ctx, `SELECT id FROM remediation_actions WHERE attempt_id = ? AND lower(asset) = lower(?) ORDER BY id LIMIT 1`,
+					req.AttemptID, req.Asset).Scan(&byAttempt)
+				switch {
+				case aerr == nil:
+					effectiveActionID = byAttempt
+				case errors.Is(aerr, sql.ErrNoRows):
+					effectiveActionID = scopedActionID(req.ActionID, req.AttemptID)
+				default:
+					return VerificationAction{}, nil, aerr
+				}
+			}
+		case existingAmbiguous != 0:
+			return VerificationAction{}, nil, errors.New("legacy ambiguous action association requires reconciliation")
+		case existingAttempt != "":
+			// A manual apply for an action that already has managed attempts must
+			// not overwrite that managed attempt's evidence.
+			effectiveActionID = scopedActionID(req.ActionID, "manual:"+now.UTC().Format(time.RFC3339Nano))
+		default:
+			effectiveActionID = req.ActionID
+		}
+	}
+	if effectiveActionID != req.ActionID {
+		var otherAsset string
+		if aerr := tx.QueryRowContext(ctx, `SELECT asset FROM remediation_actions WHERE id = ?`, effectiveActionID).Scan(&otherAsset); aerr == nil {
+			if !strings.EqualFold(otherAsset, req.Asset) {
+				return VerificationAction{}, nil, errors.New("action attempt belongs to a different asset")
+			}
+		} else if !errors.Is(aerr, sql.ErrNoRows) {
+			return VerificationAction{}, nil, aerr
+		}
+	}
+	attemptForAction := req.AttemptID
+	if attemptForAction == "" {
+		attemptForAction = existingAttempt
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO remediation_actions
-		(id, action_key, asset, product, kind, target_version, target_build, kb, package_name,
+		(id, attempt_id, legacy_ambiguous, action_key, asset, product, kind, target_version, target_build, kb, package_name,
 		 action_label, plan_json, restart_required, state, baseline_report_id, applied_by,
 		 applied_at, notes, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET
 		 action_key=excluded.action_key, asset=excluded.asset, product=excluded.product,
 		 kind=excluded.kind, target_version=excluded.target_version, target_build=excluded.target_build,
@@ -231,7 +281,7 @@ func (s *Store) ApplyAction(ctx context.Context, req ActionApply) (VerificationA
 		 state=excluded.state, baseline_report_id=excluded.baseline_report_id,
 		 applied_by=excluded.applied_by, applied_at=excluded.applied_at, notes=excluded.notes,
 		 updated_at=excluded.updated_at`,
-		req.ActionID, req.ActionKey, req.Asset, req.Product, req.Kind, req.TargetVersion,
+		effectiveActionID, attemptForAction, 0, req.ActionKey, req.Asset, req.Product, req.Kind, req.TargetVersion,
 		req.TargetBuild, req.KB, req.PackageName, req.ActionLabel, req.PlanJSON, boolInt(req.RestartRequired),
 		ActionAwaitingVerification, "", req.Actor, nowS, req.Notes, nowS, nowS); err != nil {
 		return VerificationAction{}, nil, err
@@ -261,29 +311,29 @@ func (s *Store) ApplyAction(ctx context.Context, req ActionApply) (VerificationA
 		item.AppliedAt = &now
 		item.AppliedBy = req.Actor
 		item.AppliedNote = req.Notes
-		item.VerificationActionID = req.ActionID
+		item.VerificationActionID = effectiveActionID
 		item.UpdatedAt = now
 		if err := s.updateQ(ctx, tx, *item); err != nil {
 			return VerificationAction{}, nil, err
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO verification_action_items
-			(action_id, item_id, vulnerability_id, outcome, reason, baseline_report_id, outcome_report_id, outcome_at)
-			VALUES (?,?,?,?,?,?,?,NULL)
+			(action_id, attempt_id, item_id, vulnerability_id, outcome, reason, baseline_report_id, outcome_report_id, outcome_at)
+			VALUES (?,?,?,?,?,?,?,?,NULL)
 			ON CONFLICT(action_id, item_id) DO UPDATE SET
-			 vulnerability_id=excluded.vulnerability_id, outcome='pending', reason='',
+			 attempt_id=excluded.attempt_id, vulnerability_id=excluded.vulnerability_id, outcome='pending', reason='',
 			 baseline_report_id=excluded.baseline_report_id, outcome_report_id='', outcome_at=NULL`,
-			req.ActionID, item.ID, item.VulnerabilityID, OutcomePending, "", item.ReportID, ""); err != nil {
+			effectiveActionID, attemptForAction, item.ID, item.VulnerabilityID, OutcomePending, "", item.ReportID, ""); err != nil {
 			return VerificationAction{}, nil, err
 		}
 		updatedItems = append(updatedItems, *item)
 	}
-	if err := s.recomputeActionStateTx(ctx, tx, req.ActionID, now); err != nil {
+	if err := s.recomputeActionStateTx(ctx, tx, effectiveActionID, now); err != nil {
 		return VerificationAction{}, nil, err
 	}
 	if err := tx.Commit(); err != nil {
 		return VerificationAction{}, nil, err
 	}
-	action, err := s.GetAction(ctx, req.ActionID)
+	action, err := s.GetAction(ctx, effectiveActionID)
 	if err != nil {
 		return VerificationAction{}, nil, err
 	}
@@ -356,7 +406,8 @@ func (s *Store) evaluateVerificationsTx(ctx context.Context, q queryer, report m
 		JOIN remediation_items i ON i.id = ai.item_id
 		WHERE lower(i.asset) = lower(?)
 		  AND ai.outcome IN (?,?)
-		  AND a.state NOT IN (?,?)`,
+		  AND a.state NOT IN (?,?)
+		  AND a.legacy_ambiguous = 0`,
 		host, OutcomePending, OutcomeInconclusive,
 		ActionVerified, ActionStillPresent)
 	if err != nil {
@@ -413,6 +464,9 @@ func (s *Store) evaluateVerificationsTx(ctx context.Context, q queryer, report m
 			continue
 		}
 		action := actions[w.actionID]
+		if action == nil || action.LegacyAmbiguous {
+			continue
+		}
 		baseline := w.baselineReport
 		if baseline == "" {
 			baseline = action.BaselineReport
@@ -456,9 +510,9 @@ func (s *Store) evaluateVerificationsTx(ctx context.Context, q queryer, report m
 		}
 		outcomeAt := now.Format(time.RFC3339)
 		if _, err := q.ExecContext(ctx, `UPDATE verification_action_items
-			SET outcome = ?, reason = ?, outcome_report_id = ?, outcome_at = ?
+			SET outcome = ?, reason = ?, outcome_report_id = ?, outcome_at = ?, attempt_id = ?
 			WHERE action_id = ? AND item_id = ?`,
-			outcome, reason, report.ReportID, outcomeAt, w.actionID, item.ID); err != nil {
+			outcome, reason, report.ReportID, outcomeAt, action.AttemptID, w.actionID, item.ID); err != nil {
 			return err
 		}
 		finished := ""
@@ -466,7 +520,7 @@ func (s *Store) evaluateVerificationsTx(ctx context.Context, q queryer, report m
 			finished = report.Metadata.FinishedAt.UTC().Format(time.RFC3339)
 		}
 		receipt := VerificationReceipt{
-			ActionID: w.actionID, ItemID: item.ID, Asset: item.Asset,
+			ActionID: w.actionID, AttemptID: action.AttemptID, ItemID: item.ID, Asset: item.Asset,
 			VulnerabilityID: item.VulnerabilityID, Product: item.Product,
 			ActionLabel: action.ActionLabel, Outcome: outcome, Reason: reason,
 			EvidenceScope: string(scope), ReportingReportID: item.ReportID,
@@ -533,9 +587,19 @@ func findingStillReported(report model.Report, item Item) bool {
 
 func receiptID(r VerificationReceipt) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{
-		r.ActionID, r.ItemID, r.VerificationReportID, r.Outcome, r.Source,
+		r.ActionID, r.AttemptID, r.ItemID, r.VerificationReportID, r.Outcome, r.Source,
 	}, "\x00")))
 	return "VR-" + hex.EncodeToString(sum[:8])
+}
+
+// scopedActionID derives a deterministic remediation-action row identifier from
+// a stable grouping action ID and an immutable execution identity (attempt ID
+// or a manual replay discriminator). The first/legacy execution keeps the
+// original API identifier; later attempts get distinct rows so history is not
+// overwritten.
+func scopedActionID(base, identity string) string {
+	sum := sha256.Sum256([]byte(base + "\x00" + identity))
+	return base + "-" + hex.EncodeToString(sum[:6])
 }
 
 func (s *Store) insertReceiptTx(ctx context.Context, q queryer, r VerificationReceipt) error {
@@ -547,12 +611,12 @@ func (s *Store) insertReceiptTx(ctx context.Context, q queryer, r VerificationRe
 		r.ID = receiptID(r)
 	}
 	_, err := q.ExecContext(ctx, `INSERT OR IGNORE INTO verification_receipts
-		(id, action_id, item_id, asset, vulnerability_id, product, action_label, outcome, reason,
+		(id, action_id, attempt_id, item_id, asset, vulnerability_id, product, action_label, outcome, reason,
 		 evidence_scope, reporting_report_id, baseline_report_id, verification_report_id,
 		 verification_report_finished, finding_first_seen, finding_last_seen, verified_at,
 		 source, actor, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.ActionID, r.ItemID, r.Asset, r.VulnerabilityID, r.Product, r.ActionLabel,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.ActionID, r.AttemptID, r.ItemID, r.Asset, r.VulnerabilityID, r.Product, r.ActionLabel,
 		r.Outcome, r.Reason, r.EvidenceScope, r.ReportingReportID, r.BaselineReportID,
 		r.VerificationReportID, r.VerificationReportEnded,
 		r.FindingFirstSeen.UTC().Format(time.RFC3339), r.FindingLastSeen.UTC().Format(time.RFC3339),
@@ -581,6 +645,20 @@ func (s *Store) MarkVerifiedWithReceipt(ctx context.Context, id, reportID, sourc
 	if reportID == "" {
 		return Item{}, errors.New("verification needs the id of the assessment that no longer reports this finding")
 	}
+	var action VerificationAction
+	actionID := item.VerificationActionID
+	if actionID != "" {
+		a, aerr := s.GetAction(ctx, actionID)
+		if aerr != nil && !errors.Is(aerr, ErrNotFound) {
+			return Item{}, aerr
+		}
+		if aerr == nil {
+			action = a
+			if action.LegacyAmbiguous {
+				return Item{}, errors.New("legacy ambiguous action association requires reconciliation")
+			}
+		}
+	}
 	now := s.now()
 	item.State = StateResolved
 	item.VerifiedReport = reportID
@@ -596,21 +674,14 @@ func (s *Store) MarkVerifiedWithReceipt(ctx context.Context, id, reportID, sourc
 	if scope == "" {
 		scope = string(model.EvidenceScopeFromItem(item.Ecosystem, item.Category))
 	}
-	var action VerificationAction
-	actionID := item.VerificationActionID
-	baseline := ""
-	label := ""
+	baseline := action.BaselineReport
+	label := action.ActionLabel
 	if actionID != "" {
-		if a, aerr := s.GetAction(ctx, actionID); aerr == nil {
-			action = a
-			baseline = a.BaselineReport
-			label = a.ActionLabel
-		}
 		_, _ = s.db.ExecContext(ctx, `UPDATE verification_action_items
-			SET outcome = ?, reason = ?, outcome_report_id = ?, outcome_at = ?
+			SET outcome = ?, reason = ?, outcome_report_id = ?, outcome_at = ?, attempt_id = ?
 			WHERE action_id = ? AND item_id = ?`,
 			OutcomeVerified, "Verified by independent assessment "+reportID, reportID,
-			now.Format(time.RFC3339), actionID, item.ID)
+			now.Format(time.RFC3339), action.AttemptID, actionID, item.ID)
 		tx, terr := s.db.BeginTx(ctx, nil)
 		if terr == nil {
 			_ = s.recomputeActionStateTx(ctx, tx, actionID, now)
@@ -618,7 +689,7 @@ func (s *Store) MarkVerifiedWithReceipt(ctx context.Context, id, reportID, sourc
 		}
 	}
 	receipt := VerificationReceipt{
-		ActionID: action.ID, ItemID: item.ID, Asset: item.Asset,
+		ActionID: action.ID, AttemptID: action.AttemptID, ItemID: item.ID, Asset: item.Asset,
 		VulnerabilityID: item.VulnerabilityID, Product: item.Product,
 		ActionLabel: label, Outcome: OutcomeVerified,
 		Reason:        "Verified by independent assessment " + reportID,
@@ -646,19 +717,21 @@ func firstNonEmptyString(values ...string) string {
 func scanAction(r rowScanner) (VerificationAction, error) {
 	var (
 		a                         VerificationAction
-		restart                   int
+		restart, ambiguous        int
 		created, updated, applied string
-		actx                      sql.NullString
+		attemptID                 string
 	)
 	if err := r.Scan(&a.ID, &a.ActionKey, &a.Asset, &a.Product, &a.Kind, &a.TargetVersion,
 		&a.TargetBuild, &a.KB, &a.PackageName, &a.ActionLabel, &a.PlanJSON, &restart,
-		&a.State, &a.BaselineReport, &a.AppliedBy, &applied, &a.Notes, &created, &updated); err != nil {
+		&a.State, &a.BaselineReport, &a.AppliedBy, &applied, &a.Notes, &created, &updated,
+		&attemptID, &ambiguous); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return VerificationAction{}, ErrNotFound
 		}
 		return VerificationAction{}, err
 	}
-	_ = actx
+	a.AttemptID = strings.TrimSpace(attemptID)
+	a.LegacyAmbiguous = ambiguous != 0
 	a.RestartRequired = restart != 0
 	a.AppliedAt, _ = time.Parse(time.RFC3339, applied)
 	a.CreatedAt, _ = time.Parse(time.RFC3339, created)
@@ -668,7 +741,7 @@ func scanAction(r rowScanner) (VerificationAction, error) {
 
 const actionColumns = `id, action_key, asset, product, kind, target_version, target_build, kb,
 	package_name, action_label, plan_json, restart_required, state, baseline_report_id,
-	applied_by, applied_at, notes, created_at, updated_at`
+	applied_by, applied_at, notes, created_at, updated_at, attempt_id, legacy_ambiguous`
 
 func (s *Store) getActionQ(ctx context.Context, q queryer, id string) (VerificationAction, error) {
 	a, err := scanAction(q.QueryRowContext(ctx, `SELECT `+actionColumns+` FROM remediation_actions WHERE id = ?`, id))
@@ -810,7 +883,7 @@ func (s *Store) ListReceipts(ctx context.Context, f ReceiptFilter) ([]Verificati
 	if f.Offset < 0 {
 		f.Offset = 0
 	}
-	q := `SELECT id, action_id, item_id, asset, vulnerability_id, product, action_label, outcome,
+	q := `SELECT id, action_id, attempt_id, item_id, asset, vulnerability_id, product, action_label, outcome,
 		reason, evidence_scope, reporting_report_id, baseline_report_id, verification_report_id,
 		verification_report_finished, finding_first_seen, finding_last_seen, verified_at, source,
 		actor, created_at FROM verification_receipts WHERE 1=1`
@@ -826,6 +899,10 @@ func (s *Store) ListReceipts(ctx context.Context, f ReceiptFilter) ([]Verificati
 	if f.Action != "" {
 		q += ` AND action_id = ?`
 		args = append(args, f.Action)
+	}
+	if f.Attempt != "" {
+		q += ` AND attempt_id = ?`
+		args = append(args, f.Attempt)
 	}
 	if f.Item != "" {
 		q += ` AND item_id = ?`
@@ -858,7 +935,7 @@ func scanReceipt(r rowScanner) (VerificationReceipt, error) {
 		out                                    VerificationReceipt
 		firstSeen, lastSeen, verified, created string
 	)
-	if err := r.Scan(&out.ID, &out.ActionID, &out.ItemID, &out.Asset, &out.VulnerabilityID,
+	if err := r.Scan(&out.ID, &out.ActionID, &out.AttemptID, &out.ItemID, &out.Asset, &out.VulnerabilityID,
 		&out.Product, &out.ActionLabel, &out.Outcome, &out.Reason, &out.EvidenceScope,
 		&out.ReportingReportID, &out.BaselineReportID, &out.VerificationReportID,
 		&out.VerificationReportEnded, &firstSeen, &lastSeen, &verified, &out.Source,
@@ -874,7 +951,7 @@ func scanReceipt(r rowScanner) (VerificationReceipt, error) {
 
 // GetReceipt returns one receipt by id.
 func (s *Store) GetReceipt(ctx context.Context, id string) (*VerificationReceipt, error) {
-	row := s.db.QueryRowContext(ctx, `SELECT id, action_id, item_id, asset, vulnerability_id, product,
+	row := s.db.QueryRowContext(ctx, `SELECT id, action_id, attempt_id, item_id, asset, vulnerability_id, product,
 		action_label, outcome, reason, evidence_scope, reporting_report_id, baseline_report_id,
 		verification_report_id, verification_report_finished, finding_first_seen, finding_last_seen,
 		verified_at, source, actor, created_at FROM verification_receipts WHERE id = ?`, id)

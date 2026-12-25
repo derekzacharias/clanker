@@ -99,6 +99,8 @@ CREATE TABLE IF NOT EXISTS remediation_host_state (
 );
 CREATE TABLE IF NOT EXISTS remediation_actions (
   id                   TEXT PRIMARY KEY,
+  attempt_id           TEXT NOT NULL DEFAULT '',
+  legacy_ambiguous     INTEGER NOT NULL DEFAULT 0,
   action_key           TEXT NOT NULL DEFAULT '',
   asset                TEXT NOT NULL,
   product              TEXT NOT NULL DEFAULT '',
@@ -121,6 +123,7 @@ CREATE TABLE IF NOT EXISTS remediation_actions (
 CREATE INDEX IF NOT EXISTS idx_remediation_actions_asset ON remediation_actions(asset, updated_at DESC);
 CREATE TABLE IF NOT EXISTS verification_action_items (
   action_id            TEXT NOT NULL,
+  attempt_id           TEXT NOT NULL DEFAULT '',
   item_id              TEXT NOT NULL,
   vulnerability_id     TEXT NOT NULL DEFAULT '',
   outcome              TEXT NOT NULL DEFAULT 'pending',
@@ -134,6 +137,7 @@ CREATE INDEX IF NOT EXISTS idx_verification_action_items_item ON verification_ac
 CREATE TABLE IF NOT EXISTS verification_receipts (
   id                          TEXT PRIMARY KEY,
   action_id                   TEXT NOT NULL DEFAULT '',
+  attempt_id                  TEXT NOT NULL DEFAULT '',
   item_id                     TEXT NOT NULL DEFAULT '',
   asset                       TEXT NOT NULL,
   vulnerability_id            TEXT NOT NULL DEFAULT '',
@@ -171,6 +175,9 @@ INSERT OR IGNORE INTO fix_plan_meta(k, v) VALUES ('version', 0);
 const postMigrationSchema = `
 CREATE INDEX IF NOT EXISTS idx_rem_action ON remediation_items(action_id, state);
 CREATE INDEX IF NOT EXISTS idx_rem_action_key ON remediation_items(action_key, state);
+CREATE INDEX IF NOT EXISTS idx_remediation_actions_attempt ON remediation_actions(attempt_id);
+CREATE INDEX IF NOT EXISTS idx_verification_action_items_attempt ON verification_action_items(attempt_id);
+CREATE INDEX IF NOT EXISTS idx_verification_receipts_attempt ON verification_receipts(attempt_id);
 DROP TRIGGER IF EXISTS trg_fix_plan_items_ins;
 DROP TRIGGER IF EXISTS trg_fix_plan_items_upd;
 DROP TRIGGER IF EXISTS trg_fix_plan_items_del;
@@ -238,6 +245,16 @@ func New(db *sql.DB) (*Store, error) {
 			{"ssh_host", "TEXT NOT NULL DEFAULT ''"},
 			{"ssh_jump", "TEXT NOT NULL DEFAULT ''"},
 			{"runbook_url", "TEXT NOT NULL DEFAULT ''"},
+		},
+		"remediation_actions": {
+			{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
+			{"legacy_ambiguous", "INTEGER NOT NULL DEFAULT 0"},
+		},
+		"verification_action_items": {
+			{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
+		},
+		"verification_receipts": {
+			{"attempt_id", "TEXT NOT NULL DEFAULT ''"},
 		},
 	}
 	for table, cols := range migrations {

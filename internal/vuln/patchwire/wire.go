@@ -14,8 +14,11 @@ const (
 )
 
 // Operation is one authorized, deterministic change for one endpoint.
+// AttemptID identifies the immutable execution attempt; Operation.ID remains
+// the stable operation identifier for API compatibility.
 type Operation struct {
 	ID               string `json:"id"`
+	AttemptID        string `json:"attempt_id,omitempty"`
 	AgentID          string `json:"agent_id"`
 	ActionID         string `json:"action_id,omitempty"`
 	Asset            string `json:"asset"`
@@ -37,6 +40,7 @@ type Operation struct {
 // Result is what the endpoint reports after attempting an operation.
 type Result struct {
 	OperationID       string    `json:"operation_id,omitempty"`
+	AttemptID         string    `json:"attempt_id,omitempty"`
 	TaskID            string    `json:"task_id,omitempty"`
 	Attempt           int       `json:"attempt,omitempty"`
 	Status            string    `json:"status"` // done | failed

@@ -626,6 +626,16 @@ func (s *Server) handlePatchListOperations(w http.ResponseWriter, r *http.Reques
 	writeJSON(w, http.StatusOK, map[string]any{"items": ops, "total": len(ops)})
 }
 
+// handlePatchListAttempts returns the immutable attempt history of an operation.
+func (s *Server) handlePatchListAttempts(w http.ResponseWriter, r *http.Request) {
+	attempts, err := s.patchops.ListAttempts(r.Context(), r.PathValue("id"))
+	if err != nil {
+		patchError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"items": attempts, "total": len(attempts)})
+}
+
 func (s *Server) handlePatchGetOperation(w http.ResponseWriter, r *http.Request) {
 	op, err := s.patchops.GetOperation(r.Context(), r.PathValue("id"))
 	if err != nil {
@@ -793,8 +803,14 @@ func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Oper
 		_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "operation has no remediation action items")
 		return
 	}
+	if op.AttemptID != "" {
+		if att, err := s.patchops.GetAttempt(ctx, op.AttemptID); err == nil && att.LegacyAmbiguous {
+			_ = s.patchops.MarkVerificationLinkFailed(ctx, op.ID, "legacy ambiguous attempt association requires reconciliation")
+			return
+		}
+	}
 	req := remediate.ActionApply{
-		ActionID: op.ActionID, ActionKey: op.ActionKey, Asset: op.Asset,
+		ActionID: op.ActionID, AttemptID: op.AttemptID, ActionKey: op.ActionKey, Asset: op.Asset,
 		Product: "", Kind: op.Kind, TargetVersion: op.TargetVersion, TargetBuild: op.TargetBuild,
 		KB: op.KB, PackageName: op.PackageName, ActionLabel: op.ActionLabel,
 		PlanJSON: op.PlanJSON, RestartRequired: op.RestartRequired,

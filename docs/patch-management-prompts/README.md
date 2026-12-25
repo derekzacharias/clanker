@@ -109,5 +109,6 @@ This section is updated as work packages are implemented on branch `feat/patch-m
 | Prompt | Status | Evidence / notes |
 | --- | --- | --- |
 | [00](./00-baseline.md) | Completed | [Baseline note](../../docs/quality/patch-management-baseline-2026-12-25.md): gates recorded, #28–#37 baseline probes reproduced red, dependency/migration inventory and disposable validation plan. No feature code or production target changed. |
+| [01](./01-attempt-identity.md) | Completed | Immutable `patch_attempts` identity/authorization snapshot, additive legacy migration with ambiguous-association guards, attempt-scoped remediation actions/receipts, result/wire validation, and attempt history API. Invariants: [patch-management-attempt-identity.md](../../docs/patch-management-attempt-identity.md). Tests: `TestReviewActionReuse`, result/retry identity tests, legacy migration/idempotency, attempt-scoped receipt history; Go suite + targeted race + web lint/build passed (see commit/handoff). |
 
 [Back to prioritized improvement backlog](../../CLANKER_IMPROVEMENT_BACKLOG.md#deepseek-implementation-prompts)

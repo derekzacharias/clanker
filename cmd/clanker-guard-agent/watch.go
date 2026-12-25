@@ -378,6 +378,7 @@ func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, confi
 	}
 	op := *task.Patch
 	result.OperationID = op.ID
+	result.AttemptID = op.AttemptID
 	agent.AppendLog("task %s: starting managed operation %s (%s %s)", task.ID, op.ID, op.Kind, op.Manager)
 	pulseCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -399,7 +400,7 @@ func runPatchTask(ctx context.Context, cfg agent.Config, task *agent.Task, confi
 		}
 	}()
 	res := agent.RunPatchOperation(ctx, op, agent.PatchOptions{})
-	res.OperationID, res.TaskID, res.Attempt = op.ID, task.ID, task.Attempts
+	res.OperationID, res.AttemptID, res.TaskID, res.Attempt = op.ID, op.AttemptID, task.ID, task.Attempts
 	if res.CompletedAt.IsZero() {
 		res.CompletedAt = time.Now().UTC()
 	}

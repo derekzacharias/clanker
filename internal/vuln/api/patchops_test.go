@@ -46,6 +46,7 @@ type claimedTask struct {
 	Attempt int    `json:"attempts"`
 	Patch   *struct {
 		ID              string `json:"id"`
+		AttemptID       string `json:"attempt_id"`
 		Manager         string `json:"manager"`
 		PackageName     string `json:"package_name"`
 		Target          string `json:"target_version"`

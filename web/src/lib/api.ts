@@ -1446,6 +1446,8 @@ export const api = {
     request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
   patchOperations: (asset?: string) => request<{ items: PatchOperation[]; total: number }>(`/api/patch/operations${qs({ asset })}`),
   patchOperation: (id: string) => request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}`),
+  patchOperationAttempts: (id: string) =>
+    request<{ items: PatchAttempt[]; total: number }>(`/api/patch/operations/${encodeURIComponent(id)}/attempts`),
   requestManagedOperation: (actionId: string) =>
     request<{ operation: PatchOperation }>(`/api/fix-verify/actions/${encodeURIComponent(actionId)}/operations`, {
       method: "POST",
@@ -2249,6 +2251,7 @@ export interface FixActionDetail {
 export interface VerificationReceipt {
   id: string;
   action_id?: string;
+  attempt_id?: string;
   item_id?: string;
   asset: string;
   vulnerability_id: string;
@@ -2342,8 +2345,54 @@ export interface PatchResult {
   completed_at?: string;
 }
 
+export interface PatchAttempt {
+  id: string;
+  operation_id: string;
+  attempt_no: number;
+  action_id?: string;
+  action_label?: string;
+  asset: string;
+  agent_id: string;
+  platform: string;
+  kind: string;
+  manager: string;
+  package_name?: string;
+  installed_version?: string;
+  target_version?: string;
+  target_build?: string;
+  kb?: string;
+  previous_version?: string;
+  restart_required: boolean;
+  allow_reboot: boolean;
+  approved_by?: string;
+  approved_at?: string;
+  window_start?: string;
+  window_end?: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  state: string;
+  task_id?: string;
+  task_attempt?: number;
+  scan_task_id?: string;
+  result?: PatchResult;
+  before_version?: string;
+  after_version?: string;
+  before_build?: string;
+  after_build?: string;
+  already_applied?: boolean;
+  restart_pending?: boolean;
+  outcome_at?: string;
+  original_attempt_id?: string;
+  legacy?: boolean;
+  legacy_ambiguous?: boolean;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PatchOperation {
   id: string;
+  attempt_id?: string;
   action_id?: string;
   action_label?: string;
   asset: string;

@@ -271,3 +271,14 @@ func TestWindowsRollbackRemovesKB(t *testing.T) {
 		t.Fatalf("wusa rollback not invoked: %+v", f.calls)
 	}
 }
+
+func TestPatchResultCarriesAttemptID(t *testing.T) {
+	op := patchwire.Operation{
+		ID: "POP-ATT", AttemptID: "PAT-ATT", AgentID: "AGT-1", Asset: "web01", Platform: "debian",
+		Kind: patchwire.KindPackageUpgrade, Manager: "unsupported", PackageName: "openssl",
+	}
+	res := RunPatchOperation(context.Background(), op, PatchOptions{})
+	if res.OperationID != "POP-ATT" || res.AttemptID != "PAT-ATT" {
+		t.Fatalf("result identity = %+v, want operation POP-ATT attempt PAT-ATT", res)
+	}
+}

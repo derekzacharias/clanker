@@ -9,6 +9,7 @@ package patchops
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -65,6 +66,7 @@ const (
 const schema = `
 CREATE TABLE IF NOT EXISTS patch_operations (
   id                     TEXT PRIMARY KEY,
+  attempt_id             TEXT NOT NULL DEFAULT '',
   action_id              TEXT NOT NULL DEFAULT '',
   action_key             TEXT NOT NULL DEFAULT '',
   action_label           TEXT NOT NULL DEFAULT '',
@@ -130,6 +132,57 @@ CREATE TABLE IF NOT EXISTS patch_campaign_items (
   PRIMARY KEY (campaign_id, operation_id)
 );
 CREATE INDEX IF NOT EXISTS idx_patch_campaign_items_batch ON patch_campaign_items(campaign_id, batch, position);
+CREATE TABLE IF NOT EXISTS patch_attempts (
+  id                     TEXT PRIMARY KEY,
+  operation_id           TEXT NOT NULL,
+  attempt_no             INTEGER NOT NULL DEFAULT 1,
+  action_id              TEXT NOT NULL DEFAULT '',
+  action_key             TEXT NOT NULL DEFAULT '',
+  action_label           TEXT NOT NULL DEFAULT '',
+  asset                  TEXT NOT NULL,
+  agent_id               TEXT NOT NULL,
+  platform               TEXT NOT NULL DEFAULT '',
+  kind                   TEXT NOT NULL DEFAULT '',
+  manager                TEXT NOT NULL DEFAULT '',
+  package_name           TEXT NOT NULL DEFAULT '',
+  installed_version      TEXT NOT NULL DEFAULT '',
+  target_version         TEXT NOT NULL DEFAULT '',
+  target_build           TEXT NOT NULL DEFAULT '',
+  kb                     TEXT NOT NULL DEFAULT '',
+  previous_version       TEXT NOT NULL DEFAULT '',
+  restart_required       INTEGER NOT NULL DEFAULT 0,
+  allow_reboot           INTEGER NOT NULL DEFAULT 0,
+  item_ids_json          TEXT NOT NULL DEFAULT '[]',
+  plan_json              TEXT NOT NULL DEFAULT '{}',
+  approved_by            TEXT NOT NULL DEFAULT '',
+  approved_at            TEXT,
+  window_start           TEXT,
+  window_end             TEXT,
+  scheduled_for          TEXT,
+  reboot_policy          TEXT NOT NULL DEFAULT 'manual',
+  state                  TEXT NOT NULL DEFAULT 'awaiting_approval',
+  task_id                TEXT NOT NULL DEFAULT '',
+  task_attempt           INTEGER NOT NULL DEFAULT 0,
+  scan_task_id           TEXT NOT NULL DEFAULT '',
+  result_json            TEXT NOT NULL DEFAULT '',
+  before_version         TEXT NOT NULL DEFAULT '',
+  after_version          TEXT NOT NULL DEFAULT '',
+  before_build           TEXT NOT NULL DEFAULT '',
+  after_build            TEXT NOT NULL DEFAULT '',
+  already_applied        INTEGER NOT NULL DEFAULT 0,
+  restart_pending        INTEGER NOT NULL DEFAULT 0,
+  outcome_at             TEXT,
+  original_attempt_id    TEXT NOT NULL DEFAULT '',
+  legacy                 INTEGER NOT NULL DEFAULT 0,
+  legacy_ambiguous       INTEGER NOT NULL DEFAULT 0,
+  note                   TEXT NOT NULL DEFAULT '',
+  created_at             TEXT NOT NULL,
+  updated_at             TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_patch_attempts_operation ON patch_attempts(operation_id, attempt_no);
+CREATE INDEX IF NOT EXISTS idx_patch_attempts_action ON patch_attempts(action_id, attempt_no);
+CREATE INDEX IF NOT EXISTS idx_patch_attempts_task ON patch_attempts(task_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_patch_attempts_operation_no ON patch_attempts(operation_id, attempt_no);
 `
 
 // Store is the durable patch operations store.
@@ -150,7 +203,40 @@ func New(db *sql.DB) (*Store, error) {
 	if _, err := db.Exec(schema); err != nil {
 		return nil, fmt.Errorf("initialise patch operations tables: %w", err)
 	}
+	if err := ensureColumn(db, "patch_operations", "attempt_id", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return nil, fmt.Errorf("migrate patch operations schema: %w", err)
+	}
+	if err := migrateLegacyAttempts(context.Background(), db); err != nil {
+		return nil, fmt.Errorf("migrate legacy patch attempts: %w", err)
+	}
 	return &Store{db: db, now: func() time.Time { return time.Now().UTC() }}, nil
+}
+
+// ensureColumn adds a column to an existing table when missing.
+func ensureColumn(db *sql.DB, table, column, ddl string) error {
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			return err
+		}
+		if name == column {
+			return nil
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows.Close()
+	_, err = db.Exec(fmt.Sprintf("ALTER TABLE %s ADD COLUMN %s %s", table, column, ddl))
+	if err != nil && strings.Contains(err.Error(), "duplicate column name") {
+		return nil
+	}
+	return err
 }
 
 // SetClock is for tests.
@@ -193,8 +279,62 @@ type Operation struct {
 	ItemIDs             []string          `json:"item_ids,omitempty"`
 	Result              *patchwire.Result `json:"result,omitempty"`
 	OriginalOperationID string            `json:"original_operation_id,omitempty"`
+	AttemptID           string            `json:"attempt_id,omitempty"`
 	CreatedAt           time.Time         `json:"created_at"`
 	UpdatedAt           time.Time         `json:"updated_at"`
+}
+
+// Attempt is one immutable execution attempt under an operation. Its endpoint,
+// target, baseline, scope and approval are frozen at creation/approval; only
+// activity fields for this attempt (state, task binding, result, observed
+// versions and outcome time) change during its lifecycle. A retry or rollback
+// creates a new attempt rather than rewriting history.
+type Attempt struct {
+	ID                string            `json:"id"`
+	OperationID       string            `json:"operation_id"`
+	AttemptNo         int               `json:"attempt_no"`
+	ActionID          string            `json:"action_id,omitempty"`
+	ActionKey         string            `json:"-"`
+	ActionLabel       string            `json:"action_label,omitempty"`
+	Asset             string            `json:"asset"`
+	AgentID           string            `json:"agent_id"`
+	Platform          string            `json:"platform"`
+	Kind              string            `json:"kind"`
+	Manager           string            `json:"manager"`
+	PackageName       string            `json:"package_name,omitempty"`
+	InstalledVersion  string            `json:"installed_version,omitempty"`
+	TargetVersion     string            `json:"target_version,omitempty"`
+	TargetBuild       string            `json:"target_build,omitempty"`
+	KB                string            `json:"kb,omitempty"`
+	PreviousVersion   string            `json:"previous_version,omitempty"`
+	RestartRequired   bool              `json:"restart_required"`
+	AllowReboot       bool              `json:"allow_reboot"`
+	ItemIDs           []string          `json:"item_ids,omitempty"`
+	PlanJSON          string            `json:"plan_json,omitempty"`
+	ApprovedBy        string            `json:"approved_by,omitempty"`
+	ApprovedAt        *time.Time        `json:"approved_at,omitempty"`
+	WindowStart       *time.Time        `json:"window_start,omitempty"`
+	WindowEnd         *time.Time        `json:"window_end,omitempty"`
+	ScheduledFor      *time.Time        `json:"scheduled_for,omitempty"`
+	RebootPolicy      string            `json:"reboot_policy"`
+	State             string            `json:"state"`
+	TaskID            string            `json:"task_id,omitempty"`
+	TaskAttempt       int               `json:"task_attempt,omitempty"`
+	ScanTaskID        string            `json:"scan_task_id,omitempty"`
+	Result            *patchwire.Result `json:"result,omitempty"`
+	BeforeVersion     string            `json:"before_version,omitempty"`
+	AfterVersion      string            `json:"after_version,omitempty"`
+	BeforeBuild       string            `json:"before_build,omitempty"`
+	AfterBuild        string            `json:"after_build,omitempty"`
+	AlreadyApplied    bool              `json:"already_applied,omitempty"`
+	RestartPending    bool              `json:"restart_pending,omitempty"`
+	OutcomeAt         *time.Time        `json:"outcome_at,omitempty"`
+	OriginalAttemptID string            `json:"original_attempt_id,omitempty"`
+	Legacy            bool              `json:"legacy,omitempty"`
+	LegacyAmbiguous   bool              `json:"legacy_ambiguous,omitempty"`
+	Note              string            `json:"note,omitempty"`
+	CreatedAt         time.Time         `json:"created_at"`
+	UpdatedAt         time.Time         `json:"updated_at"`
 }
 
 // OperationRequest is the data required to request a managed operation.
@@ -314,7 +454,7 @@ const opColumns = `id, action_id, action_key, action_label, asset, agent_id, pla
 	package_name, installed_version, target_version, target_build, kb, previous_version,
 	restart_required, allow_reboot, state, requested_by, requested_at, approved_by, approved_at,
 	window_start, window_end, scheduled_for, reboot_policy, campaign_id, task_id, scan_task_id,
-	attempts, note, plan_json, item_ids_json, result_json, original_operation_id, created_at, updated_at`
+	attempts, note, plan_json, item_ids_json, result_json, original_operation_id, created_at, updated_at, attempt_id`
 
 func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 	var (
@@ -323,13 +463,14 @@ func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 		requested, approved, winStart, winEnd, sched  string
 		approvedAt, winStartT, winEndT, schedT        sql.NullString
 		plan, itemsJSON, resultJSON, created, updated string
+		attemptID                                     string
 	)
 	if err := r.Scan(&op.ID, &op.ActionID, &op.ActionKey, &op.ActionLabel, &op.Asset, &op.AgentID,
 		&op.Platform, &op.Kind, &op.Manager, &op.PackageName, &op.InstalledVersion,
 		&op.TargetVersion, &op.TargetBuild, &op.KB, &op.PreviousVersion, &restart, &allow,
 		&op.State, &op.RequestedBy, &requested, &op.ApprovedBy, &approvedAt, &winStartT, &winEndT,
 		&schedT, &op.RebootPolicy, &op.CampaignID, &op.TaskID, &op.ScanTaskID, &op.Attempts,
-		&op.Note, &plan, &itemsJSON, &resultJSON, &op.OriginalOperationID, &created, &updated); err != nil {
+		&op.Note, &plan, &itemsJSON, &resultJSON, &op.OriginalOperationID, &created, &updated, &attemptID); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return Operation{}, ErrNotFound
 		}
@@ -356,6 +497,7 @@ func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 	if schedT.Valid {
 		op.ScheduledFor = parseTimePtr(schedT.String)
 	}
+	op.AttemptID = strings.TrimSpace(attemptID)
 	op.PlanJSON = plan
 	if itemsJSON != "" {
 		_ = json.Unmarshal([]byte(itemsJSON), &op.ItemIDs)
@@ -371,6 +513,103 @@ func scanOperation(r interface{ Scan(dest ...any) error }) (Operation, error) {
 
 func (s *Store) getOperationQ(ctx context.Context, q queryer, id string) (Operation, error) {
 	return scanOperation(q.QueryRowContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE id = ?`, id))
+}
+
+const attemptColumns = `id, operation_id, attempt_no, action_id, action_key, action_label, asset, agent_id,
+	platform, kind, manager, package_name, installed_version, target_version, target_build, kb,
+	previous_version, restart_required, allow_reboot, item_ids_json, plan_json, approved_by, approved_at,
+	window_start, window_end, scheduled_for, reboot_policy, state, task_id, task_attempt, scan_task_id,
+	result_json, before_version, after_version, before_build, after_build, already_applied,
+	restart_pending, outcome_at, original_attempt_id, legacy, legacy_ambiguous, note, created_at, updated_at`
+
+func scanAttempt(r interface{ Scan(dest ...any) error }) (Attempt, error) {
+	var (
+		a                                                 Attempt
+		restart, allow, already, restartPending, leg, amb int
+		itemsJSON, resultJSON, note                       string
+		requested, created, updated, approved, winStart   sql.NullString
+		winEnd, sched, outcome                            sql.NullString
+	)
+	if err := r.Scan(&a.ID, &a.OperationID, &a.AttemptNo, &a.ActionID, &a.ActionKey, &a.ActionLabel,
+		&a.Asset, &a.AgentID, &a.Platform, &a.Kind, &a.Manager, &a.PackageName, &a.InstalledVersion,
+		&a.TargetVersion, &a.TargetBuild, &a.KB, &a.PreviousVersion, &restart, &allow, &itemsJSON,
+		&a.PlanJSON, &a.ApprovedBy, &approved, &winStart, &winEnd, &sched, &a.RebootPolicy, &a.State,
+		&a.TaskID, &a.TaskAttempt, &a.ScanTaskID, &resultJSON, &a.BeforeVersion, &a.AfterVersion,
+		&a.BeforeBuild, &a.AfterBuild, &already, &restartPending, &outcome, &a.OriginalAttemptID,
+		&leg, &amb, &note, &created, &updated); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Attempt{}, ErrNotFound
+		}
+		return Attempt{}, err
+	}
+	_ = requested
+	a.RestartRequired = restart != 0
+	a.AllowReboot = allow != 0
+	a.AlreadyApplied = already != 0
+	a.RestartPending = restartPending != 0
+	a.Legacy = leg != 0
+	a.LegacyAmbiguous = amb != 0
+	a.Note = note
+	a.CreatedAt, _ = time.Parse(time.RFC3339, created.String)
+	a.UpdatedAt, _ = time.Parse(time.RFC3339, updated.String)
+	if approved.Valid {
+		a.ApprovedAt = parseTimePtr(approved.String)
+	}
+	if winStart.Valid {
+		a.WindowStart = parseTimePtr(winStart.String)
+	}
+	if winEnd.Valid {
+		a.WindowEnd = parseTimePtr(winEnd.String)
+	}
+	if sched.Valid {
+		a.ScheduledFor = parseTimePtr(sched.String)
+	}
+	if outcome.Valid {
+		a.OutcomeAt = parseTimePtr(outcome.String)
+	}
+	if itemsJSON != "" {
+		_ = json.Unmarshal([]byte(itemsJSON), &a.ItemIDs)
+	}
+	if resultJSON != "" {
+		var res patchwire.Result
+		if json.Unmarshal([]byte(resultJSON), &res) == nil {
+			a.Result = &res
+		}
+	}
+	return a, nil
+}
+
+func (s *Store) getAttemptQ(ctx context.Context, q queryer, id string) (Attempt, error) {
+	return scanAttempt(q.QueryRowContext(ctx, `SELECT `+attemptColumns+` FROM patch_attempts WHERE id = ?`, strings.TrimSpace(id)))
+}
+
+// GetAttempt returns one immutable attempt record.
+func (s *Store) GetAttempt(ctx context.Context, id string) (Attempt, error) {
+	return s.getAttemptQ(ctx, s.db, id)
+}
+
+// ListAttempts returns every attempt for an operation, oldest first.
+func (s *Store) ListAttempts(ctx context.Context, operationID string) ([]Attempt, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+attemptColumns+` FROM patch_attempts
+		WHERE operation_id = ? ORDER BY attempt_no, created_at, id`, strings.TrimSpace(operationID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Attempt{}
+	for rows.Next() {
+		a, err := scanAttempt(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+func legacyAttemptID(operationID string) string {
+	sum := sha256.Sum256([]byte("legacy-attempt\x00" + operationID))
+	return "PAT-LEGACY-" + hex.EncodeToString(sum[:8])
 }
 
 // RequestOperation records an administrator's request for a managed operation.
@@ -389,6 +628,10 @@ func (s *Store) RequestOperation(ctx context.Context, req OperationRequest) (Ope
 		return Operation{}, fmt.Errorf("managed execution is not supported for manager %q", req.Manager)
 	}
 	id, err := randomID("POP-")
+	if err != nil {
+		return Operation{}, err
+	}
+	attemptID, err := randomID("PAT-")
 	if err != nil {
 		return Operation{}, err
 	}
@@ -416,14 +659,25 @@ func (s *Store) RequestOperation(ctx context.Context, req OperationRequest) (Ope
 		return Operation{}, ErrOperationExists
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_operations
-		(id, action_id, action_key, action_label, asset, agent_id, platform, kind, manager,
+		(id, attempt_id, action_id, action_key, action_label, asset, agent_id, platform, kind, manager,
 		 package_name, installed_version, target_version, target_build, kb, restart_required,
 		 state, requested_by, requested_at, reboot_policy, plan_json, item_ids_json, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, req.ActionID, req.ActionKey, req.ActionLabel, req.Asset, req.AgentID, req.Platform,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, attemptID, req.ActionID, req.ActionKey, req.ActionLabel, req.Asset, req.AgentID, req.Platform,
 		req.Kind, req.Manager, req.PackageName, req.InstalledVersion, req.TargetVersion,
 		req.TargetBuild, req.KB, boolInt(req.RestartRequired), StateAwaitingApproval,
 		req.RequestedBy, nowS, "manual", req.PlanJSON, string(itemsJSON), nowS, nowS); err != nil {
+		return Operation{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_attempts
+		(id, operation_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform,
+		 kind, manager, package_name, installed_version, target_version, target_build, kb, previous_version,
+		 restart_required, allow_reboot, item_ids_json, plan_json, reboot_policy, state, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		attemptID, id, 1, req.ActionID, req.ActionKey, req.ActionLabel, req.Asset, req.AgentID, req.Platform,
+		req.Kind, req.Manager, req.PackageName, req.InstalledVersion, req.TargetVersion, req.TargetBuild,
+		req.KB, "", boolInt(req.RestartRequired), 0, string(itemsJSON), req.PlanJSON, "manual",
+		StateAwaitingApproval, nowS, nowS); err != nil {
 		return Operation{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -539,6 +793,16 @@ func (s *Store) ApproveOperation(ctx context.Context, id string, approval Approv
 	if n, _ := res.RowsAffected(); n != 1 {
 		return Operation{}, ErrOperationNotApproved
 	}
+	if op.AttemptID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, approved_by = ?, approved_at = ?,
+			window_start = ?, window_end = ?, scheduled_for = ?, reboot_policy = ?, allow_reboot = ?, updated_at = ?
+			WHERE id = ? AND operation_id = ? AND state = ?`,
+			StateApproved, strings.TrimSpace(approval.Actor), nowS, start.Format(time.RFC3339),
+			end.Format(time.RFC3339), fmtTimePtr(scheduled), policy, boolInt(policy == "automatic"), nowS,
+			op.AttemptID, id, StateAwaitingApproval); err != nil {
+			return Operation{}, err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return Operation{}, err
 	}
@@ -642,6 +906,16 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 			end.Format(time.RFC3339), fmtTimePtr(scheduled), policy, boolInt(policy == "automatic"),
 			campaignID, nowS, id, StateAwaitingApproval); err != nil {
 			return Campaign{}, err
+		}
+		if op.AttemptID != "" {
+			if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, approved_by = ?, approved_at = ?,
+				window_start = ?, window_end = ?, scheduled_for = ?, reboot_policy = ?, allow_reboot = ?, updated_at = ?
+				WHERE id = ? AND operation_id = ? AND state = ?`,
+				StateApproved, strings.TrimSpace(req.CreatedBy), nowS, start.Format(time.RFC3339),
+				end.Format(time.RFC3339), fmtTimePtr(scheduled), policy, boolInt(policy == "automatic"),
+				nowS, op.AttemptID, id, StateAwaitingApproval); err != nil {
+				return Campaign{}, err
+			}
 		}
 		b := batchOf[id]
 		if _, err := tx.ExecContext(ctx, `INSERT INTO patch_campaign_items
@@ -766,8 +1040,14 @@ func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID s
 }
 
 func markOperationFailedTx(ctx context.Context, q queryer, id, note string, now time.Time) error {
-	_, err := q.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ? WHERE id = ?`,
-		StateFailed, truncate(note, 500), now.Format(time.RFC3339), id)
+	nowS := now.Format(time.RFC3339)
+	truncated := truncate(note, 500)
+	if _, err := q.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ? WHERE id = ?`,
+		StateFailed, truncated, nowS, id); err != nil {
+		return err
+	}
+	_, err := q.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+		WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`, StateFailed, truncated, nowS, id)
 	return err
 }
 
@@ -831,6 +1111,12 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 		taskID, op.AgentID, fleet.TaskPatch, fleet.TaskQueued, nowS); err != nil {
 		return nil, err
 	}
+	if op.AttemptID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, task_id = ?, updated_at = ?
+			WHERE id = ? AND operation_id = ?`, StateQueued, taskID, nowS, op.AttemptID, op.ID); err != nil {
+			return nil, err
+		}
+	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
 		VALUES (?,?,?,?,?,?)`, op.AgentID, nowS, fleet.StateIdle, "patch", 0,
 		"managed patch queued: "+truncate(op.ActionLabel, 160)); err != nil {
@@ -891,6 +1177,12 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 		if !now.Before(c.WindowEnd) {
 			if _, err := tx.ExecContext(ctx, `UPDATE patch_campaigns SET state = ?, note = ?, updated_at = ? WHERE id = ?`,
 				CampaignStopped, "maintenance window expired", now.Format(time.RFC3339), c.ID); err != nil {
+				return nil, err
+			}
+			if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+				WHERE state = ? AND operation_id IN (SELECT id FROM patch_operations WHERE campaign_id = ? AND state = ?)`,
+				StateCanceled, "campaign maintenance window expired", now.Format(time.RFC3339),
+				StateApproved, c.ID, StateApproved); err != nil {
 				return nil, err
 			}
 			if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
@@ -972,6 +1264,11 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 				for _, later := range batches[bi:] {
 					for _, it := range byBatch[later] {
 						if it.state == StateApproved {
+							if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+								WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?) AND state = ?`,
+								StateCanceled, "campaign stopped: previous batch failed", now.Format(time.RFC3339), it.id, StateApproved); err != nil {
+								return nil, err
+							}
 							if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ? WHERE id = ? AND state = ?`,
 								StateCanceled, "campaign stopped: previous batch failed", now.Format(time.RFC3339), it.id, StateApproved); err != nil {
 								return nil, err
@@ -1090,7 +1387,7 @@ func (s *Store) OperationForTask(ctx context.Context, taskID string) (*Operation
 // Wire converts the stored operation to the narrow agent payload.
 func (op Operation) Wire() patchwire.Operation {
 	return patchwire.Operation{
-		ID: op.ID, AgentID: op.AgentID, ActionID: op.ActionID, Asset: op.Asset,
+		ID: op.ID, AttemptID: op.AttemptID, AgentID: op.AgentID, ActionID: op.ActionID, Asset: op.Asset,
 		Platform: op.Platform, Kind: op.Kind, Manager: op.Manager,
 		PackageName: op.PackageName, InstalledVersion: op.InstalledVersion,
 		TargetVersion: op.TargetVersion, TargetBuild: op.TargetBuild, KB: op.KB,
@@ -1100,11 +1397,35 @@ func (op Operation) Wire() patchwire.Operation {
 	}
 }
 
-// MarkRunning records that an agent claimed a queued patch task.
+// MarkRunning records that an agent claimed a queued patch task and binds the
+// claim attempt to the current immutable patch attempt.
 func (s *Store) MarkRunning(ctx context.Context, taskID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE patch_operations SET state = ?, updated_at = ? WHERE task_id = ? AND state = ?`,
-		StateRunning, s.now().Format(time.RFC3339), strings.TrimSpace(taskID), StateQueued)
-	return err
+	taskID = strings.TrimSpace(taskID)
+	nowS := s.now().Format(time.RFC3339)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var opID, attemptID string
+	if err := tx.QueryRowContext(ctx, `SELECT id, attempt_id FROM patch_operations WHERE task_id = ?`, taskID).Scan(&opID, &attemptID); err != nil {
+		return err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, updated_at = ? WHERE id = ? AND state = ?`,
+		StateRunning, nowS, opID, StateQueued)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 1 && attemptID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, task_attempt = (SELECT attempts FROM agent_tasks WHERE id = ?), updated_at = ?
+			WHERE id = ? AND operation_id = ? AND task_id = ?`,
+			StateRunning, taskID, nowS, attemptID, opID, taskID); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 // CompleteOperation records an agent's patch result atomically with the task
@@ -1137,13 +1458,22 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if taskAgent != agentID || taskKind != fleet.TaskPatch {
 		return Operation{}, false, ErrTaskStale
 	}
+	op, oerr := scanOperation(tx.QueryRowContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE task_id = ?`, taskID))
+	if errors.Is(oerr, sql.ErrNoRows) {
+		return Operation{}, false, ErrTaskStale
+	}
+	if oerr != nil {
+		return Operation{}, false, oerr
+	}
+	if result.OperationID != "" && result.OperationID != op.ID {
+		return Operation{}, false, ErrTaskStale
+	}
+	if result.AttemptID != "" && result.AttemptID != op.AttemptID {
+		return Operation{}, false, ErrTaskStale
+	}
 	if taskStatus == fleet.TaskDone || taskStatus == fleet.TaskFailed {
 		if taskAttempts != attempt {
 			return Operation{}, false, ErrTaskStale
-		}
-		op, oerr := scanOperation(tx.QueryRowContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE task_id = ?`, taskID))
-		if oerr != nil {
-			return Operation{}, false, oerr
 		}
 		return op, true, nil
 	}
@@ -1176,10 +1506,6 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if n, _ := res.RowsAffected(); n != 1 {
 		return Operation{}, false, ErrTaskStale
 	}
-	op, err := scanOperation(tx.QueryRowContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE task_id = ?`, taskID))
-	if err != nil {
-		return Operation{}, false, err
-	}
 	resultJSON, _ := json.Marshal(result)
 	state := StateFailed
 	noteText := result.Note
@@ -1189,6 +1515,11 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 			if op.OriginalOperationID != "" {
 				if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
 					WHERE id = ?`, StateRolledBack, "rolled back by operation "+op.ID, nowS, op.OriginalOperationID); err != nil {
+					return Operation{}, false, err
+				}
+				if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+					WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?) AND state <> ?`,
+					StateRolledBack, "rolled back by operation "+op.ID, nowS, op.OriginalOperationID, StateRolledBack); err != nil {
 					return Operation{}, false, err
 				}
 			}
@@ -1202,6 +1533,20 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 	if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, result_json = ?, attempts = ?, updated_at = ?
 		WHERE id = ?`, state, truncate(noteText, 500), string(resultJSON), taskAttempts, nowS, op.ID); err != nil {
 		return Operation{}, false, err
+	}
+	outcomeS := nowS
+	if !result.CompletedAt.IsZero() {
+		outcomeS = result.CompletedAt.UTC().Format(time.RFC3339)
+	}
+	if op.AttemptID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, result_json = ?, task_attempt = ?,
+			before_version = ?, after_version = ?, before_build = ?, after_build = ?, already_applied = ?, restart_pending = ?,
+			outcome_at = ?, updated_at = ? WHERE id = ? AND operation_id = ?`,
+			state, truncate(noteText, 500), string(resultJSON), taskAttempts, result.BeforeVersion, result.AfterVersion,
+			result.BeforeBuild, result.AfterBuild, boolInt(result.AlreadyApplied), boolInt(result.RestartPending),
+			outcomeS, nowS, op.AttemptID, op.ID); err != nil {
+			return Operation{}, false, err
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO agent_events (agent_id, at, state, phase, percent, message)
 		VALUES (?,?,?,?,?,?)`, agentID, nowS, fleet.StateIdle, "patch", 100,
@@ -1220,20 +1565,37 @@ func (s *Store) CompleteOperation(ctx context.Context, agentID, taskID string, a
 
 // MarkVerificationPending links a successful install to its verification scan.
 func (s *Store) MarkVerificationPending(ctx context.Context, id, scanTaskID string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE patch_operations SET state = ?, scan_task_id = ?, updated_at = ?
+	id = strings.TrimSpace(id)
+	scanTaskID = strings.TrimSpace(scanTaskID)
+	nowS := s.now().Format(time.RFC3339)
+	res, err := s.db.ExecContext(ctx, `UPDATE patch_operations SET state = ?, scan_task_id = ?, updated_at = ?
 		WHERE id = ? AND state IN (?,?,?)`,
-		StateVerificationPending, strings.TrimSpace(scanTaskID), s.now().Format(time.RFC3339),
-		strings.TrimSpace(id), StateApplied, StateVerificationPending, StateVerified)
-	return err
+		StateVerificationPending, scanTaskID, nowS, id, StateApplied, StateVerificationPending, StateVerified)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n > 0 {
+		if _, err := s.db.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, scan_task_id = ?, updated_at = ?
+			WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`, StateVerificationPending, scanTaskID, nowS, id); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // MarkVerificationLinkFailed records that the package operation succeeded but
 // the server could not open a verification expectation. It is never silently
 // treated as resolved.
 func (s *Store) MarkVerificationLinkFailed(ctx context.Context, id, reason string) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
-		WHERE id = ?`, StateFailed, truncate("installed but verification linkage failed: "+reason, 500),
-		s.now().Format(time.RFC3339), strings.TrimSpace(id))
+	id = strings.TrimSpace(id)
+	nowS := s.now().Format(time.RFC3339)
+	note := truncate("installed but verification linkage failed: "+reason, 500)
+	if _, err := s.db.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
+		WHERE id = ?`, StateFailed, note, nowS, id); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+		WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`, StateFailed, note, nowS, id)
 	return err
 }
 
@@ -1246,19 +1608,21 @@ func (s *Store) SyncActionStates(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.QueryContext(ctx, `SELECT o.id, o.state, a.state FROM patch_operations o
-		JOIN remediation_actions a ON a.id = o.action_id
-		WHERE o.action_id <> '' AND o.state IN (?,?,?,?,?,?)`,
+	rows, err := tx.QueryContext(ctx, `SELECT o.id, o.attempt_id, o.state, a.state FROM patch_operations o
+		JOIN patch_attempts pa ON pa.id = o.attempt_id AND pa.operation_id = o.id
+		JOIN remediation_actions a ON a.attempt_id = o.attempt_id AND a.attempt_id <> ''
+		WHERE o.attempt_id <> '' AND pa.legacy_ambiguous = 0 AND a.legacy_ambiguous = 0
+		AND o.state IN (?,?,?,?,?,?)`,
 		StateApplied, StateVerificationPending, StateVerified, StatePartiallyVerified,
 		StateStillPresent, StateInconclusive)
 	if err != nil {
 		return 0, err
 	}
-	type pair struct{ id, opState, actionState string }
+	type pair struct{ id, attemptID, opState, actionState string }
 	var work []pair
 	for rows.Next() {
 		var p pair
-		if err := rows.Scan(&p.id, &p.opState, &p.actionState); err != nil {
+		if err := rows.Scan(&p.id, &p.attemptID, &p.opState, &p.actionState); err != nil {
 			rows.Close()
 			return 0, err
 		}
@@ -1288,7 +1652,16 @@ func (s *Store) SyncActionStates(ctx context.Context) (int, error) {
 		if next == "" || next == p.opState {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, updated_at = ? WHERE id = ?`, next, nowS, p.id); err != nil {
+		res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, updated_at = ?
+			WHERE id = ? AND attempt_id = ? AND state = ?`, next, nowS, p.id, p.attemptID, p.opState)
+		if err != nil {
+			return 0, err
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, updated_at = ?
+			WHERE id = ? AND operation_id = ?`, next, nowS, p.attemptID, p.id); err != nil {
 			return 0, err
 		}
 		changed++
@@ -1322,6 +1695,10 @@ func (s *Store) CancelOperation(ctx context.Context, id, actor string) (Operatio
 			StateCanceled, "cancelled by "+actor, nowS, id); err != nil {
 			return Operation{}, err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+			WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`, StateCanceled, "cancelled by "+actor, nowS, id); err != nil {
+			return Operation{}, err
+		}
 	case StateQueued:
 		if op.TaskID != "" {
 			if _, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?, note = ?, lease_expires_at = NULL
@@ -1335,6 +1712,10 @@ func (s *Store) CancelOperation(ctx context.Context, id, actor string) (Operatio
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ? WHERE id = ?`,
 			StateCanceled, "cancelled by "+actor, nowS, id); err != nil {
+			return Operation{}, err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+			WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`, StateCanceled, "cancelled by "+actor, nowS, id); err != nil {
 			return Operation{}, err
 		}
 	case StateRunning:
@@ -1383,15 +1764,74 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 	if err != nil {
 		return Operation{}, err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET
-		state = ?, task_id = '', scan_task_id = '', result_json = '', note = ?,
+	// Copy the frozen request/target/baseline/scope from the prior attempt (or
+	// legacy operation snapshot) into a fresh immutable attempt. The prior
+	// attempt row is never modified by this retry.
+	var prior Attempt
+	hasPrior := false
+	if op.AttemptID != "" {
+		if a, aerr := s.getAttemptQ(ctx, tx, op.AttemptID); aerr == nil {
+			prior = a
+			hasPrior = true
+		}
+	}
+	var nextNo int
+	if err := tx.QueryRowContext(ctx, `SELECT COALESCE(MAX(attempt_no),0)+1 FROM patch_attempts WHERE operation_id = ?`, id).Scan(&nextNo); err != nil {
+		return Operation{}, err
+	}
+	if nextNo <= 0 {
+		nextNo = 1
+	}
+	attemptID, err := randomID("PAT-")
+	if err != nil {
+		return Operation{}, err
+	}
+	itemsJSON := func() string {
+		if hasPrior && len(prior.ItemIDs) > 0 {
+			b, _ := json.Marshal(prior.ItemIDs)
+			return string(b)
+		}
+		b, _ := json.Marshal(op.ItemIDs)
+		return string(b)
+	}()
+	planJSON := op.PlanJSON
+	actionID, actionKey, actionLabel := op.ActionID, op.ActionKey, op.ActionLabel
+	asset, agentID, platform, kind, manager := op.Asset, op.AgentID, op.Platform, op.Kind, op.Manager
+	packageName, installed, targetVersion, targetBuild, kb, previous := op.PackageName, op.InstalledVersion, op.TargetVersion, op.TargetBuild, op.KB, op.PreviousVersion
+	restartRequired, allowReboot := boolInt(op.RestartRequired), boolInt(policy == "automatic")
+	if hasPrior {
+		planJSON = prior.PlanJSON
+		actionID, actionKey, actionLabel = prior.ActionID, prior.ActionKey, prior.ActionLabel
+		asset, agentID, platform, kind, manager = prior.Asset, prior.AgentID, prior.Platform, prior.Kind, prior.Manager
+		packageName, installed, targetVersion, targetBuild, kb, previous = prior.PackageName, prior.InstalledVersion, prior.TargetVersion, prior.TargetBuild, prior.KB, prior.PreviousVersion
+		restartRequired = boolInt(prior.RestartRequired)
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_attempts
+		(id, operation_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform,
+		 kind, manager, package_name, installed_version, target_version, target_build, kb, previous_version,
+		 restart_required, allow_reboot, item_ids_json, plan_json, approved_by, approved_at, window_start,
+		 window_end, scheduled_for, reboot_policy, state, note, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		attemptID, id, nextNo, actionID, actionKey, actionLabel, asset, agentID, platform, kind, manager,
+		packageName, installed, targetVersion, targetBuild, kb, previous, restartRequired, allowReboot,
+		itemsJSON, planJSON, strings.TrimSpace(approval.Actor), nowS, ps.Format(time.RFC3339),
+		pe.Format(time.RFC3339), fmtTimePtr(sched), policy, StateApproved,
+		"retry requested by "+strings.TrimSpace(approval.Actor), nowS, nowS); err != nil {
+		return Operation{}, err
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET
+		state = ?, attempt_id = ?, task_id = '', scan_task_id = '', result_json = '', note = ?,
 		approved_by = ?, approved_at = ?, window_start = ?, window_end = ?, scheduled_for = ?,
 		reboot_policy = ?, allow_reboot = ?, updated_at = ?
 		WHERE id = ? AND state IN (?,?)`,
-		StateApproved, "retry requested by "+strings.TrimSpace(approval.Actor),
+		StateApproved, attemptID, "retry requested by "+strings.TrimSpace(approval.Actor),
 		strings.TrimSpace(approval.Actor), nowS, ps.Format(time.RFC3339), pe.Format(time.RFC3339),
-		fmtTimePtr(sched), policy, boolInt(policy == "automatic"), nowS, id, StateFailed, StateCanceled); err != nil {
+		fmtTimePtr(sched), policy, boolInt(policy == "automatic"), nowS, id, StateFailed, StateCanceled)
+	if err != nil {
 		return Operation{}, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return Operation{}, ErrNotRetryable
 	}
 	if op.CampaignID != "" {
 		if _, err := tx.ExecContext(ctx, `UPDATE patch_campaigns SET state = ?, note = ?, updated_at = ?
@@ -1425,6 +1865,11 @@ func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operat
 	if err != nil {
 		return Operation{}, err
 	}
+	if op.AttemptID != "" {
+		if att, aerr := s.getAttemptQ(ctx, tx, op.AttemptID); aerr == nil && att.LegacyAmbiguous {
+			return Operation{}, fmt.Errorf("%w: legacy attempt association requires reconciliation", ErrNotRollbackable)
+		}
+	}
 	switch op.State {
 	case StateApplied, StateVerificationPending, StateVerified, StatePartiallyVerified, StateStillPresent, StateInconclusive:
 	default:
@@ -1449,22 +1894,40 @@ func (s *Store) RollbackOperation(ctx context.Context, id, actor string) (Operat
 	if err != nil {
 		return Operation{}, err
 	}
+	attemptID, err := randomID("PAT-")
+	if err != nil {
+		return Operation{}, err
+	}
 	target := strings.TrimSpace(op.KB)
 	if op.Manager == "apt" || op.Manager == "dnf" {
 		target = strings.TrimSpace(op.InstalledVersion)
 	}
+	windowEnd := now.Add(time.Hour).Format(time.RFC3339)
 	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_operations
-		(id, action_id, action_label, asset, agent_id, platform, kind, manager, package_name,
+		(id, attempt_id, action_id, action_label, asset, agent_id, platform, kind, manager, package_name,
 		 installed_version, target_version, target_build, kb, previous_version, restart_required,
 		 allow_reboot, state, requested_by, requested_at, approved_by, approved_at, window_start,
 		 window_end, reboot_policy, note, plan_json, item_ids_json, original_operation_id, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		newID, "", "Rollback: "+op.ActionLabel, op.Asset, op.AgentID, op.Platform,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		newID, attemptID, "", "Rollback: "+op.ActionLabel, op.Asset, op.AgentID, op.Platform,
 		patchwire.KindRollback, op.Manager, op.PackageName, op.InstalledVersion, target,
 		op.TargetBuild, op.KB, op.InstalledVersion, boolInt(op.RestartRequired), 0, StateApproved,
 		strings.TrimSpace(actor), nowS, strings.TrimSpace(actor), nowS, nowS,
-		now.Add(time.Hour).Format(time.RFC3339), op.RebootPolicy,
+		windowEnd, op.RebootPolicy,
 		"controlled rollback requested by "+strings.TrimSpace(actor), op.PlanJSON, "[]", op.ID, nowS, nowS); err != nil {
+		return Operation{}, err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO patch_attempts
+		(id, operation_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform,
+		 kind, manager, package_name, installed_version, target_version, target_build, kb, previous_version,
+		 restart_required, allow_reboot, item_ids_json, plan_json, approved_by, approved_at, window_start,
+		 window_end, scheduled_for, reboot_policy, state, original_attempt_id, note, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		attemptID, newID, 1, "", "", "Rollback: "+op.ActionLabel, op.Asset, op.AgentID, op.Platform,
+		patchwire.KindRollback, op.Manager, op.PackageName, op.InstalledVersion, target, op.TargetBuild,
+		op.KB, op.InstalledVersion, boolInt(op.RestartRequired), 0, "[]", op.PlanJSON,
+		strings.TrimSpace(actor), nowS, nowS, windowEnd, "", op.RebootPolicy, StateApproved,
+		op.AttemptID, "controlled rollback requested by "+strings.TrimSpace(actor), nowS, nowS); err != nil {
 		return Operation{}, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -1528,11 +1991,212 @@ func (s *Store) FailPendingOnDisabled(ctx context.Context, note string) (int, er
 			StateCanceled, truncate(note, 500), nowS, it.id); err != nil {
 			return 0, err
 		}
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+			WHERE id = (SELECT attempt_id FROM patch_operations WHERE id = ?)`,
+			StateCanceled, truncate(note, 500), nowS, it.id); err != nil {
+			return 0, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
 	return len(items), nil
+}
+
+func sqliteTableExists(db *sql.DB, table string) bool {
+	var name string
+	return db.QueryRow(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, table).Scan(&name) == nil
+}
+
+func sqliteTableHasColumn(db *sql.DB, table, column string) bool {
+	if !sqliteTableExists(db, table) {
+		return false
+	}
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		return false
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err == nil && name == column {
+			return true
+		}
+	}
+	return false
+}
+
+// migrateLegacyAttempts creates immutable attempt snapshots for operations that
+// predate attempt identity, marks legacy associations whose evidence cannot be
+// attributed to exactly one attempt, and never rewrites historical IDs.
+func migrateLegacyAttempts(ctx context.Context, db *sql.DB) error {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations
+		WHERE attempt_id = '' OR NOT EXISTS (SELECT 1 FROM patch_attempts pa WHERE pa.id = patch_operations.attempt_id)`)
+	if err != nil {
+		return err
+	}
+	var legacyOps []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			rows.Close()
+			return serr
+		}
+		legacyOps = append(legacyOps, op)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	rows.Close()
+	for _, op := range legacyOps {
+		attemptID := op.AttemptID
+		if attemptID == "" {
+			attemptID = legacyAttemptID(op.ID)
+		}
+		itemsJSON, _ := json.Marshal(op.ItemIDs)
+		if len(itemsJSON) == 0 || string(itemsJSON) == "null" {
+			itemsJSON = []byte("[]")
+		}
+		plan := op.PlanJSON
+		if strings.TrimSpace(plan) == "" {
+			plan = "{}"
+		}
+		var beforeV, afterV, beforeB, afterB, outcomeS string
+		var already, restartPending int
+		if op.Result != nil {
+			beforeV, afterV = op.Result.BeforeVersion, op.Result.AfterVersion
+			beforeB, afterB = op.Result.BeforeBuild, op.Result.AfterBuild
+			already, restartPending = boolInt(op.Result.AlreadyApplied), boolInt(op.Result.RestartPending)
+			if !op.Result.CompletedAt.IsZero() {
+				outcomeS = op.Result.CompletedAt.UTC().Format(time.RFC3339)
+			}
+		}
+		if op.ApprovedAt != nil && outcomeS == "" && op.State != StateAwaitingApproval && op.State != StateApproved {
+			outcomeS = op.UpdatedAt.UTC().Format(time.RFC3339)
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO patch_attempts
+			(id, operation_id, attempt_no, action_id, action_key, action_label, asset, agent_id, platform,
+			 kind, manager, package_name, installed_version, target_version, target_build, kb, previous_version,
+			 restart_required, allow_reboot, item_ids_json, plan_json, approved_by, approved_at, window_start,
+			 window_end, scheduled_for, reboot_policy, state, task_id, scan_task_id, result_json, before_version,
+			 after_version, before_build, after_build, already_applied, restart_pending, outcome_at, legacy, note,
+			 created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			attemptID, op.ID, 1, op.ActionID, op.ActionKey, op.ActionLabel, op.Asset, op.AgentID, op.Platform,
+			op.Kind, op.Manager, op.PackageName, op.InstalledVersion, op.TargetVersion, op.TargetBuild, op.KB,
+			op.PreviousVersion, boolInt(op.RestartRequired), boolInt(op.AllowReboot), string(itemsJSON), plan,
+			op.ApprovedBy, fmtTimePtr(op.ApprovedAt), fmtTimePtr(op.WindowStart), fmtTimePtr(op.WindowEnd),
+			fmtTimePtr(op.ScheduledFor), firstNonEmpty(op.RebootPolicy, "manual"), op.State, op.TaskID,
+			op.ScanTaskID, func() string {
+				if op.Result != nil {
+					b, _ := json.Marshal(op.Result)
+					return string(b)
+				}
+				return ""
+			}(),
+			beforeV, afterV, beforeB, afterB, already, restartPending, outcomeS, 1,
+			"legacy snapshot migrated from operation", op.CreatedAt.UTC().Format(time.RFC3339), op.UpdatedAt.UTC().Format(time.RFC3339)); err != nil {
+			return err
+		}
+		if op.AttemptID != attemptID {
+			if _, err := tx.ExecContext(ctx, `UPDATE patch_operations SET attempt_id = ? WHERE id = ? AND attempt_id = ?`,
+				attemptID, op.ID, op.AttemptID); err != nil {
+				return err
+			}
+		}
+	}
+	// Multiple legacy operations sharing an action identifier cannot be mapped
+	// unambiguously to historical evidence by ID alone.
+	if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET legacy_ambiguous = 1
+		WHERE legacy = 1 AND legacy_ambiguous = 0 AND action_id <> '' AND action_id IN (
+			SELECT action_id FROM patch_attempts WHERE legacy = 1 AND action_id <> ''
+			GROUP BY action_id HAVING COUNT(*) > 1
+		)`); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	// Backfill remediation action/item/receipt links only when the remediation
+	// store has already created its additive columns.
+	if sqliteTableHasColumn(db, "remediation_actions", "attempt_id") && sqliteTableHasColumn(db, "remediation_actions", "legacy_ambiguous") {
+		if err := backfillRemediationAttemptLinks(db); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func backfillRemediationAttemptLinks(db *sql.DB) error {
+	matchClause := `pa.legacy = 1 AND (
+		(pa.action_id <> '' AND pa.action_id = remediation_actions.id)
+		OR (remediation_actions.action_key <> '' AND pa.action_key = remediation_actions.action_key AND lower(pa.asset) = lower(remediation_actions.asset))
+	)`
+	// Ambiguous legacy action rows: more than one candidate attempt, or a
+	// candidate already marked ambiguous.
+	if _, err := db.Exec(`UPDATE remediation_actions SET legacy_ambiguous = 1
+		WHERE attempt_id = '' AND legacy_ambiguous = 0 AND (
+			(SELECT COUNT(*) FROM patch_attempts pa WHERE ` + matchClause + `) > 1
+			OR EXISTS (SELECT 1 FROM patch_attempts pa WHERE ` + matchClause + ` AND pa.legacy_ambiguous = 1)
+		)`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE remediation_actions SET attempt_id = (
+			SELECT pa.id FROM patch_attempts pa WHERE ` + matchClause + ` ORDER BY pa.id LIMIT 1
+		)
+		WHERE attempt_id = '' AND legacy_ambiguous = 0 AND (
+			SELECT COUNT(*) FROM patch_attempts pa WHERE ` + matchClause + `
+		) = 1`); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`UPDATE patch_attempts SET legacy_ambiguous = 1
+		WHERE legacy = 1 AND legacy_ambiguous = 0 AND EXISTS (
+			SELECT 1 FROM remediation_actions ra
+			WHERE ra.legacy_ambiguous = 1 AND (
+				(ra.id = patch_attempts.action_id AND patch_attempts.action_id <> '')
+				OR (ra.action_key <> '' AND ra.action_key = patch_attempts.action_key AND lower(ra.asset) = lower(patch_attempts.asset))
+			)
+		)`); err != nil {
+		return err
+	}
+	if sqliteTableHasColumn(db, "verification_action_items", "attempt_id") {
+		if _, err := db.Exec(`UPDATE verification_action_items SET attempt_id = (
+			SELECT ra.attempt_id FROM remediation_actions ra WHERE ra.id = verification_action_items.action_id
+		)
+		WHERE attempt_id = '' AND EXISTS (
+			SELECT 1 FROM remediation_actions ra WHERE ra.id = verification_action_items.action_id
+			AND ra.attempt_id <> '' AND ra.legacy_ambiguous = 0
+		)`); err != nil {
+			return err
+		}
+	}
+	if sqliteTableHasColumn(db, "verification_receipts", "attempt_id") {
+		if _, err := db.Exec(`UPDATE verification_receipts SET attempt_id = (
+			SELECT ra.attempt_id FROM remediation_actions ra WHERE ra.id = verification_receipts.action_id
+		)
+		WHERE attempt_id = '' AND EXISTS (
+			SELECT 1 FROM remediation_actions ra WHERE ra.id = verification_receipts.action_id
+			AND ra.attempt_id <> '' AND ra.legacy_ambiguous = 0
+		)`); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func truncate(s string, max int) string {

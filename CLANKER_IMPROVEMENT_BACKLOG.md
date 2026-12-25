@@ -2,7 +2,7 @@
 
 ## DeepSeek implementation prompts
 
-The [step-by-step implementation prompt backlog](docs/patch-management-prompts/README.md) expands the December 25 Action1 alignment plan into 32 standalone, repository-specific coding assignments. Start with [Prompt 00](docs/patch-management-prompts/00-baseline.md), then follow the dependency order in the index. Each prompt includes evidence, starting files, implementation requirements, acceptance tests, scope boundaries and a required handoff. Existing #28–37 remain the owners of their defects; roadmap #38 tracks the new product work. Preserve the original assessment below. These documentation prompts are planned work, not completed implementation or release authorization.
+The [step-by-step implementation prompt backlog](docs/patch-management-prompts/README.md) expands the December 25 Action1 alignment plan into 32 standalone, repository-specific coding assignments. Start with [Prompt 00](docs/patch-management-prompts/00-baseline.md), then follow the dependency order in the index. Implemented attempt identity/lifecycle invariants for prompts 02–08 are documented in [docs/patch-management-attempt-identity.md](docs/patch-management-attempt-identity.md). Each prompt includes evidence, starting files, implementation requirements, acceptance tests, scope boundaries and a required handoff. Existing #28–37 remain the owners of their defects; roadmap #38 tracks the new product work. Preserve the original assessment below. These documentation prompts are planned work, not completed implementation or release authorization.
 
 ## Patch management priorities
 

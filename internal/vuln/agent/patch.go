@@ -61,7 +61,7 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 	if runner == nil {
 		runner = execRunner
 	}
-	res := patchwire.Result{OperationID: op.ID, Status: "failed", CompletedAt: time.Now().UTC()}
+	res := patchwire.Result{OperationID: op.ID, AttemptID: op.AttemptID, Status: "failed", CompletedAt: time.Now().UTC()}
 	fail := func(note string) patchwire.Result {
 		res.Note = note
 		res.Healthy = false
