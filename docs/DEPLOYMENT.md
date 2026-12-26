@@ -301,3 +301,16 @@ Operational metrics, request-ID logging, alert thresholds and signed audit expor
 shipping are documented in [OBSERVABILITY.md](OBSERVABILITY.md). The Prometheus
 scrape endpoint is `GET /api/operations/metrics` (administrator session or
 `X-Guard-Token`).
+
+
+## Patch policy verification scope (Prompt 27)
+
+`CLANKER_GUARD_PATCH_VERIFIED_PLATFORMS` is an optional server-side operator
+allowlist of adapter targets (`debian:apt`, `rhel:dnf`,
+`windows:windows_update`) with completed authorized disposable-lab validation
+evidence. It defaults empty: automatic patch-policy approval stays gated and
+returns `auto_approval_unverified` until target evidence is recorded. Setting
+this environment variable never enables any policy by itself; an administrator
+must still approve an auto-mode policy constrained to those exact targets, and
+the gate is rechecked at every occurrence. Manual-review policies, drafts and
+calendar previews remain available without it.

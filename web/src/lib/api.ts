@@ -2227,6 +2227,26 @@ export const api = {
   patchDashboard: (params?: Record<string, string | number | boolean | undefined>) =>
     request<PatchDashboardResponse>(`/api/patch/dashboard${qs(params ?? {})}`),
   patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
+  policies: () => request<PatchPolicyListResponse>("/api/policies"),
+  policy: (id: string) => request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}`),
+  previewPolicy: (body: { template_key?: string; config?: PatchPolicyConfig; after?: string; count?: number }) =>
+    request<PatchPolicyPreviewResponse>("/api/policies/preview", { method: "POST", body: JSON.stringify(body) }),
+  createPolicy: (body: PatchPolicyInput) =>
+    request<PatchPolicyDetail>("/api/policies", { method: "POST", body: JSON.stringify(body) }),
+  updatePolicy: (id: string, body: PatchPolicyInput) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  approvePolicy: (id: string, expectedRevision?: number) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/approve`, {
+      method: "POST", body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+    }),
+  pausePolicy: (id: string) =>
+    request<{ policy: PatchPolicyDetail; in_flight_notice: string }>(`/api/policies/${encodeURIComponent(id)}/pause`, { method: "POST", body: "{}" }),
+  resumePolicy: (id: string) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/resume`, { method: "POST", body: "{}" }),
+  archivePolicy: (id: string) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/archive`, { method: "POST", body: "{}" }),
+  policyOccurrences: (id: string) =>
+    request<{ policy_id: string; items: PatchPolicyOccurrence[]; total: number }>(`/api/policies/${encodeURIComponent(id)}/occurrences`),
   savePatchPolicy: (policy: PatchPolicy) =>
     request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
   patchOperations: (params?: { asset?: string; campaign_id?: string; agent_id?: string; status?: string; q?: string; limit?: number; cursor?: string }) =>
@@ -3505,6 +3525,191 @@ export interface DeploymentConflictResponse {
   diff?: DeploymentPreviewDiff;
   existing_deployment_id?: string;
   existing_campaign_id?: string;
+}
+
+export interface PatchPolicyUpdateRule {
+  categories?: string[];
+  providers?: string[];
+  platforms?: string[];
+  vendors?: string[];
+  classifications?: string[];
+  severities?: string[];
+  kev_only?: boolean;
+  require_security_or_cve?: boolean;
+  require_known_cve?: boolean;
+  exclude_update_ids?: string[];
+  exclude_packages?: string[];
+}
+
+export interface PatchPolicyRecurrence {
+  frequency: "daily" | "weekly" | "monthly" | string;
+  interval?: number;
+  weekdays?: number[];
+  day_of_month?: number;
+  time_of_day: string;
+  timezone: string;
+  start_date?: string;
+}
+
+export interface PatchPolicyBlackout {
+  name: string;
+  start_date?: string;
+  end_date?: string;
+  weekdays?: number[];
+  start_time?: string;
+  end_time?: string;
+  timezone?: string;
+}
+
+export interface PatchPolicyConfig {
+  group_ids: string[];
+  exclude_group_ids?: string[];
+  update: PatchPolicyUpdateRule;
+  release_delay_hours: number;
+  allowed_dispositions?: string[];
+  supported_targets: string[];
+  approval_mode: "manual" | "auto" | string;
+  recurrence: PatchPolicyRecurrence;
+  blackouts?: PatchPolicyBlackout[];
+  site_calendar?: string;
+  notifications?: string[];
+  maintenance_window_minutes: number;
+  missed_window_cutoff_minutes: number;
+  offline_retry_minutes: number;
+  offline_retry_attempts: number;
+  max_concurrency: number;
+  canary_count: number;
+  stop_on_failure: boolean;
+  reboot_policy: string;
+  expires_at?: string;
+}
+
+export interface PatchPolicyTemplate {
+  key: string;
+  name: string;
+  description: string;
+  config: PatchPolicyConfig;
+}
+
+export interface PatchPolicyRevision {
+  policy_id: string;
+  revision: number;
+  name: string;
+  description: string;
+  state: string;
+  approved_revision: number;
+  config: PatchPolicyConfig;
+  actor: string;
+  created_at: string;
+}
+
+export interface PatchPolicyOccurrence {
+  id: string;
+  policy_id: string;
+  policy_name?: string;
+  policy_revision: number;
+  approved_revision: number;
+  occurrence_at: string;
+  attempt: number;
+  state: string;
+  reason?: string;
+  blockers?: string[];
+  window_start: string;
+  window_end: string;
+  manifest_id?: string;
+  manifest_digest?: string;
+  preview_id?: string;
+  campaign_id?: string;
+  operation_ids?: string[];
+  selected_update_ids?: string[];
+  selected_endpoint_ids?: string[];
+  exclusions_by_reason?: Record<string, number>;
+  retry_until?: string;
+  retry_endpoint_ids?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatchPolicyOccurrencePreview {
+  occurrence_at: string;
+  local_start: string;
+  local_end: string;
+  utc_start: string;
+  utc_end: string;
+  timezone: string;
+  window_minutes: number;
+  blackout: boolean;
+  blackout_reasons?: string[];
+  nonexistent_time_adjusted?: boolean;
+}
+
+export interface PatchPolicyDefinition {
+  id: string;
+  name: string;
+  description: string;
+  state: string;
+  revision: number;
+  approved_revision: number;
+  approved_by?: string;
+  approved_at?: string;
+  paused_by?: string;
+  paused_at?: string;
+  archived_by?: string;
+  archived_at?: string;
+  template_key?: string;
+  config: PatchPolicyConfig;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+  last_evaluated_at?: string;
+  expired?: boolean;
+  next_run?: string;
+  next_run_local?: string;
+  next_run_utc?: string;
+  next_run_active?: boolean;
+  next_dispatchable_at?: string;
+  auto_approval_ready?: boolean;
+  auto_approval_missing_targets?: string[];
+  auto_approval_blocker?: string;
+  last_run?: PatchPolicyOccurrence;
+  planned_occurrences?: PatchPolicyOccurrencePreview[];
+}
+
+export interface PatchPolicyDetail extends PatchPolicyDefinition {
+  revisions: PatchPolicyRevision[];
+  occurrences: PatchPolicyOccurrence[];
+}
+
+export interface PatchPolicyListResponse {
+  items: PatchPolicyDefinition[];
+  total: number;
+  templates: PatchPolicyTemplate[];
+  verified_platforms: string[];
+  auto_approval_verification_note: string;
+  notice: string;
+  generated_at: string;
+}
+
+export interface PatchPolicyPreviewResponse {
+  config: PatchPolicyConfig;
+  after: string;
+  occurrences: PatchPolicyOccurrencePreview[];
+  next_dispatchable_at?: string;
+  dst_handling: string;
+  blackout_policy: string;
+  timezone: string;
+  duration_policy: string;
+  notifications: string[];
+  notice: string;
+}
+
+export interface PatchPolicyInput {
+  name?: string;
+  description?: string;
+  template_key?: string;
+  config?: PatchPolicyConfig;
+  expected_revision?: number;
 }
 
 export interface PatchPolicy {

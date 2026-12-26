@@ -30,6 +30,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
+	"github.com/bgdnvk/clanker/internal/vuln/patchpolicies"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 	schema "github.com/bgdnvk/clanker/internal/vuln/schema"
@@ -106,6 +107,12 @@ type Options struct {
 	// PatchMaxConcurrency bounds simultaneously queued/running managed patch
 	// operations. Zero uses 4.
 	PatchMaxConcurrency int
+	// PatchVerifiedPlatforms is the server-side allowlist of adapter targets
+	// (debian:apt, rhel:dnf, windows:windows_update) with completed authorized
+	// lab-validation evidence. Auto-approval policy activation requires every
+	// policy supported target to be listed here; production defaults empty
+	// until Prompt 14 live validation is complete.
+	PatchVerifiedPlatforms []string
 	// Logger receives request and job logs.
 	Logger *slog.Logger
 	// Now is injectable for tests.
@@ -167,6 +174,8 @@ type Server struct {
 	updates *updates.Store
 	// groups owns persistent static and dynamic endpoint groups.
 	groups *groups.Store
+	// patchPolicies owns versioned reusable patch policies and occurrences.
+	patchPolicies *patchpolicies.Store
 	// fixPlanCache memoizes the unfiltered Fix Plan summary keyed by the
 	// remediation trigger version and analyst overlay hash.
 	fixPlanCache fixPlanCache
@@ -321,6 +330,22 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise endpoint groups: %w", err)
 	}
 	s.groups = groupStore
+	policyStore, err := patchpolicies.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise patch policies: %w", err)
+	}
+	s.patchPolicies = policyStore
+	if opts.PatchVerifiedPlatforms == nil {
+		raw := strings.TrimSpace(os.Getenv("CLANKER_GUARD_PATCH_VERIFIED_PLATFORMS"))
+		if raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if v := strings.ToLower(strings.TrimSpace(part)); v != "" {
+					opts.PatchVerifiedPlatforms = append(opts.PatchVerifiedPlatforms, v)
+				}
+			}
+		}
+	}
 	if err := patchmetrics.EnsureSchema(store.DB()); err != nil {
 		store.Close()
 		return nil, fmt.Errorf("initialise patch metric snapshots: %w", err)
@@ -536,6 +561,17 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/operations", s.handleFixVerifyRequestOperation)
 	s.mux.HandleFunc("GET /api/patch/status", s.handlePatchStatus)
 	s.mux.HandleFunc("GET /api/patch/dashboard", s.handlePatchDashboard)
+	s.mux.HandleFunc("GET /api/policies", s.handlePoliciesList)
+	s.mux.HandleFunc("POST /api/policies", s.handlePolicyCreate)
+	s.mux.HandleFunc("GET /api/policies/templates", s.handlePolicyTemplates)
+	s.mux.HandleFunc("POST /api/policies/preview", s.handlePolicyPreview)
+	s.mux.HandleFunc("GET /api/policies/{id}", s.handlePolicyDetail)
+	s.mux.HandleFunc("PUT /api/policies/{id}", s.handlePolicyUpdate)
+	s.mux.HandleFunc("POST /api/policies/{id}/approve", s.handlePolicyApprove)
+	s.mux.HandleFunc("POST /api/policies/{id}/pause", s.handlePolicyPause)
+	s.mux.HandleFunc("POST /api/policies/{id}/resume", s.handlePolicyResume)
+	s.mux.HandleFunc("POST /api/policies/{id}/archive", s.handlePolicyArchive)
+	s.mux.HandleFunc("GET /api/policies/{id}/occurrences", s.handlePolicyOccurrences)
 	// Immutable read-only deployment previews and independent manifest confirmation.
 	s.mux.HandleFunc("POST /api/patch/deployments/preview", s.handleDeploymentPreviewCreate)
 	s.mux.HandleFunc("GET /api/patch/deployments/previews/{id}", s.handleDeploymentPreviewGet)

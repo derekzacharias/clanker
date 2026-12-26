@@ -43,6 +43,13 @@ func requiredPermission(r *http.Request) auth.Permission {
 		// The exact path and every child route are covered so new settings
 		// endpoints inherit admin instead of falling through to operator.
 		return auth.PermAdmin
+	case path == "/api/policies/preview":
+		// Calendar occurrence preview is a pure read-only calculation.
+		return auth.PermRead
+	case path == "/api/policies" || strings.HasPrefix(path, "/api/policies/"):
+		// Policy lifecycle and configuration are administrator actions; reads
+		// were handled above.
+		return auth.PermAdmin
 	case path == "/api/groups/preview":
 		// Group membership preview is a read-only dry run over server state.
 		return auth.PermRead

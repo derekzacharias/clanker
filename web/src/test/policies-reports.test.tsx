@@ -6,6 +6,8 @@ import { mockApi } from "./helpers";
 import { ToastProvider } from "../components/ui/Toast";
 
 const POLICY = { window_start_utc: "", window_minutes: 60, max_concurrency: 1, canary_count: 1, reboot_policy: "manual" };
+const EMPTY_POLICIES = { items: [], total: 0, templates: [], verified_platforms: [], auto_approval_verification_note: "No verified platforms", notice: "Drafts and manual review remain available.", generated_at: "2026-12-25T10:00:00Z" };
+const EMPTY_GROUPS = { items: [], total: 0, generated_at: "2026-12-25T10:00:00Z" };
 const REPORT = {
   id: "SCAN-1", host: "web01", mode: "local", finished_at: "2026-12-25T10:00:00Z",
   complete: true, findings: 2, actionable: 1, kev_count: 0,
@@ -16,15 +18,17 @@ beforeEach(() => {
 });
 
 describe("Policies and Reports primary destinations", () => {
-  it("Policies clearly limits saved defaults to one-off deployments and lets only administrators edit", async () => {
+  it("Policies manages reusable drafts and preserves one-off defaults with administrator-only editing", async () => {
     mockApi([
       ["/api/access/me", { authenticated: true, username: "admin", role: "admin", permissions: { read: true, write: true, admin: true } }],
+      ["/api/policies", EMPTY_POLICIES],
+      ["/api/groups", EMPTY_GROUPS],
       ["/api/patch/policy", { policy: POLICY }],
     ]);
     const first = render(<ToastProvider><Policies /></ToastProvider>);
     expect(await screen.findByRole("heading", { level: 1, name: "Policies" })).toBeInTheDocument();
-    expect(screen.getByText(/defaults for one-off deployments only/i)).toBeInTheDocument();
-    expect(screen.getAllByText(/do not create recurring schedules|Recurring policies arrive later/i).length).toBeGreaterThan(0);
+    expect(await screen.findByRole("heading", { name: "Reusable patch policies" })).toBeInTheDocument();
+    expect(screen.getByText(/saving them never enables recurring execution on upgrade/i)).toBeInTheDocument();
     expect(await screen.findByRole("heading", { name: "One-off patch deployment defaults" })).toBeInTheDocument();
     expect(await screen.findByLabelText(/Maintenance window length/)).toBeEnabled();
     expect(screen.getByRole("button", { name: /Save defaults/ })).toBeEnabled();
@@ -32,6 +36,8 @@ describe("Policies and Reports primary destinations", () => {
 
     mockApi([
       ["/api/access/me", { authenticated: true, username: "viewer", role: "viewer", permissions: { read: true, write: false, admin: false } }],
+      ["/api/policies", EMPTY_POLICIES],
+      ["/api/groups", EMPTY_GROUPS],
       ["/api/patch/policy", { policy: POLICY }],
     ]);
     render(<ToastProvider><Policies /></ToastProvider>);

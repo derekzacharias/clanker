@@ -23,6 +23,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/nvd"
 	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
+	"github.com/bgdnvk/clanker/internal/vuln/patchpolicies"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
 	"github.com/bgdnvk/clanker/internal/vuln/updates"
@@ -236,6 +237,9 @@ func build(path string) error {
 	}
 	if err := seedFixtureDeployments(ctx, store); err != nil {
 		return fmt.Errorf("fixture deployments: %w", err)
+	}
+	if err := seedFixturePolicies(ctx, store); err != nil {
+		return fmt.Errorf("fixture policies: %w", err)
 	}
 	return nil
 }
@@ -825,4 +829,78 @@ func reportFindingIDs(findings []model.Finding) []string {
 		out = append(out, f.FindingID)
 	}
 	return out
+}
+
+// seedFixturePolicies seeds one enabled manual policy with a linked historical
+// occurrence/campaign and one draft template policy for UI inspection.
+func seedFixturePolicies(ctx context.Context, store *intel.Store) error {
+	st, err := patchpolicies.New(store.DB())
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC().Add(-time.Hour)
+	tpls := patchpolicies.Templates()
+	tplByKey := map[string]patchpolicies.Template{}
+	for _, t := range tpls {
+		tplByKey[t.Key] = t
+	}
+	weekly := tplByKey["weekly-workstations"]
+	if _, err := st.Create(ctx, patchpolicies.PolicyInput{
+		Name: "Weekly Workstations", Description: "Seeded approved weekly manual-review policy",
+		TemplateKey: weekly.Key, Config: weekly.Config, Actor: "admin",
+	}, now.Add(-48*time.Hour)); err != nil {
+		return err
+	}
+	policies, err := st.List(ctx, true)
+	if err != nil {
+		return err
+	}
+	var weeklyPolicy patchpolicies.Policy
+	for _, p := range policies {
+		if p.Name == "Weekly Workstations" {
+			weeklyPolicy = p
+			break
+		}
+	}
+	if weeklyPolicy.ID == "" {
+		return fmt.Errorf("seeded weekly policy missing")
+	}
+	if _, err := st.Approve(ctx, weeklyPolicy.ID, "admin", nil, now.Add(-47*time.Hour)); err != nil {
+		return err
+	}
+	occAt := now.Add(-24 * time.Hour).Truncate(time.Hour)
+	windowStart, windowEnd := patchpolicies.OccurrenceWindow(weeklyPolicy.Config, occAt)
+	opRows, err := store.DB().QueryContext(ctx, `SELECT id FROM patch_operations WHERE campaign_id=? ORDER BY id LIMIT 4`, "CAMP-FIXTURE-ACTIVE")
+	if err != nil {
+		return err
+	}
+	var opIDs []string
+	for opRows.Next() {
+		var id string
+		if err := opRows.Scan(&id); err == nil {
+			opIDs = append(opIDs, id)
+		}
+	}
+	_ = opRows.Close()
+	occ := patchpolicies.Occurrence{
+		PolicyID: weeklyPolicy.ID, PolicyName: weeklyPolicy.Name, PolicyRevision: 1, ApprovedRevision: 1,
+		OccurrenceAt: occAt, Attempt: 0, State: patchpolicies.OccurrenceQueued, Reason: "auto_approved",
+		WindowStart: windowStart, WindowEnd: windowEnd,
+		ManifestID:     "PVW-FIXTURE-POLICY-01",
+		ManifestDigest: "sha256:9f2a0c847ce0844df1e1b45c4b1fae137ec5c59e13b7b2bb8e6aefef92f54c5e",
+		CampaignID:     "CAMP-FIXTURE-ACTIVE", OperationIDs: opIDs,
+		SelectedUpdateIDs: []string{"UPD-FIXTURE-OPENSSL"}, SelectedEndpointIDs: []string{"AGT-FIXTURE0000", "AGT-FIXTURE0001"},
+		ExclusionsByReason: map[string]int{"endpoint_offline": 1},
+	}
+	if _, _, err := st.CreateOccurrence(ctx, occ, now.Add(-23*time.Hour)); err != nil {
+		return err
+	}
+	draft := tplByKey["critical-security"]
+	if _, err := st.Create(ctx, patchpolicies.PolicyInput{
+		Name: "Critical Security Draft", Description: "Seeded draft template; nothing dispatches until approved",
+		TemplateKey: draft.Key, Config: draft.Config, Actor: "admin",
+	}, now.Add(-2*time.Hour)); err != nil {
+		return err
+	}
+	return nil
 }

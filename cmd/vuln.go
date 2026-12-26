@@ -649,6 +649,7 @@ The web assets are served from --web-dir (default web/dist). Build them once:
 				DisableBackgroundJobs:       noBackground,
 				EnablePprof:                 enablePprof || strings.TrimSpace(os.Getenv("CLANKER_GUARD_ENABLE_PPROF")) == "1",
 				EnableManagedPatchExecution: enableManagedPatch || strings.TrimSpace(os.Getenv("CLANKER_GUARD_ENABLE_MANAGED_PATCH_EXECUTION")) == "1",
+				PatchVerifiedPlatforms:      splitList(os.Getenv("CLANKER_GUARD_PATCH_VERIFIED_PLATFORMS")),
 			})
 			if err != nil {
 				return err

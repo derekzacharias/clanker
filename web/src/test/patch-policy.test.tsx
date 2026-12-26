@@ -10,6 +10,8 @@ describe("Policies: one-off patch deployment defaults", () => {
     let saved: Record<string, unknown> | null = null;
     mockApi([
       ["/api/access/me", { authenticated: true, username: "dana", role: "admin", permissions: { read: true, write: true, admin: true }, accounts: 1 }],
+      ["/api/groups", { items: [], total: 0, generated_at: "2026-12-25T10:00:00Z" }],
+      ["/api/policies", { items: [], total: 0, templates: [], verified_platforms: [], auto_approval_verification_note: "", notice: "", generated_at: "2026-12-25T10:00:00Z" }],
       ["/api/patch/policy", (_url: string, init?: RequestInit) => {
         const fallback = { window_start_utc: "", window_minutes: 60, max_concurrency: 1, canary_count: 1, reboot_policy: "manual" };
         if (init?.method === "PUT" && typeof init.body === "string") {
