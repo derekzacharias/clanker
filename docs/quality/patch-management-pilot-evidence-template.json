@@ -1,0 +1,121 @@
+{
+  "schema": "clanker-guard-patch-pilot-evidence/v1",
+  "generated_at": "2026-12-25T00:00:00Z",
+  "server_commit": "",
+  "agent_commit": "",
+  "agent_artifact": {
+    "version": "",
+    "sha256": "",
+    "signature_verified": false,
+    "release_url": ""
+  },
+  "operator": "",
+  "lab_authorization": {
+    "authorized": false,
+    "reference": "",
+    "disposable_or_snapshot": false,
+    "console_recovery": false
+  },
+  "redaction_confirmed": true,
+  "records": [
+    {
+      "platform": "debian-12",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "12",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted.",
+      "commands": [],
+      "timestamps": {"started_at": "", "finished_at": ""},
+      "service": {"identity": "", "privileged": false, "effective_user": ""},
+      "enrollment": {"agent_id": "", "unique": false, "capability_ready": false},
+      "update_source": {"type": "", "trusted": false, "configured": ""},
+      "operation": {"operation_id": "", "attempt_ids": [], "run_ids": [], "receipt_id": ""},
+      "native_evidence": {"before": "", "after": "", "health": "", "boot_id_before": "", "boot_id_after": ""},
+      "logs": [],
+      "recovery": {"method": "", "verified": false}
+    },
+    {
+      "platform": "debian-13",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "13",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "ubuntu-22.04",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "22.04 LTS",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "ubuntu-24.04",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "24.04 LTS",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "rocky-9",
+      "family": "rhel",
+      "adapter": "dnf",
+      "version": "9",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "rhel-9",
+      "family": "rhel",
+      "adapter": "dnf",
+      "version": "9",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "windows-11",
+      "family": "windows",
+      "adapter": "windows_update",
+      "version": "11",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "windows-server-2019",
+      "family": "windows",
+      "adapter": "windows_update",
+      "version": "Server 2019",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    },
+    {
+      "platform": "windows-server-2022",
+      "family": "windows",
+      "adapter": "windows_update",
+      "version": "Server 2022",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No authorized disposable/snapshot-backed lab host available in this coding session; live patch not attempted."
+    }
+  ]
+}

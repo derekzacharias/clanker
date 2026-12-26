@@ -18,6 +18,9 @@
 #                       background service (containers, debugging)
 #   --no-service        do not install the background service; the endpoint will
 #                       only be reachable while you run `watch` yourself
+#   --managed           explicit privileged managed patch service path: installs
+#                       the root-owned systemd system unit (requires root and
+#                       `managed-patching enable` first); never auto-elevates
 #   --scan              run a local assessment immediately after installing
 #   --no-path           do not add the bin directory to the shell PATH
 #   --yes               non-interactive (accepted for scripted use; this installer never prompts)
@@ -59,6 +62,7 @@ ENROLL_TOKEN=""
 NO_SCAN=0
 WATCH=0
 SERVICE=1
+MANAGED=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -74,6 +78,7 @@ while [ $# -gt 0 ]; do
     --auto-update) AUTO_UPDATE=1; shift ;;
     --pull-intel) PULL_INTEL=1; shift ;;
     --no-service) SERVICE=0; shift ;;
+    --managed) MANAGED=1; shift ;;
     --yes) shift ;;
     -h|--help)
       # Print the leading comment block without hard-coding line numbers, so
@@ -83,6 +88,17 @@ while [ $# -gt 0 ]; do
     *) echo "error: unknown argument: $1" >&2; exit 3 ;;
   esac
 done
+
+if [ "$MANAGED" = "1" ]; then
+  if [ "$(id -u)" != "0" ]; then
+    echo "error: --managed installs the privileged managed patch service and requires root; re-run under sudo (no user fallback was installed)" >&2
+    exit 3
+  fi
+  if [ "$SERVICE" = "0" ] || [ "$WATCH" = "1" ]; then
+    echo "error: --managed requires the installed background service (remove --no-service/--watch)" >&2
+    exit 3
+  fi
+fi
 
 require_curl() {
   if ! command -v curl >/dev/null 2>&1; then
@@ -350,7 +366,9 @@ if [ "$SERVICE" = "1" ] && [ "$WATCH" = "0" ]; then
     # operator to write a unit file is exactly the kind of work this avoids.
     echo
     stage "installing the background service"
-    if "$BIN_DIR/clanker-guard-agent" service install --config "$AGENT_CONFIG"; then
+    SERVICE_ARGS=(--config "$AGENT_CONFIG")
+    [ "$MANAGED" = "1" ] && SERVICE_ARGS+=(--managed)
+    if "$BIN_DIR/clanker-guard-agent" service install "${SERVICE_ARGS[@]}"; then
       echo "  the endpoint will report as online while the service runs"
     else
       echo "error: the agent is enrolled, but the background service could not be installed" >&2
@@ -363,7 +381,9 @@ if [ "$SERVICE" = "1" ] && [ "$WATCH" = "0" ]; then
     # and restarts it on the updated executable.
     echo
     stage "restarting the background service on ${VERSION}"
-    if "$BIN_DIR/clanker-guard-agent" service install --config "$AGENT_CONFIG"; then
+    SERVICE_ARGS=(--config "$AGENT_CONFIG")
+    [ "$MANAGED" = "1" ] && SERVICE_ARGS+=(--managed)
+    if "$BIN_DIR/clanker-guard-agent" service install "${SERVICE_ARGS[@]}"; then
       echo "  service restarted; the endpoint will report version ${VERSION} without a reboot"
     else
       echo "error: ${VERSION} is installed, but the background service did not restart" >&2

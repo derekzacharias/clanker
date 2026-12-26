@@ -17,7 +17,10 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/patchops"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
+	"github.com/bgdnvk/clanker/internal/vuln/updates"
 )
 
 // Endpoint fleet reporting.
@@ -233,18 +236,21 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		State           string `json:"state"`
-		Phase           string `json:"phase"`
-		Percent         int    `json:"percent"`
-		Message         string `json:"message"`
-		Findings        int    `json:"findings"`
-		TaskID          string `json:"task_id"`
-		Attempt         int    `json:"attempt"`
-		Heartbeat       bool   `json:"heartbeat"`
-		Probe           bool   `json:"probe"`
-		Version         string `json:"version"`
-		OS              string `json:"os"`
-		ManagedPatching bool   `json:"managed_patching"`
+		State           string                     `json:"state"`
+		Phase           string                     `json:"phase"`
+		Percent         int                        `json:"percent"`
+		Message         string                     `json:"message"`
+		Findings        int                        `json:"findings"`
+		TaskID          string                     `json:"task_id"`
+		Attempt         int                        `json:"attempt"`
+		Heartbeat       bool                       `json:"heartbeat"`
+		Probe           bool                       `json:"probe"`
+		Version         string                     `json:"version"`
+		OS              string                     `json:"os"`
+		ManagedPatching bool                       `json:"managed_patching"`
+		PatchCapability *patchwire.PatchCapability `json:"patch_capability"`
+		Capabilities    []string                   `json:"capabilities"`
+		BootID          string                     `json:"boot_id"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid_request", "request body is not valid JSON")
@@ -263,13 +269,24 @@ func (s *Server) handleAgentCheckin(w http.ResponseWriter, r *http.Request) {
 		TaskID: body.TaskID, Attempt: body.Attempt, Heartbeat: body.Heartbeat,
 		State: body.State, Phase: body.Phase, Percent: body.Percent,
 		Message: body.Message, Findings: body.Findings, Version: body.Version, OS: body.OS,
-		ManagedPatching: body.ManagedPatching,
+		ManagedPatching: body.ManagedPatching, PatchCapability: body.PatchCapability,
+		Capabilities: body.Capabilities,
 	}); err != nil {
 		s.writeFleetError(w, err)
 		return
 	}
 	if body.TaskID != "" && !body.Heartbeat {
 		s.syncAgentTaskJobs(r.Context(), ag.ID, body.TaskID)
+	}
+	if !body.Heartbeat && strings.TrimSpace(body.BootID) != "" {
+		s.handleAgentBoot(r.Context(), ag.ID, body.BootID)
+	}
+	if !body.Heartbeat && body.Attempt == 0 {
+		// Enrollment/first checkin and periodic reconnect trigger bounded
+		// read-only update refresh only for agents advertising the capability.
+		if !s.opts.DisableBackgroundJobs {
+			s.scheduleUpdateRefreshForAgent(r.Context(), ag.ID, "checkin")
+		}
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -395,17 +412,25 @@ func (s *Server) handleAgentReport(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	if err := updates.ValidateReportSnapshots(rep.UpdateObservations); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_update_observation", err.Error())
+		return
+	}
 	rep.Summary = report.Summarize(rep.Findings)
 	payload, err := report.MarshalJSON(rep)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "store_error", "could not encode the report")
 		return
 	}
+	runMode := strings.TrimSpace(rep.Metadata.Mode)
+	if runMode == "" {
+		runMode = "agent"
+	}
 	rec := model.RunRecord{
 		AgentID: ag.ID, TaskID: taskID, Attempt: attempt, Sequence: sequence, Digest: hex.EncodeToString(sum[:]),
 		Complete:          rep.Metadata.Complete,
 		IncompleteReasons: rep.Metadata.IncompleteReasons,
-		Mode:              "agent",
+		Mode:              runMode,
 		ToolVersion:       rep.Metadata.ToolVersion,
 		ID:                rep.ReportID,
 		Host:              ag.Host,
@@ -586,19 +611,28 @@ func (s *Server) writeFleetError(w http.ResponseWriter, err error) {
 //     unreachable (network or process), never "has not reported recently".
 func agentView(a fleet.Agent, now time.Time, watching bool, scanning bool) map[string]any {
 	view := map[string]any{
-		"id":                a.ID,
-		"host":              a.Host,
-		"os":                a.OS,
-		"version":           a.Version,
-		"state":             a.State,
-		"phase":             a.Phase,
-		"percent":           a.Percent,
-		"message":           a.Message,
-		"findings":          a.Findings,
-		"last_report_id":    a.LastReport,
-		"enrolled_at":       a.EnrolledAt.Format(time.RFC3339),
-		"revoked":           a.Revoked,
-		"managed_patching":  a.ManagedPatching,
+		"id":               a.ID,
+		"host":             a.Host,
+		"os":               a.OS,
+		"version":          a.Version,
+		"state":            a.State,
+		"phase":            a.Phase,
+		"percent":          a.Percent,
+		"message":          a.Message,
+		"findings":         a.Findings,
+		"last_report_id":   a.LastReport,
+		"enrolled_at":      a.EnrolledAt.Format(time.RFC3339),
+		"revoked":          a.Revoked,
+		"managed_patching": a.ManagedPatching,
+		"managed_patch_ready": func() bool {
+			ready, _ := agentPatchReadiness(a)
+			return ready
+		}(),
+		"managed_patch_blocked_reason": func() string {
+			_, reason := agentPatchReadiness(a)
+			return reason
+		}(),
+		"patch_capability":  a.PatchCapability,
 		"hostname_mismatch": a.HostnameMismatch,
 		"watching":          watching,
 		"online":            !a.Revoked && (watching || (a.Online(now) && (scanning || a.State == fleet.StateScanning || a.State == fleet.StateReporting))),
@@ -702,6 +736,9 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 	defer deadline.Stop()
 
 	for {
+		if s.patchops != nil {
+			_, _ = s.patchops.ReconcileExpiredTaskLeases(ctx, s.opts.Now())
+		}
 		task, err := s.fleet.ClaimTask(ctx, ag.ID)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "agent_error", err.Error())
@@ -716,15 +753,22 @@ func (s *Server) handleAgentClaimTask(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusServiceUnavailable, "patch_unavailable", "managed patch store is unavailable")
 					return
 				}
-				op, oerr := s.patchops.OperationForTask(ctx, task.ID)
+				op, oerr := s.patchops.AuthorizeClaim(ctx, task.ID, s.opts.Now())
 				if oerr != nil {
-					s.log.Warn("patch task operation lookup failed", "task", task.ID, "err", oerr)
-					writeError(w, http.StatusInternalServerError, "patch_payload_missing", "managed patch task has no operation")
+					if errors.Is(oerr, patchops.ErrAuthorizationInvalid) {
+						s.log.Warn("managed patch claim refused", "agent", ag.ID, "task", task.ID, "err", oerr)
+						continue
+					}
+					if errors.Is(oerr, patchops.ErrTaskStale) || errors.Is(oerr, patchops.ErrNotFound) {
+						s.log.Warn("managed patch claim stale", "agent", ag.ID, "task", task.ID, "err", oerr)
+						continue
+					}
+					s.log.Warn("patch task authorization failed", "task", task.ID, "err", oerr)
+					writeError(w, http.StatusInternalServerError, "patch_payload_missing", "managed patch task has no valid authorization")
 					return
 				}
 				wire := op.Wire()
 				task.Patch = &wire
-				_ = s.patchops.MarkRunning(ctx, task.ID)
 				s.log.Info("agent claimed managed patch task", "agent", ag.ID, "task", task.ID, "operation", op.ID)
 				writeJSON(w, http.StatusOK, map[string]any{"task": task})
 				return

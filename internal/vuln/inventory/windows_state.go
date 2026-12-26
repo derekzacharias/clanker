@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 )
@@ -65,9 +66,14 @@ if (Test-Path $cbsRoot) {
   }
 }
 $channel=''
+$updateSource='windows_update'
 $au='HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'
-if ((Get-ItemProperty $au -ErrorAction SilentlyContinue).UseWUServer -eq 1) { $channel='WSUS' }
-elseif ($k.ServicingBranch) { $channel=[string]$k.ServicingBranch }
+$auProps=Get-ItemProperty $au -ErrorAction SilentlyContinue
+if ($auProps.UseWUServer -eq 1) {
+  $channel='WSUS'
+  $wuProps=Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+  if ($wuProps -and $wuProps.WUServer) { $updateSource=('wsus:' + [string]$wuProps.WUServer) } else { $updateSource='wsus' }
+} elseif ($k.ServicingBranch) { $channel=[string]$k.ServicingBranch }
 $arch=[string]$env:PROCESSOR_ARCHITECTURE
 $installType=[string]$k.InstallationType
 $binaries=@()
@@ -81,7 +87,7 @@ foreach ($rel in @('System32\ntdll.dll','System32\kernel32.dll','System32\kernel
 [pscustomobject]@{
   product=$k.ProductName; display=$k.DisplayVersion; build=$k.CurrentBuild; build_number=$k.CurrentBuildNumber;
   major=$k.CurrentMajorVersionNumber; minor=$k.CurrentMinorVersionNumber; ubr=$k.UBR;
-  edition=$k.EditionID; installation_type=$installType; servicing_channel=$channel; architecture=$arch;
+  edition=$k.EditionID; installation_type=$installType; servicing_channel=$channel; update_source=$updateSource; architecture=$arch;
   installed_kbs=$kbs; dotnet=$dotnet; pending_reboot=$pending; cbs_packages=$cbs; binary_versions=$binaries
 } | ConvertTo-Json -Compress -Depth 5`
 
@@ -92,17 +98,27 @@ const windowsUpdateScript = `$ErrorActionPreference='Stop'
 try {
   $session = New-Object -ComObject Microsoft.Update.Session
   $searcher = $session.CreateUpdateSearcher()
-  $result = $searcher.Search("IsInstalled=0 and IsHidden=0 and Type='Software'")
+  $result = $searcher.Search("IsInstalled=0 and Type='Software'")
   $out = @()
   foreach ($u in $result.Updates) {
     $kbs = @()
     foreach ($kb in $u.KBArticleIDs) { $kbs += "KB" + $kb }
     $cats = @()
     foreach ($c in $u.Categories) { $cats += $c.Name }
+    $uid = ''
+    $rev = 0
+    try { $uid = [string]$u.Identity.UpdateID; $rev = [int]$u.Identity.RevisionNumber } catch { }
+    $rel = ''
+    try { if ($u.LastDeploymentChangeTime) { $rel = $u.LastDeploymentChangeTime.ToUniversalTime().ToString('o') } } catch { }
+    $isHidden = $false; try { $isHidden = [bool]$u.IsHidden } catch { }
+    $isSuperseded = $false; try { $isSuperseded = [bool]$u.IsSuperseded } catch { }
+    $isInstalled = $false; try { $isInstalled = [bool]$u.IsInstalled } catch { }
     $out += [pscustomobject]@{
       title=$u.Title; kb_ids=$kbs; msrc_severity=$u.MsrcSeverity;
       classifications=$cats; reboot_behavior=[string]$u.InstallationBehavior.RebootBehavior;
-      downloaded=$u.IsDownloaded; support_url=$u.SupportURL
+      downloaded=$u.IsDownloaded; support_url=$u.SupportURL;
+      update_id=$uid; revision_number=$rev; hidden=$isHidden; superseded=$isSuperseded;
+      installed=$isInstalled; release_date=$rel; applicable=$true
     }
   }
   $hidden = @()
@@ -110,9 +126,17 @@ try {
     $hiddenResult = $searcher.Search("IsInstalled=0 and IsHidden=1 and Type='Software'")
     foreach ($hu in $hiddenResult.Updates) { $hidden += [string]$hu.Title }
   } catch { }
-  [pscustomobject]@{ status='ok'; updates=$out; hidden_updates=$hidden } | ConvertTo-Json -Compress -Depth 5
+  $source = 'windows_update'
+  try {
+    $au = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU' -ErrorAction SilentlyContinue
+    $wu = Get-ItemProperty 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate' -ErrorAction SilentlyContinue
+    if ($au -and [int]$au.UseWUServer -eq 1) {
+      if ($wu -and $wu.WUServer) { $source = 'wsus:' + [string]$wu.WUServer } else { $source = 'wsus' }
+    }
+  } catch { }
+  [pscustomobject]@{ status='ok'; updates=$out; hidden_updates=$hidden; source=$source; collected_at=(Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress -Depth 6
 } catch {
-  [pscustomobject]@{ status='unavailable'; error=$_.Exception.Message } | ConvertTo-Json -Compress
+  [pscustomobject]@{ status='unavailable'; error=$_.Exception.Message; source='windows_update'; collected_at=(Get-Date).ToUniversalTime().ToString('o') } | ConvertTo-Json -Compress -Depth 4
 }`
 
 // windowsDismScript asks DISM for servicing package state. CBS registry is read
@@ -204,6 +228,7 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 		Edition       string                `json:"edition"`
 		InstallType   string                `json:"installation_type"`
 		ServicingChan string                `json:"servicing_channel"`
+		UpdateSource  string                `json:"update_source"`
 		Architecture  string                `json:"architecture"`
 		Installed     []string              `json:"installed_kbs"`
 		DotNet        []string              `json:"dotnet"`
@@ -229,6 +254,10 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 	state.Edition = strings.TrimSpace(raw.Edition)
 	state.InstallationType = strings.TrimSpace(raw.InstallType)
 	state.ServicingChannel = strings.TrimSpace(raw.ServicingChan)
+	state.UpdateSource = strings.TrimSpace(raw.UpdateSource)
+	if state.UpdateSource == "" {
+		state.UpdateSource = "windows_update"
+	}
 	state.Architecture = strings.TrimSpace(raw.Architecture)
 	state.Major, _ = strconv.Atoi(jsonNumber(raw.Major))
 	state.Minor, _ = strconv.Atoi(jsonNumber(raw.Minor))
@@ -272,41 +301,38 @@ func (c *WindowsStateCollector) CollectState(ctx context.Context, opts Options) 
 
 	// Windows Update Agent: the authoritative applicability answer.
 	if wua, err := c.exec(ctx, windowsUpdateScript); err == nil {
-		var res struct {
-			Status  string `json:"status"`
-			Error   string `json:"error"`
-			Updates []struct {
-				Title           string   `json:"title"`
-				KBs             []string `json:"kb_ids"`
-				Severity        string   `json:"msrc_severity"`
-				Classifications []string `json:"classifications"`
-				Reboot          string   `json:"reboot_behavior"`
-				Downloaded      bool     `json:"downloaded"`
-				SupportURL      string   `json:"support_url"`
-			} `json:"updates"`
-			HiddenUpdates []string `json:"hidden_updates"`
-		}
-		if err := json.Unmarshal(wua, &res); err == nil && res.Status == "ok" {
-			state.WUAStatus = "ok"
-			state.HiddenUpdates = append([]string(nil), res.HiddenUpdates...)
-			for _, u := range res.Updates {
-				state.MissingUpdates = append(state.MissingUpdates, model.WindowsUpdate{
-					Title: u.Title, KBs: u.KBs, MsrcSeverity: u.Severity,
-					Classification: u.Classifications, RebootBehavior: u.Reboot,
-					Downloaded: u.Downloaded, SupportURL: u.SupportURL,
-				})
-			}
-			state.CollectorStatus["windows_update"] = fmt.Sprintf("ok (%d applicable updates, %d hidden excluded)", len(state.MissingUpdates), len(state.HiddenUpdates))
-		} else {
-			reason := "unavailable"
-			if res.Error != "" {
-				reason = "unavailable: " + res.Error
-			}
+		updates, hiddenNames, source, collectedAt, parseErr := parseWindowsUpdateRaw(wua)
+		if parseErr != nil {
+			reason := "unavailable: unreadable WUA output"
 			state.WUAStatus = reason
+			state.UpdateSourceKind = "unavailable"
+			state.UpdateLastError = reason
 			state.CollectorStatus["windows_update"] = reason
+		} else {
+			state.WUAStatus = "ok"
+			state.LiveWUAOK = true
+			state.UpdateSourceKind = "live_wua"
+			if source != "" {
+				state.UpdateSource = source
+			}
+			if !collectedAt.IsZero() {
+				t := collectedAt.UTC()
+				state.UpdateCollectedAt = &t
+			}
+			state.HiddenUpdates = hiddenNames
+			state.ObservedUpdates = append([]model.WindowsUpdate(nil), updates...)
+			for _, u := range updates {
+				if u.State == model.UpdateStateOffered && !u.IsInstalled && !u.IsHidden && !u.IsSuperseded {
+					state.MissingUpdates = append(state.MissingUpdates, u)
+				}
+			}
+			state.CollectorStatus["windows_update"] = fmt.Sprintf("ok (%d applicable updates, %d hidden, source %s)",
+				len(state.MissingUpdates), len(state.HiddenUpdates), state.UpdateSource)
 		}
 	} else {
 		state.WUAStatus = "unavailable: " + trimErr(err)
+		state.UpdateSourceKind = "unavailable"
+		state.UpdateLastError = state.WUAStatus
 		state.CollectorStatus["windows_update"] = state.WUAStatus
 	}
 
@@ -621,4 +647,329 @@ func trimErr(err error) string {
 		s = s[:160] + "…"
 	}
 	return strings.ReplaceAll(s, "\n", " ")
+}
+
+// parseWindowsUpdateRaw parses the read-only WUA JSON output into normalized
+// WindowsUpdate observations. It is pure so fixtures can be tested off Windows.
+func parseWindowsUpdateRaw(raw []byte) (updates []model.WindowsUpdate, hidden []string, source string, collectedAt time.Time, err error) {
+	var res struct {
+		Status        string   `json:"status"`
+		Error         string   `json:"error"`
+		Source        string   `json:"source"`
+		CollectedAt   string   `json:"collected_at"`
+		HiddenUpdates []string `json:"hidden_updates"`
+		Updates       []struct {
+			Title           string   `json:"title"`
+			KBs             []string `json:"kb_ids"`
+			Severity        string   `json:"msrc_severity"`
+			Classifications []string `json:"classifications"`
+			Reboot          string   `json:"reboot_behavior"`
+			Downloaded      bool     `json:"downloaded"`
+			SupportURL      string   `json:"support_url"`
+			UpdateID        string   `json:"update_id"`
+			RevisionNumber  int      `json:"revision_number"`
+			Hidden          bool     `json:"hidden"`
+			Superseded      bool     `json:"superseded"`
+			Installed       bool     `json:"installed"`
+			ReleaseDate     string   `json:"release_date"`
+			Applicable      bool     `json:"applicable"`
+		} `json:"updates"`
+	}
+	if jerr := json.Unmarshal(raw, &res); jerr != nil {
+		return nil, nil, "", time.Time{}, fmt.Errorf("unreadable WUA output: %w", jerr)
+	}
+	if !strings.EqualFold(strings.TrimSpace(res.Status), "ok") {
+		reason := strings.TrimSpace(res.Error)
+		if reason == "" {
+			reason = "WUA did not return ok"
+		}
+		return nil, nil, strings.TrimSpace(res.Source), time.Time{}, fmt.Errorf("wua unavailable: %s", reason)
+	}
+	cl := time.Time{}
+	if t, perr := time.Parse(time.RFC3339, strings.TrimSpace(res.CollectedAt)); perr == nil {
+		cl = t.UTC()
+	}
+	hidden = append([]string(nil), res.HiddenUpdates...)
+	source = strings.TrimSpace(res.Source)
+	for _, u := range res.Updates {
+		kbs := make([]string, 0, len(u.KBs))
+		seen := map[string]bool{}
+		for _, kb := range u.KBs {
+			n := strings.ToUpper(strings.TrimSpace(kb))
+			if n == "" {
+				continue
+			}
+			if !strings.HasPrefix(n, "KB") {
+				n = "KB" + n
+			}
+			if !seen[n] {
+				seen[n] = true
+				kbs = append(kbs, n)
+			}
+		}
+		sort.Strings(kbs)
+		state := model.UpdateStateOffered
+		if u.Installed {
+			state = model.UpdateStateInstalled
+		} else if u.Hidden {
+			state = model.UpdateStateHidden
+		} else if u.Superseded {
+			state = model.UpdateStateSuperseded
+		}
+		applicable := !u.Installed && !u.Hidden && !u.Superseded
+		observed := model.WindowsUpdate{
+			Title: strings.TrimSpace(u.Title), KBs: kbs, MsrcSeverity: strings.TrimSpace(u.Severity),
+			Classification: append([]string(nil), u.Classifications...), RebootBehavior: strings.TrimSpace(u.Reboot),
+			Downloaded: u.Downloaded, SupportURL: strings.TrimSpace(u.SupportURL),
+			UpdateID: strings.TrimSpace(u.UpdateID), RevisionNumber: u.RevisionNumber,
+			Platform: "windows", State: state, Applicable: applicable,
+			IsHidden: u.Hidden, IsSuperseded: u.Superseded, IsInstalled: u.Installed,
+			Source: source, SourceKind: "live_wua", ReleaseDate: strings.TrimSpace(u.ReleaseDate),
+			MetadataDate: strings.TrimSpace(u.ReleaseDate),
+		}
+		updates = append(updates, observed)
+	}
+	// Prefer live hidden titles, but include any hidden observation observed in
+	// the main query so hidden updates are never silently dropped.
+	hiddenSet := map[string]bool{}
+	for _, h := range hidden {
+		hiddenSet[h] = true
+	}
+	for _, u := range updates {
+		if u.IsHidden && u.Title != "" && !hiddenSet[u.Title] {
+			hiddenSet[u.Title] = true
+			hidden = append(hidden, u.Title)
+		}
+	}
+	return updates, hidden, source, cl, nil
+}
+
+// UpdateSnapshotsFromWindowsState converts enriched WindowsState observations
+// into typed update-domain snapshots. Live WUA and offline catalog evidence are
+// separate sources: offline catalog applicability is explicitly non-fresh so
+// it is never offered as a deployable online target. Old states without
+// enriched WUA identity produce no snapshot (caller records unknown).
+func UpdateSnapshotsFromWindowsState(ws model.WindowsState, observedAt time.Time) []model.UpdateSnapshot {
+	if observedAt.IsZero() {
+		observedAt = time.Now().UTC()
+	}
+	var out []model.UpdateSnapshot
+	product, build, arch := ws.Product, ws.Build, ws.Architecture
+	makeCandidates := func(list []model.WindowsUpdate, source string, sourceKind string) []model.UpdateCandidate {
+		cands := make([]model.UpdateCandidate, 0, len(list))
+		for _, u := range list {
+			kbs := MakeWindowsKBLists(u)
+			primary := ""
+			if len(kbs) > 0 {
+				primary = kbs[0]
+			}
+			state := u.State
+			if state == "" {
+				switch {
+				case u.IsInstalled:
+					state = model.UpdateStateInstalled
+				case u.IsHidden:
+					state = model.UpdateStateHidden
+				case u.IsSuperseded:
+					state = model.UpdateStateSuperseded
+				default:
+					state = model.UpdateStateOffered
+				}
+			}
+			severity := strings.ToLower(strings.TrimSpace(u.MsrcSeverity))
+			switch severity {
+			case "critical", "high", "medium", "low":
+			default:
+				severity = "unknown"
+			}
+			offered := strings.TrimSpace(u.UpdateID)
+			if offered == "" {
+				offered = primary
+			}
+			c := model.UpdateCandidate{
+				UpdateID: strings.TrimSpace(u.UpdateID), RevisionNumber: u.RevisionNumber,
+				KB: primary, KBs: kbs, Product: firstNonEmpty(u.Product, product), Build: firstNonEmpty(u.Build, build),
+				Architecture: firstNonEmpty(u.Architecture, arch), TargetBuild: u.Build,
+				Title: u.Title, Vendor: "Microsoft", Classifications: append([]string(nil), u.Classification...),
+				Severity: severity, ReleaseDate: firstNonEmpty(u.ReleaseDate, u.MetadataDate),
+				Source: firstNonEmpty(u.Source, source), CVEs: append([]string(nil), u.CVEs...),
+				State: state, Applicability: map[bool]string{true: "applicable", false: "not_applicable"}[u.Applicable && state == model.UpdateStateOffered],
+				InstalledVersion: build, OfferedVersion: offered,
+				ExpectedRestart: strings.TrimSpace(u.RebootBehavior) != "" && strings.TrimSpace(u.RebootBehavior) != "0",
+			}
+			if c.UpdateID == "" && primary == "" && c.PackageName == "" {
+				c.UpdateID = firstNonEmpty(u.Title, "unknown")
+			}
+			if c.KB == "" && c.UpdateID != "" && strings.HasPrefix(strings.ToUpper(c.UpdateID), "KB") {
+				c.KB = strings.ToUpper(c.UpdateID)
+				c.KBs = []string{c.KB}
+			}
+			cands = append(cands, c)
+		}
+		return cands
+	}
+	liveOK := ws.LiveWUAOK || (ws.WUAStatus == "ok" && ws.UpdateSourceKind == "live_wua")
+	if liveOK {
+		snap := model.UpdateSnapshot{
+			Provider: "windows_update", Platform: "windows",
+			Source: firstNonEmpty(ws.UpdateSource, "windows_update"), SourceKind: "live_wua",
+			Status: model.UpdateSourceFreshComplete, Freshness: "fresh",
+			Product: product, Build: build, Architecture: arch,
+			CollectedAt: observedAt, Candidates: makeCandidates(ws.ObservedUpdates, firstNonEmpty(ws.UpdateSource, "windows_update"), "live_wua"),
+		}
+		if ws.UpdateCollectedAt != nil && !ws.UpdateCollectedAt.IsZero() {
+			snap.CollectedAt = ws.UpdateCollectedAt.UTC()
+		}
+		out = append(out, snap)
+	} else {
+		reason := strings.TrimSpace(ws.UpdateLastError)
+		if reason == "" {
+			reason = strings.TrimSpace(ws.WUAStatus)
+		}
+		if reason == "" {
+			reason = "Windows Update Agent did not report a live observation"
+		}
+		out = append(out, model.UpdateSnapshot{
+			Provider: "windows_update", Platform: "windows",
+			Source: firstNonEmpty(ws.UpdateSource, "windows_update"), SourceKind: "unavailable",
+			Status: model.UpdateSourceUnreachable, Reason: reason, Freshness: "unavailable",
+			Product: product, Build: build, Architecture: arch, CollectedAt: observedAt,
+		})
+	}
+	if len(ws.OfflineCatalogUpdates) > 0 {
+		out = append(out, model.UpdateSnapshot{
+			Provider: "windows_update", Platform: "windows", Source: "offline_catalog",
+			SourceKind: "offline_catalog", Status: model.UpdateSourceStale,
+			Reason:    "offline WSUSSCN2 catalog applicability; not a deployable online Windows Update target",
+			Freshness: "stale", Product: product, Build: build, Architecture: arch,
+			CollectedAt: observedAt,
+			Candidates:  makeCandidates(ws.OfflineCatalogUpdates, "offline_catalog", "offline_catalog"),
+		})
+	}
+	return out
+}
+
+// MakeWindowsKBLists returns sorted unique normalized KBs for an update.
+func MakeWindowsKBLists(u model.WindowsUpdate) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(u.KBs))
+	for _, raw := range u.KBs {
+		n := strings.ToUpper(strings.TrimSpace(raw))
+		if n == "" {
+			continue
+		}
+		if !strings.HasPrefix(n, "KB") {
+			n = "KB" + n
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// CollectUpdateSnapshots performs routine read-only Windows applicable-update
+// collection independently of a full vulnerability scan, using the same
+// read-only collector seam/scripts. It never downloads, installs or hides an
+// update. Partial/unavailable WUA evidence is returned as a non-fresh snapshot.
+func (c *WindowsStateCollector) CollectUpdateSnapshots(ctx context.Context, opts Options) ([]model.UpdateSnapshot, error) {
+	if c.Exec == nil && platform() != "windows" {
+		return []model.UpdateSnapshot{{
+			Provider: "windows_update", Platform: "windows", Source: "windows_update",
+			SourceKind: "unavailable", Status: model.UpdateSourceUnsupported,
+			Reason: "Windows Update Agent collector only runs on Windows", CollectedAt: time.Now().UTC(),
+		}}, ErrUnavailable
+	}
+	execFn := c.exec
+	now := time.Now().UTC()
+	rawState, err := execFn(ctx, windowsStateScript)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("windows state collection canceled/timed out: %w", ctx.Err())
+		}
+		return []model.UpdateSnapshot{{
+			Provider: "windows_update", Platform: "windows", Source: "windows_update",
+			SourceKind: "unavailable", Status: model.UpdateSourceUnreachable,
+			Reason: "windows state collection failed: " + trimErr(err), CollectedAt: now,
+		}}, err
+	}
+	var base model.WindowsState
+	var raw struct {
+		Product       string   `json:"product"`
+		Display       string   `json:"display"`
+		Build         string   `json:"build"`
+		Major         any      `json:"major"`
+		Minor         any      `json:"minor"`
+		UBR           any      `json:"ubr"`
+		ServicingChan string   `json:"servicing_channel"`
+		UpdateSource  string   `json:"update_source"`
+		Architecture  string   `json:"architecture"`
+		Installed     []string `json:"installed_kbs"`
+		Pending       []string `json:"pending_reboot"`
+	}
+	if json.Unmarshal(rawState, &raw) == nil {
+		base.Product = strings.TrimSpace(raw.Product)
+		base.DisplayVersion = strings.TrimSpace(raw.Display)
+		if corrected, changed := WindowsMarketingName(base.Product, windowsBuild(raw.Build, raw.Major, raw.Minor, raw.UBR)); changed {
+			base.Product = corrected
+		}
+		base.Build = windowsBuild(raw.Build, raw.Major, raw.Minor, raw.UBR)
+		if strings.TrimSpace(raw.Build) != "" {
+			base.BuildNumber = strings.TrimSpace(raw.Build)
+		}
+		base.Architecture = strings.TrimSpace(raw.Architecture)
+		base.InstalledUpdates = raw.Installed
+		base.PendingReasons = raw.Pending
+		base.PendingReboot = len(raw.Pending) > 0
+		base.UpdateSource = strings.TrimSpace(raw.UpdateSource)
+		if base.UpdateSource == "" {
+			base.UpdateSource = "windows_update"
+		}
+	}
+	wuaRaw, wuaErr := execFn(ctx, windowsUpdateScript)
+	if wuaErr != nil {
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("windows update refresh canceled/timed out: %w", ctx.Err())
+		}
+		base.WUAStatus = "unavailable: " + trimErr(wuaErr)
+		base.UpdateSourceKind = "unavailable"
+		base.UpdateLastError = base.WUAStatus
+		return UpdateSnapshotsFromWindowsState(base, now), wuaErr
+	}
+	updates, _, source, collectedAt, parseErr := parseWindowsUpdateRaw(wuaRaw)
+	if parseErr != nil {
+		base.WUAStatus = "unavailable: " + parseErr.Error()
+		base.UpdateSourceKind = "unavailable"
+		base.UpdateLastError = base.WUAStatus
+		return UpdateSnapshotsFromWindowsState(base, now), parseErr
+	}
+	base.WUAStatus = "ok"
+	base.LiveWUAOK = true
+	base.UpdateSourceKind = "live_wua"
+	if source != "" {
+		base.UpdateSource = source
+	}
+	if !collectedAt.IsZero() {
+		t := collectedAt.UTC()
+		base.UpdateCollectedAt = &t
+	}
+	for i := range updates {
+		updates[i].Product = base.Product
+		updates[i].Platform = "windows"
+		updates[i].Architecture = base.Architecture
+		// Live WUA update objects do not expose a target build. Never copy the
+		// installed build into the target build field: doing so makes the planner
+		// believe the update is already installed and reject a real offered
+		// cumulative update. Offline catalogs and explicit build metadata remain
+		// untouched.
+	}
+	base.ObservedUpdates = updates
+	for _, u := range updates {
+		if u.State == model.UpdateStateOffered && !u.IsHidden && !u.IsSuperseded && !u.IsInstalled {
+			base.MissingUpdates = append(base.MissingUpdates, u)
+		}
+	}
+	return UpdateSnapshotsFromWindowsState(base, now), nil
 }

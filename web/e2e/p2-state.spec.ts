@@ -33,10 +33,12 @@ test.describe("P2 state consistency", () => {
   });
 
   test("Fleet is a top-level screen and the old settings tab redirects", async ({ page }) => {
+    // Legacy Fleet remains a compatible safe view; primary navigation now uses
+    // the unified Endpoints workspace.
     await page.goto("/fleet");
     await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
     const nav = page.getByRole("navigation", { name: "Workflow", exact: true });
-    await expect(nav.getByRole("link", { name: "Fleet", exact: true })).toHaveAttribute("aria-current", "page");
+    await expect(nav.getByRole("link", { name: "Endpoints", exact: true })).toBeVisible();
     await page.goto("/settings?tab=agents");
     await expect(page).toHaveURL(/\/fleet$/);
     await expect(page.getByRole("heading", { level: 1, name: "Fleet" })).toBeVisible();
@@ -52,13 +54,14 @@ test.describe("P2 state consistency", () => {
     await page.getByRole("tab", { name: /Verification/ }).click();
     await expect.poll(() => new URL(page.url()).search).toContain("tab=verification");
     await expect(page.getByRole("heading", { name: "Proof & reporting" })).toBeVisible();
-    await page.getByRole("tab", { name: /Team Queue/ }).click();
-    await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveAttribute("aria-selected", "true");
+    // Team Queue moved to optional Administration; the legacy tab trigger is gone.
+    await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveCount(0);
     // Legacy /fix-verify bookmarks keep working and land in Remediation.
     await page.goto("/remediation");
     await expect(page.getByRole("heading", { level: 1, name: "Remediation" })).toBeVisible();
     await page.goto("/ownership");
-    await expect(page.getByRole("tab", { name: /Team Queue/ })).toHaveAttribute("aria-selected", "true");
+    await expect(page.getByText(/Optional workflow moved to Administration/i)).toBeVisible();
+    await expect(page.getByRole("table", { name: /Remediation work items/i })).toBeVisible();
   });
 
   test("revoking an endpoint requires a confirmation naming the target", async ({ page }) => {
@@ -83,11 +86,11 @@ test.describe("P2 state consistency", () => {
     await expect(page.getByRole("row", { name: new RegExp(endpoint.host) })).toHaveCount(0);
   });
 
-  test("overview shows an explicit error instead of zero counts when Remediation fails", async ({ page }) => {
-    await page.route("**/api/fix-verify/summary", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "fix verify store offline", code: "unavailable" }) }));
+  test("dashboard shows an explicit error instead of zero counts when metrics fail", async ({ page }) => {
+    await page.route("**/api/patch/dashboard", (route) => route.fulfill({ status: 503, contentType: "application/json", body: JSON.stringify({ error: "patch dashboard store offline", code: "unavailable" }) }));
     await page.goto("/");
-    await expect(page.getByText(/Some overview data could not be loaded/i)).toBeVisible();
-    await expect(page.getByText(/fix verify store offline/i).first()).toBeVisible();
-    await expect(page.getByText(/unknown \(—\), not zero/i)).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
+    await expect(page.getByText(/Could not load the patch dashboard/i)).toBeVisible();
+    await expect(page.getByText(/patch dashboard store offline/i).first()).toBeVisible();
   });
 });

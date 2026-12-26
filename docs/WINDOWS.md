@@ -14,7 +14,7 @@ decided, how sources disagree, and what is still not covered.
 | `Get-HotFix` / `Win32_QuickFixEngineering` | installed KB identifiers | a permission failure is recorded, not silently empty |
 | CBS registry and DISM `/Get-Packages` | servicing packages, versions, state and release type | CBS is a fast fallback; DISM adds release type/state when available |
 | Windows Update Agent history | recent install and uninstall events (up to 200) | supplemental evidence; uninstall events are retained as evidence, not treated as active installs |
-| **Windows Update Agent** (COM) | applicable, not-installed updates with KB IDs, MSRC severity, classification, reboot behaviour | read-only `Search("IsInstalled=0 and IsHidden=0 and Type='Software'")`; nothing is downloaded or installed |
+| **Windows Update Agent** (COM) | applicable, not-installed updates with stable `UpdateID`/`RevisionNumber`, all KB IDs, MSRC severity, classification, reboot behaviour, release/metadata date, and separate hidden/superseded/installed flags; configured WSUS/vendor source | read-only `Search("IsInstalled=0 and Type='Software'")` plus hidden search; nothing is downloaded, installed or hidden; legacy `MissingUpdates` remains offered-only, `ObservedUpdates` retains all states for the update catalog |
 | `Get-AppxPackage` | MSIX / Store packages | per-user: only the packages of the account running the scan are visible |
 | Registry Uninstall hives | 32/64-bit and per-user desktop applications | Edge, Chrome, Office, VMware Tools, runtimes |
 | NDP / shared FX keys | .NET Framework and runtime versions | |
@@ -26,6 +26,33 @@ and no reboot is initiated. `Win32_Product` is never used (it triggers MSI recon
 Older agents that report only `Build`, `InstalledUpdates`, `MissingUpdates` and `WUAStatus` remain
 supported: the full build string is parsed into major/minor/build/UBR and build correlation runs the
 same way. New fields are additive.
+
+## 1a. Normalized update evidence and refresh
+
+Windows State can be converted to the Prompt 15 normalized available-update
+snapshots (`UpdateSnapshotsFromWindowsState`). Live WUA observations produce a
+`fresh_complete` snapshot from the configured source (`windows_update` or
+`wsus:<server>`), including hidden/superseded states, multiple KBs, product,
+build and architecture applicability context, and unknown severity when no
+MSRC evidence exists. A complete live zero-update search is an explicit
+`fresh_complete` zero, while WUA errors/timeouts produce an explicit
+`unreachable` snapshot, never zero missing.
+
+An offline WSUSSCN2 catalog is kept as a separate `offline_catalog` source with
+status `stale` and is **not** automatically a deployable online target; live
+and offline snapshots are distinct. Optional CVE linkage is added only from
+validated MSRC data matched by product/release/architecture; unmapped,
+wrong-product, ARM-only or non-security updates keep empty CVEs and unknown
+severity.
+
+`clanker-guard-agent` satisfies the read-only `update_refresh` task with the
+same Windows collector seam independently of a full vulnerability assessment.
+The resulting `update_refresh` report carries only normalized observations (it
+never contributes findings, absence evidence or report-history assessments) and
+is delivered through the existing task-bound durable report path. Linux native
+offered-update discovery is added by Prompts 17–18; until then it reports
+`unsupported` honestly. Live Windows collection is still pending Prompt 14
+native lab validation.
 
 ## 2. Multi-source detection
 

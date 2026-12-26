@@ -313,13 +313,34 @@ func ApplyOfflineCatalog(ws *model.WindowsState, path string) (int, error) {
 		seen[strings.ToLower(strings.Join(u.KBs, ","))+"|"+strings.ToLower(strings.TrimSpace(u.Title))] = true
 	}
 	added := 0
+	liveOK := strings.EqualFold(strings.TrimSpace(ws.WUAStatus), "ok") && ws.LiveWUAOK
 	for _, u := range updates {
 		key := strings.ToLower(strings.Join(u.KBs, ",")) + "|" + strings.ToLower(strings.TrimSpace(u.Title))
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
+		u.Source = "offline_catalog"
+		u.SourceKind = "offline_catalog"
+		u.Platform = "windows"
+		if u.Product == "" {
+			u.Product = ws.Product
+		}
+		if u.Build == "" {
+			u.Build = ws.Build
+		}
+		if u.Architecture == "" {
+			u.Architecture = ws.Architecture
+		}
+		if u.State == "" {
+			u.State = model.UpdateStateOffered
+		}
+		if u.UpdateID == "" && len(u.KBs) > 0 {
+			u.UpdateID = u.KBs[0]
+		}
 		ws.MissingUpdates = append(ws.MissingUpdates, u)
+		ws.OfflineCatalogUpdates = append(ws.OfflineCatalogUpdates, u)
+		ws.ObservedUpdates = append(ws.ObservedUpdates, u)
 		added++
 	}
 	ws.OfflineCatalogUsed = true
@@ -327,7 +348,9 @@ func ApplyOfflineCatalog(ws *model.WindowsState, path string) (int, error) {
 	if ws.CollectorStatus == nil {
 		ws.CollectorStatus = map[string]string{}
 	}
-	liveOK := strings.EqualFold(strings.TrimSpace(ws.WUAStatus), "ok")
+	if !liveOK {
+		ws.UpdateSourceKind = "offline_catalog"
+	}
 	if !liveOK {
 		ws.WUAStatus = "ok"
 		ws.CollectorStatus["windows_update"] = fmt.Sprintf("ok (offline catalog: %d applicable updates)", len(ws.MissingUpdates))

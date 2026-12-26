@@ -1,17 +1,16 @@
 import {
+  FileBarChart2,
   KeyRound,
   LayoutDashboard,
   Menu,
   Moon,
   Network,
+  Package,
   Plus,
-  Radar,
+  Rocket,
   Search,
-  Server,
   Settings as SettingsIcon,
-  Wrench,
-  ShieldAlert,
-  Sparkles,
+  SlidersHorizontal,
   Sun,
   X,
 } from "lucide-react";
@@ -21,35 +20,55 @@ import { useTheme } from "../lib/useTheme";
 import { UserProfileMenu } from "./UserProfileMenu";
 import { Brand } from "./Brand";
 import { Button } from "./ui/Button";
-import { AskGuard } from "./AskGuard";
 import { AuthGate } from "./AuthGate";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { ApiError, api, getToken, setToken, type AuthSession } from "../lib/api";
 import { useAppVersion } from "../lib/version";
 
-// Navigation follows the workflow: scan → prioritize → review fix → apply → verify → proof.
-// Primary navigation is Overview, Assets, Scans, Findings, Remediation, Fleet, Administration.
-// Fleet owns endpoint agents as a top-level destination; legacy /fix-verify and /ownership
-// routes render Remediation so old bookmarks keep working.
+// Patch-first primary navigation: Dashboard, Endpoints, Updates, Deployments,
+// Policies and Reports, with Administration as the secondary management area.
+// Legacy URLs (/assets, /fleet, /scans, /vulnerabilities, /remediation, /fix-verify,
+// /ownership, /reports/:id) remain reachable and map to the relevant primary item.
 const NAV = [
-  { to: "/", label: "Overview", icon: LayoutDashboard },
-  { to: "/assets", label: "Assets", icon: Server },
-  { to: "/scans", label: "Scans", icon: Radar },
-  { to: "/vulnerabilities", label: "Findings", icon: ShieldAlert },
-  { to: "/remediation", label: "Remediation", icon: Wrench },
-  { to: "/fleet", label: "Fleet", icon: Network },
+  { to: "/", label: "Dashboard", icon: LayoutDashboard },
+  { to: "/endpoints", label: "Endpoints", icon: Network },
+  { to: "/updates", label: "Updates", icon: Package },
+  { to: "/deployments", label: "Deployments", icon: Rocket },
+  { to: "/policies", label: "Policies", icon: SlidersHorizontal },
+  { to: "/reports", label: "Reports", icon: FileBarChart2 },
 ];
 
 // Administration is separated: it is not part of the daily loop, and mixing it into the list
-// makes the operational items harder to scan.
+// makes the operational items harder to scan. Optional workflows live inside
+// Administration → Advanced & optional instead of the primary navigation.
 const ADMIN_NAV = [{ to: "/settings", label: "Administration", icon: SettingsIcon }];
+
+function navItemActive(to: string, pathname: string): boolean {
+  switch (to) {
+    case "/":
+      return pathname === "/";
+    case "/endpoints":
+      return pathname === "/endpoints" || pathname.startsWith("/endpoints/") ||
+        pathname === "/assets" || pathname.startsWith("/assets/") || pathname === "/fleet";
+    case "/updates":
+      return pathname === "/updates" || pathname.startsWith("/updates/");
+    case "/deployments":
+      return pathname === "/deployments" || pathname.startsWith("/deployments/");
+    case "/policies":
+      return pathname === "/policies";
+    case "/reports":
+      return pathname === "/reports" || pathname.startsWith("/reports/") ||
+        pathname === "/scans" || pathname.startsWith("/scans/");
+    default:
+      return pathname === to || pathname.startsWith(to + "/");
+  }
+}
 
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const { theme, toggleTheme } = useTheme();
   const [mobileNav, setMobileNav] = useState(false);
   const [signingOut, setSigningOut] = useState(false);
-  const [askOpen, setAskOpen] = useState(false);
   const [query, setQuery] = useState("");
   const [authNeeded, setAuthNeeded] = useState(false);
   const [authReason, setAuthReason] = useState<"required" | "rejected" | "manual">("required");
@@ -197,12 +216,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const renderNav = (items: typeof NAV, label: string) => (
     <nav aria-label={label} className="flex flex-col gap-1">
       {items.map((item) => {
-        const active =
-          item.to === "/"
-            ? pathname === "/"
-            : item.to === "/remediation"
-              ? pathname === "/remediation" || pathname.startsWith("/remediation/") || pathname === "/fix-verify" || pathname.startsWith("/fix-verify/") || pathname === "/ownership"
-              : pathname === item.to || pathname.startsWith(item.to + "/");
+        const active = navItemActive(item.to, pathname);
         const Icon = item.icon;
         return (
           <Link
@@ -310,11 +324,6 @@ export function AppShell({ children }: { children: ReactNode }) {
               </div>
             </form>
 
-            <Button variant="secondary" size="sm" onClick={() => setAskOpen(true)} className="ask-guard hidden border-border sm:inline-flex">
-              <Sparkles className="size-4 text-accent" aria-hidden="true" />
-              Ask Guard
-            </Button>
-
             <span className="mx-1 hidden h-6 w-px bg-border sm:block" aria-hidden="true" />
             {session?.authenticated ? (
               <UserProfileMenu
@@ -395,8 +404,6 @@ export function AppShell({ children }: { children: ReactNode }) {
           )}
         </main>
       </div>
-
-      <AskGuard open={askOpen} onOpenChange={setAskOpen} />
 
       {authNeeded ? (
         <AuthGate

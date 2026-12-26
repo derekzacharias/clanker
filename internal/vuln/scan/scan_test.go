@@ -173,6 +173,37 @@ func TestRunRefusesEmptyInventory(t *testing.T) {
 	}
 }
 
+type windowsStateOnlyCollector struct{}
+
+func (windowsStateOnlyCollector) Name() string { return "windows_state" }
+func (windowsStateOnlyCollector) Collect(context.Context, inventory.Options) ([]model.Package, error) {
+	return nil, nil
+}
+func (windowsStateOnlyCollector) CollectState(context.Context, inventory.Options) (model.WindowsState, error) {
+	return model.WindowsState{
+		Product: "Windows Server 2019 Standard Evaluation", Build: "10.0.17763.737",
+		Architecture: "AMD64", WUAStatus: "ok", LiveWUAOK: true, UpdateSource: "windows_update",
+		ObservedUpdates: []model.WindowsUpdate{},
+	}, nil
+}
+
+func TestRunAllowsWindowsServicingStateWithoutPackages(t *testing.T) {
+	root := t.TempDir()
+	res, err := Run(context.Background(), Options{
+		Root:       root,
+		Collectors: []inventory.Collector{windowsStateOnlyCollector{}},
+		CachePath:  filepath.Join(t.TempDir(), "intel.db"),
+		Offline:    true,
+		Stderr:     io_Discard{},
+	})
+	if err != nil {
+		t.Fatalf("Windows servicing state without registry packages must scan: %v", err)
+	}
+	if res.Report.Inventory.Windows == nil || res.Report.Inventory.Windows.Build != "10.0.17763.737" {
+		t.Fatalf("Windows state lost from report: %+v", res.Report.Inventory.Windows)
+	}
+}
+
 // io_Discard keeps the tests quiet without importing io/os in each case.
 type io_Discard struct{}
 

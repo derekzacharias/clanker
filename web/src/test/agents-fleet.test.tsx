@@ -100,9 +100,30 @@ function agentsFixture() {
   };
 }
 
-function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean }; hostnameMismatch?: boolean; unassessed?: boolean }) {
+function mockAgents(overrides?: { enrolled?: unknown[]; permissions?: { read: boolean; write: boolean; admin: boolean }; hostnameMismatch?: boolean; unassessed?: boolean; capabilities?: boolean }) {
   const payload = agentsFixture();
   if (overrides?.enrolled) payload.fleet.enrolled = overrides.enrolled as typeof payload.fleet.enrolled;
+  if (overrides?.capabilities) {
+    const check = { ok: true, status: "ok", observed_at: "2026-12-25T12:00:00Z" };
+    Object.assign(payload.fleet.enrolled[0], {
+      managed_patching: true, managed_patch_ready: true,
+      patch_capability: {
+        protocol_version: 1, service_identity: "systemd-system", elevated: true, platform: "debian", adapter: "apt", adapter_version: "1",
+        service: check, privilege: check, adapter_check: check, source_reachability: check, update_data_freshness: check,
+        ready: true, observed_at: "2026-12-25T12:00:00Z",
+      },
+    });
+    Object.assign(payload.fleet.enrolled[1], {
+      managed_patching: true, managed_patch_ready: false, managed_patch_blocked_reason: "missing_privilege",
+      patch_capability: {
+        protocol_version: 1, service_identity: "systemd-user", elevated: false, platform: "debian", adapter: "apt", adapter_version: "1",
+        service: { ...check, ok: false, status: "blocked", reason: "missing_privilege" },
+        privilege: { ...check, ok: false, status: "blocked", reason: "missing_privilege" },
+        adapter_check: check, source_reachability: check, update_data_freshness: check,
+        ready: false, blocked_reason: "missing_privilege", observed_at: "2026-12-25T12:00:00Z",
+      },
+    });
+  }
   if (overrides?.hostnameMismatch) payload.fleet.enrolled[1].hostname_mismatch = "db01-renamed";
   if (overrides?.unassessed) {
     payload.fleet.enrolled[0] = {
@@ -304,6 +325,20 @@ describe("fleet and assets reconciliation", () => {
     expect(within(web01).getByText("no assessment yet")).toBeInTheDocument();
     expect(within(web01).getByText(/awaiting first assessment/)).toBeInTheDocument();
     expect(within(web01).getByText("—")).toBeInTheDocument();
+  });
+});
+
+describe("fleet managed patch capability", () => {
+  it("shows ready and blocked capability evidence read-only", async () => {
+    mockAgents({ capabilities: true });
+    render(<Fleet />);
+    const table = await screen.findByRole("table", { name: /Enrolled endpoints/i });
+    const ready = within(table).getByRole("row", { name: /web01/ });
+    expect(within(ready).getByText("Ready")).toBeInTheDocument();
+    expect(within(ready).getByText(/systemd-system/)).toBeInTheDocument();
+    const blocked = within(table).getByRole("row", { name: /db01/ });
+    expect(within(blocked).getByText("Blocked")).toBeInTheDocument();
+    expect(within(blocked).getByText("missing privilege")).toBeInTheDocument();
   });
 });
 

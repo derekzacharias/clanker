@@ -257,3 +257,59 @@ func TestWindowsUnrelatedKBsAreNotPresentedAsSuperseding(t *testing.T) {
 		t.Fatalf("ambiguous Windows KBs produced guidance: %+v", plan.Guidance)
 	}
 }
+
+func TestCuratedEdgeApplicationPlanIsVerifiedAndExact(t *testing.T) {
+	in := InputFromUpdateCandidate(UpdateCandidateInput{
+		Asset: "win11", Provider: "windows_app", Platform: "windows",
+		UpdateID: "microsoft-edge:stable:x64", Revision: "159.0.4402.78",
+		PackageName: "MicrosoftEdge", Product: "Microsoft Edge", Architecture: "x64",
+		TargetVersion: "159.0.4402.78", InstalledVersion: "159.0.4402.55",
+		Source: "edge_enterprise", Title: "Microsoft Edge 159.0.4402.78", Vendor: "Microsoft Corporation",
+		Severity: "high", CVEs: []string{"CVE-2027-1080", "CVE-2027-1082"},
+	})
+	plan := Build(in)
+	if plan.Kind != KindWindowsApplication || plan.Manager != "edge_enterprise" || plan.Platform != "windows" ||
+		plan.Status != StatusVerified || plan.Readiness != ReadinessReady || plan.Target != "159.0.4402.78" ||
+		plan.ApplicationID != "microsoft-edge" || plan.ApplicationChannel != "stable" || plan.PackageArchitecture != "x64" {
+		t.Fatalf("curated Edge plan = %+v", plan)
+	}
+	if len(plan.Rollback) != 0 || plan.Restart.Required || plan.RecoveryNote == "" || len(plan.Warnings) == 0 || len(plan.Operational) == 0 {
+		t.Fatalf("curated Edge rollback/restart/warnings missing: %+v", plan)
+	}
+	checkCommands := append(append([]Command{}, plan.Preflight...), plan.Verify...)
+	for _, step := range plan.Guidance {
+		checkCommands = append(checkCommands, step.Commands...)
+	}
+	for _, cmd := range checkCommands {
+		joined := strings.Join(cmd.Lines, " ")
+		if strings.Contains(strings.ToLower(joined), "download.microsoft.com/") || strings.Contains(strings.ToLower(joined), "invoke-webrequest") || strings.Contains(strings.ToLower(joined), "winget") {
+			t.Fatalf("curated Edge plan contains arbitrary download/winget guidance: %+v", cmd)
+		}
+	}
+	// Unknown/fabricated app target never becomes a verified managed plan.
+	bad := InputFromUpdateCandidate(UpdateCandidateInput{
+		Asset: "win11", Provider: "windows_app", Platform: "windows",
+		UpdateID: "microsoft-edge:stable:x64", TargetVersion: "159.0.4402.99", InstalledVersion: "159.0.4402.55",
+		PackageName: "MicrosoftEdge", Product: "Microsoft Edge", Architecture: "x64", Source: "edge_enterprise",
+	})
+	badPlan := Build(bad)
+	if badPlan.Status == StatusVerified || badPlan.Readiness == ReadinessReady {
+		t.Fatalf("unallowlisted Edge target planned as ready: %+v", badPlan)
+	}
+	// Already-current or newer installed version is not a downgrade plan.
+	current := in
+	current.InstalledVersion = "159.0.4402.78"
+	currentPlan := Build(current)
+	if currentPlan.Status == StatusVerified || currentPlan.Readiness == ReadinessReady {
+		t.Fatalf("already-current Edge target planned: %+v", currentPlan)
+	}
+	// Generic WinGet desktop application guidance remains requires_review/winget.
+	winget := Build(Input{
+		Asset: "win11", OS: "windows", Product: "7-Zip", InstalledVersion: "23.0", FixedVersion: "24.0",
+		Ecosystem: "Windows", Category: "desktop_application", Source: "NVD",
+		Applicability: "confirmed_applicability", Confidence: "high",
+	})
+	if winget.Kind != KindWindowsApplication || winget.Manager != "winget" || winget.Status != StatusReview {
+		t.Fatalf("generic winget plan changed: %+v", winget)
+	}
+}

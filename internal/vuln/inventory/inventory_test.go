@@ -2,12 +2,14 @@ package inventory
 
 import (
 	"context"
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 func mustOpen(t *testing.T, name string) *os.File {
@@ -489,7 +491,7 @@ func TestWindowsInventoryScriptHasNoPipelineReturns(t *testing.T) {
 	if strings.Contains(windowsInventoryScript, "{ return }") {
 		t.Fatal("return inside a ForEach-Object block terminates the whole PowerShell script; filter with Where-Object instead")
 	}
-	if !strings.Contains(windowsInventoryScript, "Add-Uninstall") {
+	if !strings.Contains(windowsInventoryScript, "Get-Uninstall") {
 		t.Fatal("the uninstall walk must be present")
 	}
 }
@@ -573,5 +575,66 @@ func TestNewWindowsServicingScriptsAreReadOnly(t *testing.T) {
 	}
 	if !strings.Contains(windowsHistoryScript, "QueryHistory") {
 		t.Fatal("Windows Update history evidence missing")
+	}
+}
+
+func TestWindowsInventoryScriptAssignsFunctionOutputToScriptScope(t *testing.T) {
+	if !strings.Contains(windowsInventoryScript, "$out += @(Get-Uninstall") {
+		t.Fatal("uninstall registry function must return objects into outer $out; local scope assignments would silently drop applications")
+	}
+	for _, bad := range []string{"Download()", ".Install()", "Start-Process", "Stop-Process", "Set-ItemProperty", "Remove-Item"} {
+		if strings.Contains(windowsInventoryScript, bad) {
+			t.Fatalf("windows registry inventory script became mutating (%s)", bad)
+		}
+	}
+}
+
+func TestDetectEdgeUsesFixedReadOnlyProbeAndParsesResult(t *testing.T) {
+	var seen string
+	out := []byte(`{"found":true,"version":"159.0.4402.55","channel":"stable","scope":"machine","arch":"x64","publisher":"Microsoft Corporation","path":"C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe","running":false,"binary_signature_ok":true,"os_arch":"AMD64"}`)
+	inst, osArch, err := DetectEdge(context.Background(), func(_ context.Context, script string) ([]byte, error) {
+		seen = script
+		return out, nil
+	})
+	if err != nil || !inst.Found || inst.Version != "159.0.4402.55" || osArch != "AMD64" || !inst.BinarySignatureOK {
+		t.Fatalf("DetectEdge = %+v %q %v", inst, osArch, err)
+	}
+	if seen != winapps.EdgeDetectionScript {
+		t.Fatal("DetectEdge did not use the fixed detection script")
+	}
+	if !strings.Contains(seen, "ConvertTo-Json -Compress") {
+		t.Fatal("Edge detection script must emit compact JSON for the agent parser")
+	}
+	for _, bad := range []string{"Download", "Install", "Stop-Process", "Start-Process", "Set-ItemProperty", "Remove-Item", "msiexec"} {
+		if strings.Contains(seen, bad) {
+			t.Fatalf("Edge detection script became mutating (contains %s)", bad)
+		}
+	}
+	// Missing Edge output is explicit, not an empty-version false clean.
+	inst, _, err = DetectEdge(context.Background(), func(context.Context, string) ([]byte, error) {
+		return []byte(`{"found":false,"version":"","channel":"","scope":"","arch":"","publisher":"","path":"","running":false,"binary_signature_ok":false,"os_arch":"AMD64"}`), nil
+	})
+	if err != nil || inst.Found || inst.Version != "" {
+		t.Fatalf("missing Edge detection = %+v %v", inst, err)
+	}
+}
+
+func TestParseWindowsInventoryDecodesBase64Envelope(t *testing.T) {
+	payload := `[{"name":"Microsoft Edge","version":"159.0.4402.78","publisher":"Microsoft Corporation","scope":"machine","arch":"x64","product_id":"edge","source":"registry"}]`
+	encoded := base64.StdEncoding.EncodeToString([]byte(payload))
+	pkgs := parseWindowsInventory([]byte("CLANKER_INVENTORY_B64:" + encoded))
+	if len(pkgs) != 1 || pkgs[0].Name != "Microsoft Edge" || pkgs[0].Version != "159.0.4402.78" {
+		t.Fatalf("base64 envelope parse = %+v", pkgs)
+	}
+	if pkgs := parseWindowsInventory([]byte("CLANKER_INVENTORY_B64:not-base64!")); len(pkgs) != 0 {
+		t.Fatalf("malformed envelope accepted: %+v", pkgs)
+	}
+}
+
+func TestParseWindowsInventoryAcceptsNumericDisplayVersion(t *testing.T) {
+	raw := []byte(`[{"name":"Example App","version":7,"publisher":"Vendor","scope":"machine","arch":"x64","product_id":"x","msi":true,"source":"registry"},{"name":"Microsoft Edge","version":"159.0.4402.78","publisher":"Microsoft Corporation","scope":"machine","arch":"x64","product_id":"edge","msi":false,"source":"registry"}]`)
+	pkgs := parseWindowsInventory(raw)
+	if len(pkgs) != 2 || pkgs[0].Version != "7" || pkgs[1].Name != "Microsoft Edge" || pkgs[1].Version != "159.0.4402.78" {
+		t.Fatalf("numeric windows version parse = %+v", pkgs)
 	}
 }

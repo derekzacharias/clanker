@@ -29,6 +29,146 @@ paths:
     get:
       parameters: [{ name: host, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: AssetDetail including coverage_notices } }
+  /api/groups:
+    get:
+      summary: List built-in and persistent endpoint groups with evaluated member/exclusion counts, mode, revision and last evaluation (read permission)
+      parameters:
+        - { name: include_archived, in: query, schema: { type: boolean, default: false }, description: "Include archived history groups" }
+      responses:
+        "200": { description: "EndpointGroupListResponse (items, total, generated_at); items include builtin, archived, member_count, excluded_count, unresolved_count, evaluated_at, last_evaluated_at" }
+    post:
+      summary: Create a static or dynamic endpoint group (administrator)
+      description: >
+        Static groups store explicit canonical member_ids; dynamic groups store an
+        allowlisted filter grammar and require at least one rule. exclude_ids
+        always remove endpoints and remain visible. Unknown JSON attributes,
+        unsupported values, duplicate active names and reserved built-in names
+        fail explicitly. Audited as patch.group_create.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointGroupInput" }
+      responses:
+        "201": { description: EndpointGroupSummary with evaluated counts }
+        "400": { description: "invalid_group, unknown_endpoint_ids" }
+        "409": { description: group_name_conflict }
+  /api/groups/preview:
+    post:
+      summary: Validate a draft group and preview evaluated members, exclusions, unresolved IDs and warnings without saving (read permission)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointGroupInput" }
+      responses:
+        "200": { description: "EndpointGroupPreviewResponse (valid, mode, evaluated_at, total, excluded_count, unresolved_ids, page, page_size, pages, members, exclusions, warnings)" }
+        "400": { description: "invalid_group, invalid_pagination or unknown_endpoint_ids" }
+  /api/groups/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Read a built-in or persistent group summary and immutable revision history (archived groups remain readable)
+      responses:
+        "200": { description: "EndpointGroupDetail (summary plus revisions)" }
+        "404": { description: group_not_found }
+    put:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Edit an active persistent group with optimistic expected_revision, incrementing revision and appending history (administrator)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointGroupInput" }
+      responses:
+        "200": { description: EndpointGroupSummary }
+        "400": { description: "invalid_group, invalid_group_id or unknown_endpoint_ids" }
+        "404": { description: group_not_found }
+        "409": { description: "group_revision_conflict, group_name_conflict or group_archived" }
+  /api/groups/{id}/members:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      summary: Paginated current evaluated members, exclusions and unresolved endpoint IDs for a built-in or persistent group
+      responses:
+        "200": { description: "EndpointGroupMembersResponse (group, revision, mode, evaluated_at, total, page, page_size, pages, members with tags/capabilities/status, exclusions, unresolved_ids)" }
+        "400": { description: invalid_pagination }
+        "404": { description: group_not_found }
+  /api/groups/{id}/archive:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Archive an active persistent group; history and membership stay readable but new targeting is rejected (administrator)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_revision: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Archived EndpointGroupSummary }
+        "400": { description: "invalid_group or invalid_group_id" }
+        "404": { description: group_not_found }
+        "409": { description: group_revision_conflict }
+  /api/endpoints:
+    get:
+      summary: Canonical endpoint inventory and patch-readiness read model (permission read)
+      description: >
+        One record per unambiguously identified endpoint anchored to enrolled
+        agent IDs or host-only scan assets. Filters: q, os, os_family,
+        connectivity, lifecycle, patch_status, assessment_status, freshness,
+        status, group (built-in or persistent group ID; all default), groups
+        (comma-separated include union), exclude_groups (comma-separated removal),
+        managed, has_updates,
+        reboot_pending, failure (identity conflict, incomplete/stale/unknown
+        assessment, or partial/stale/unsupported/unreachable update evidence),
+        needs_updates, needs_attention, compliance (compliant|non_compliant|unknown),
+        last_seen_within, last_seen_after, last_seen_before,
+        last_assessment_after, last_assessment_before, sort, page, page_size,
+        ids (unique canonical ID set). Records include capabilities, metadata
+        tags and persistent/archived group associations. Returns full filtered
+        totals and facet counts (including failure, needs_updates, needs_attention
+        and compliance), stable pagination,
+        snapshot_version and a review-only selection query_token. Never grants
+        execution authority.
+      responses:
+        "200": { description: EndpointListResponse with items, filtered totals/counts, snapshot_version and review-only selection token }
+        "400": { description: invalid_pagination, invalid_filter, invalid_endpoint_id, duplicate_endpoint_id or unknown_endpoint_id }
+  /api/endpoints/selection:
+    post:
+      summary: Resolve endpoint selection criteria/ids or a selection token and report snapshot/count/id drift (permission read; never execution authority)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                query_token: { type: string, description: Review-only token returned by GET /api/endpoints }
+                snapshot_version: { type: string }
+                expected_count: { type: integer }
+                ids: { type: array, items: { type: string } }
+                criteria:
+                  type: object
+                  description: Normalized endpoint filter criteria (same fields as GET query parameters, excluding pagination)
+      responses:
+        "200": { description: EndpointSelectionResolution with drifted, drift_reasons, matched_endpoint_ids, missing_endpoint_ids, current snapshot and fresh review-only token }
+        "400": { description: invalid_selection_request, invalid_selection_token, invalid_filter, invalid_endpoint_id or duplicate_endpoint_id }
+  /api/endpoints/{id}:
+    get:
+      summary: Canonical endpoint detail with enrollment/assessment deep links and report history (permission read)
+      description: >
+        Accepts a canonical endpoint ID. A legacy hostname is mapped only when
+        it matches exactly one canonical endpoint; duplicate hostnames return
+        409 ambiguous_endpoint_host with candidate_ids instead of guessing.
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      responses:
+        "200": { description: EndpointDetailResponse with record, endpoint alias and bounded report history }
+        "400": { description: invalid_endpoint_identifier }
+        "404": { description: endpoint_not_found }
+        "409": { description: ambiguous_endpoint_host with candidate_ids }
   /api/vulnerabilities:
     get:
       summary: Paginated vulnerability list (filters q, severity, applicability, category, kev, fix, asset, sort, order)
@@ -43,7 +183,7 @@ paths:
       responses: { "200": { description: ScanList } }
   /api/agents:
     get:
-      summary: Fleet enrollment, install commands and endpoint inventory
+      summary: Fleet enrollment, install commands and endpoint inventory (patch_capability including application_adapters for curated Microsoft Edge Stable x64 capability/blocked reason, managed_patch_ready, managed_patch_blocked_reason, capabilities)
       responses: { "200": { description: AgentsResponse } }
   /api/scan-targets:
     get:
@@ -151,7 +291,7 @@ paths:
       responses: { "200": { description: FixVerifySummary } }
   /api/fix-verify/plan:
     get:
-      summary: Paginated deterministic Fix Plan actions (readiness, asset, severity, q, page, page_size)
+      summary: Paginated deterministic Fix Plan actions (readiness, asset, severity, q, page, page_size; agent_patch_ready/agent_patch_blocked_reason/agent_patch_capability)
       responses: { "200": { description: FixPlanResponse } }
   /api/fix-verify/actions/{id}:
     get:
@@ -197,9 +337,150 @@ paths:
       responses:
         "201": { description: PatchOperation awaiting administrator approval }
         "409": { description: Managed execution disabled/unsupported or endpoint not opted in }
+  /api/updates:
+    get:
+      summary: Updates workbench list grouped by stable update identity (offered by default) with server-side search/filter/counts/sort and disposition summaries
+      description: >
+        Supported query parameters: q (KB, package, vendor, CVE, host, title),
+        os, platform, vendor, classification, severity, source, group (endpoint
+        group ID/name scoping items and observation counts to current members;
+        legacy ownership-team fallback for non-group values), state
+        (offered default, all, hidden, excluded, installed, superseded), source_status,
+        disposition (pending/pending_approval, approved, held, declined, mixed, any),
+        kind (os/app), critical_kev, kev, overdue, urgent, reboot_required, has_cves,
+        sort (risk default, severity, endpoints, published, title, updated,
+        update_id), order (asc/desc), page, page_size (max 100). Each item
+        includes server-enriched kev/kev_cves, deadline/overdue from open
+        remediation due dates, expected_restart, kind and disposition summary.
+        Provider windows_app/source edge_enterprise items are curated application
+        updates (Microsoft Edge Stable x64); observations include
+        adapter_supported and adapter_blocked_reason, and ineligible observations
+        carry the stable blocked_reason.
+        Counts cover the full filtered set independent of pagination.
+      responses:
+        "200": { description: "UpdateWorkbenchListResponse (items, total, page, page_size, pages, counts including KEV/overdue/disposition/kind maps, filters, generated); default state=offered" }
+        "400": { description: Invalid pagination or filter }
+  /api/updates/dispositions/bulk:
+    post:
+      summary: Record one update disposition (pending/approved/held/declined) for explicit unique update IDs or all matching workbench criteria/exclusions (admin only)
+      description: >
+        Read-only approval disposition baseline. Approval never creates a patch
+        task, campaign or endpoint operation and is not deployment authorization.
+        Validation is performed for every target before mutation; criteria may
+        include a persistent endpoint group selector to narrow affected updates.
+        Disposition scope remains global, platform or endpoint (no group
+        disposition scope). Duplicate identical mutations are idempotent.
+      responses:
+        "200": { description: "UpdateDispositionBulkResponse (total, created, updated, unchanged, results, tasks_created=0)" }
+        "400": { description: "invalid_request, invalid_selection_mode, empty_selection, duplicate_update_id, invalid_update_id, invalid_scope, scope_mismatch, group_scope_unavailable, endpoint_not_found, endpoint_not_affected, reason_required, invalid_disposition or bulk_validation_failed" }
+        "404": { description: update_not_found with unknown_ids for explicit IDs }
+  /api/updates/refresh:
+    post:
+      summary: Request read-only update refresh tasks for capable active agents (agent_ids, asset, group, force); never creates install/patch tasks
+      responses:
+        "200": { description: Requested/created/existing refresh tasks and skipped capability/cooldown counts }
+  /api/updates/endpoints/{asset}:
+    get:
+      parameters:
+        - { name: asset, in: path, required: true, schema: { type: string } }
+        - { name: state, in: query, description: "offered (default), all, hidden, excluded, superseded, superseded_by, installed, unknown", schema: { type: string } }
+        - { name: source_status, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+      summary: Endpoint offered-update/missing list with source freshness, catalog identity/title fields, per-endpoint eligibility/effective disposition and curated application adapter support (adapter_supported/adapter_blocked_reason)
+      responses:
+        "200": { description: "EndpointUpdatesResult (sources, items enriched with update_id/package_name/target_version/title/vendor/severity/CVEs and effective disposition_state, total, counts, state_counts); old agents without observations report status unknown" }
+        "404": { description: Unknown endpoint with no observations or enrolled agent }
+  /api/assets/{host}/updates:
+    get:
+      parameters: [{ name: host, in: path, required: true, schema: { type: string } }]
+      summary: Alias of /api/updates/endpoints/{asset}
+      responses: { "200": { description: EndpointUpdatesResult } }
+  /api/updates/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Update detail with endpoint observations (including per-endpoint eligibility and effective disposition), sources, dispositions, CVE/KEV/deadline, reboot impact and technical metadata
+      responses: { "200": { description: "UpdateDetailResponse (UpdateCatalogItem plus nested item alias, dispositions and sources)" }, "404": { description: Update not found } }
+  /api/update-dispositions/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Stored disposition records and effective summary for one exact update revision (read permission)
+      responses: { "200": { description: UpdateDispositionsListResponse }, "404": { description: Update not found } }
+  /api/updates/{id}/disposition:
+    put:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Persist one pending/approved/held/declined update disposition scoped to global, platform or endpoint (administrator only; never creates tasks)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [state, scope]
+              properties:
+                state: { type: string, enum: [pending, approved, held, declined] }
+                scope:
+                  type: object
+                  required: [type]
+                  properties:
+                    type: { type: string, enum: [global, platform, endpoint] }
+                    value: { type: string }
+                reason: { type: string, maxLength: 500 }
+                review_at: { type: string, format: date-time }
+                expires_at: { type: string, format: date-time }
+                expected_version: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: "UpdateDispositionResponse (disposition, created, unchanged, tasks_created=0, approval_is_not_deployment_authorization=true)" }
+        "400": { description: "invalid_request, invalid_disposition, invalid_disposition_time, invalid_scope, scope_mismatch, group_scope_unavailable, endpoint_not_found, endpoint_not_affected or reason_required" }
+        "404": { description: update_not_found }
+        "409": { description: disposition_conflict (expected_version mismatch) }
+  /api/agents/{id}/update-refresh:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Queue one read-only update refresh task for a capable agent (one concurrent; bounded cadence/backoff unless force)
+      responses:
+        "202": { description: Refresh task created }
+        "200": { description: Existing queued/running refresh task returned }
+        "409": { description: Agent lacks update-refresh capability or is revoked }
+        "429": { description: Update refresh cadence/backoff cooldown with next_allowed_at }
+  /api/patch/reports/export:
+    get:
+      summary: Export a current, read-only scoped patch report using dashboard metrics
+      description: A new snapshot is calculated for each download. Coverage follows the default dashboard security policy; unknown and excluded systems are not counted as compliant. Urgent and attention reports include all matching dashboard rows, not a visible page. CSV cells are neutralised for spreadsheet safety; JSON retains typed data.
+      parameters:
+        - { name: kind, in: query, required: true, schema: { type: string, enum: [coverage, urgent, attention] } }
+        - { name: format, in: query, required: true, schema: { type: string, enum: [csv, json] } }
+        - { name: group, in: query, schema: { type: string }, description: "Optional current endpoint group (all endpoints when omitted)." }
+      responses:
+        "200": { description: "CSV or JSON attachment; includes generated_at, scope and policy. JSON total is exported row count." }
+        "400": { description: "Invalid report kind, format, group or export size." }
+        "401": { description: Authentication required }
+        "503": { description: Update domain unavailable }
+  /api/patch/dashboard:
+    get:
+      summary: Shared operational patch dashboard metrics, 30-day stored compliance trend, prioritized actions, recent deployments and freshness/attention summary (read permission)
+      description: >
+        Scope defaults to all canonical endpoints; group=<id> scopes every metric,
+        trend snapshot and recent deployment to the current members of a built-in
+        or persistent endpoint group (scope.type=group, scope.group_id). Unknown
+        groups return unknown_group_id and archived groups group_archived. Uses
+        documented default required-security policy default-required-security-v1:
+        offered critical/high candidates with Security Updates classification or
+        CVE; compliance denominator is active enrolled endpoints with
+        fresh_complete update evidence; pending/approved/held/declined decisions
+        keep required updates missing; accepted CVE risk exceptions do not change
+        compliance; unknown/stale/excluded endpoints are separate. Daily real
+        snapshots are upserted per UTC day; trend history_available is true only
+        with at least two stored days and never synthesizes points.
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [all, group] }, description: "all default; group with group=<id>" }
+        - { name: group, in: query, schema: { type: string }, description: "Built-in (all/new/unassessed) or persistent group ID; omit or all for fleet scope" }
+      responses:
+        "200": { description: "PatchDashboardResponse (compliance, coverage, endpoints_needing_updates, urgent_updates/urgent_details, needs_attention overlap summary, required/alert counts, freshness, recent_deployments, actions, onboarding_required, policy, scope with group_id, trend)" }
+        "400": { description: "invalid_scope, unknown_group_id or group_archived" }
   /api/patch/status:
     get:
-      summary: Managed execution feature state, limits, policy defaults and endpoint participation
+      summary: Managed execution feature state, limits, policy defaults, capability-ready participating_endpoints, opted_in_endpoints and blocked_endpoints counts
       responses: { "200": { description: PatchStatus } }
   /api/patch/policy:
     get:
@@ -210,10 +491,102 @@ paths:
       responses:
         "200": { description: PatchPolicy }
         "400": { description: Invalid policy value }
+  /api/patch/deployments/preview:
+    post:
+      summary: Create a read-only, immutable, expiring deployment preview manifest (read permission; no operations, tasks or disposition changes)
+      description: >
+        Select updates with update_ids or update_filter and endpoints with
+        endpoint_ids, endpoint_filter or group_ids (multi-group union deduplicated
+        by immutable endpoint ID). exclude_group_ids removes current members of
+        those groups after inclusion; endpoint_filter may also carry group,
+        groups and exclude_groups. Manifest scope freezes evaluated group_refs
+        and exclude_group_refs (id, name, mode, revision, member_count, archived).
+        Confirmation re-evaluates group membership/revision/archive state and
+        rejects drift with preview_stale + group_refs_changed diff. Resolves exact offered update revisions,
+        installed baselines, eligibility/exclusions, dispositions, capability,
+        restart impact, dependency/removal warnings, deterministic canaries and
+        batches, policy revision, snapshots and SHA-256 manifest digest. The
+        preview is non-executable and expires.
+      responses:
+        "201": { description: "DeploymentPreviewResponse (preview_id, manifest, manifest_digest, expires_at, confirmable, blockers)" }
+        "400": { description: "invalid_selection, update_selection_required, endpoint_selection_required, unknown_update_id, unknown_endpoint_id, unknown_group_id, group_archived, invalid_schedule or invalid_expiry" }
+        "409": { description: "snapshot_drift" }
+  /api/patch/deployments/previews/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Read a stored immutable deployment preview manifest, digest, expiry and confirmation/deployment state
+      responses:
+        "200": { description: DeploymentPreviewResponse }
+        "404": { description: preview_not_found }
+        "409": { description: preview_integrity_failed }
+  /api/patch/deployments/previews/{id}/confirm:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Administrator confirmation of a frozen preview manifest into the existing patchops operation/campaign queue
+      description: >
+        Requires manifest_digest and explicit window_start/window_end matching the
+        manifest; optional scheduled_for/reboot_policy must also match. Revalidates
+        requester role, snapshots, policy revision, candidates, membership and
+        dispositions. Rejects stale/tampered/expired/changed previews with
+        preview_stale + diff or precise codes. Repeated identical confirmation is
+        idempotent and returns the existing deployment; no duplicate operations or
+        tasks are created. Admin only; cookie mutations remain CSRF protected.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [manifest_digest, window_start, window_end]
+              properties:
+                manifest_digest: { type: string }
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+                scheduled_for: { type: string, format: date-time }
+                reboot_policy: { type: string, enum: [manual, defer, automatic] }
+      responses:
+        "201": { description: "DeploymentConfirmResponse (deployment_id, campaign_id, campaign_state, operation_ids, confirmed, idempotent=false)" }
+        "200": { description: "Existing deployment returned with idempotent=true" }
+        "400": { description: "manifest_reference_required, maintenance_window_required, invalid_schedule or preview_id_mismatch" }
+        "403": { description: approver_role_required or cross_site_request }
+        "404": { description: preview_not_found }
+        "409": { description: "preview_stale (+diff), manifest_digest_mismatch, preview_expired, schedule_expired, window_exceeds_manifest_expiry, managed_execution_disabled, preview_already_confirmed, preview_confirmation_in_progress, manifest_integrity_failed or operation_exists" }
+  /api/patch/deployments/confirm:
+    post:
+      summary: Same authorized confirmation with preview_id in the body
+      responses:
+        "201": { description: DeploymentConfirmResponse }
+        "200": { description: Existing deployment returned with idempotent=true }
+        "409": { description: Same fail-closed/diff errors as confirm-by-id }
   /api/patch/operations:
     get:
-      summary: Recent managed patch operations
-      responses: { "200": { description: PatchOperationList } }
+      summary: Cursor-paginated managed patch operations with full filtered totals, state counts and endpoint count
+      parameters:
+        - { name: campaign_id, in: query, schema: { type: string } }
+        - { name: asset, in: query, schema: { type: string } }
+        - { name: agent_id, in: query, schema: { type: string } }
+        - { name: status, in: query, description: "Comma-separated states, or active for explicit nonterminal states", schema: { type: string } }
+        - { name: q, in: query, description: "Whitespace-separated substring tokens matched across asset, action, ID, KB, package and target", schema: { type: string } }
+        - { name: group, in: query, schema: { type: string }, description: "Current membership filter for a built-in or persistent endpoint group" }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+      responses:
+        "200": { description: "PatchOperationPage: items, total, state_counts, active, endpoints, next_cursor, limit" }
+        "400": { description: Invalid limit or cursor }
+  /api/patch/operations/export:
+    get:
+      summary: Export the complete filtered operation set across pages (CSV default, JSON with format=json)
+      parameters:
+        - { name: campaign_id, in: query, schema: { type: string } }
+        - { name: asset, in: query, schema: { type: string } }
+        - { name: agent_id, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: group, in: query, schema: { type: string } }
+        - { name: format, in: query, schema: { type: string, enum: [csv, json], default: csv } }
+      responses:
+        "200": { description: Full filtered CSV or JSON download; page cursor/limit do not truncate export }
+        "400": { description: Invalid filters or format }
   /api/patch/operations/{id}:
     get:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
@@ -221,8 +594,10 @@ paths:
   /api/patch/operations/{id}/approve:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Administrator approval with maintenance window and reboot policy
-      responses: { "200": { description: Approved/PatchOperation } }
+      summary: Administrator approval with maintenance window and reboot policy (manifest-bound preview operations are rejected with 409 manifest_confirmation_required)
+      responses:
+        "200": { description: Approved/PatchOperation }
+        "409": { description: manifest_confirmation_required for preview-bound operations }
   /api/patch/operations/{id}/cancel:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
@@ -231,20 +606,57 @@ paths:
   /api/patch/operations/{id}/retry:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Retry a failed/canceled operation with a fresh maintenance window
-      responses: { "200": { description: Retried/PatchOperation } }
+      summary: Retry a failed/canceled operation with a fresh maintenance window and optional reason; successful/uncertain/manifest-expired operations are refused
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+                scheduled_for: { type: string, format: date-time }
+                reboot_policy: { type: string, enum: [manual, defer, automatic] }
+                reason: { type: string }
+      responses:
+        "200": { description: Retried/PatchOperation with new immutable attempt }
+        "409": { description: "not_retryable or invalid_patch_state" }
   /api/patch/operations/{id}/rollback:
     post:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      summary: Create a controlled inverse operation for an applied change
-      responses: { "201": { description: Rollback/PatchOperation } }
+      summary: Create a controlled inverse operation for an applied changed outcome with reason and optional fresh window/reboot policy
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string }
+                window_start: { type: string, format: date-time }
+                window_end: { type: string, format: date-time }
+                scheduled_for: { type: string, format: date-time }
+                reboot_policy: { type: string, enum: [manual, defer, automatic] }
+      responses:
+        "201": { description: Rollback/PatchOperation with reason recorded in note and audit }
+        "409": { description: "not_rollbackable" }
   /api/patch/campaigns:
     get:
-      summary: Deployment campaigns with ordered batches
-      responses: { "200": { description: CampaignList } }
+      summary: Cursor-paginated deployment campaigns with ordered batches, true filtered/scope totals, state counts, scope counts and per-campaign operation stats
+      parameters:
+        - { name: scope, in: query, schema: { type: string, enum: [active, scheduled, history] }, description: "Active = deploying/paused/started approved; Scheduled = future approved; History = completed/stopped/canceled" }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: group, in: query, schema: { type: string }, description: "Include campaigns with at least one frozen operation for a current member of this group" }
+        - { name: cursor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
+      responses:
+        "200": { description: "CampaignPage: items (total_operations, active_operations, pending_operations, running_operations, verified_operations, failed_operations, reboot_required_operations, needs_reconciliation_operations, next_event_at), total, state_counts, scope_counts, next_cursor, limit" }
+        "400": { description: "Invalid limit, cursor or scope (invalid_scope)" }
     post:
-      summary: Administrator bulk approval and ordered/canary campaign creation
-      responses: { "201": { description: Campaign } }
+      summary: Administrator bulk approval and ordered/canary campaign creation (finding-derived compatibility; manifest-bound operations rejected with 409 manifest_confirmation_required)
+      responses:
+        "201": { description: Campaign }
+        "409": { description: manifest_confirmation_required for preview-bound operations }
   /api/patch/campaigns/from-actions:
     post:
       summary: Approve ready Fix Plan actions (action_ids or current scope) into one automated canary campaign
@@ -254,15 +666,346 @@ paths:
   /api/patch/campaigns/{id}:
     get:
       parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
-      responses: { "200": { description: Campaign } }
+      responses: { "200": { description: "Campaign with items plus computed active/pending/running/verified/failed/reboot-required/needs-reconciliation operation counts and next_event_at" } }
+  /api/patch/campaigns/{id}/pause:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Pause a deployment (stop new starts; queued unclaimed tasks released; running native installers finish safely)
+      responses:
+        "200": { description: Paused campaign with running_operations preserved }
+        "409": { description: invalid_campaign_state }
+  /api/patch/campaigns/{id}/resume:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Resume a paused deployment only inside its original maintenance window with managed execution enabled
+      responses:
+        "200": { description: Resumed campaign (queue attempt starts if window open) }
+        "409": { description: "campaign_window_expired, invalid_campaign_state or managed_execution_disabled" }
+  /api/patch/campaigns/{id}/cancel:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Cancel approved/queued work in a deployment while allowing in-flight native installers to finish safely (idempotent)
+      responses:
+        "200": { description: Canceled campaign with running_operations preserved }
+        "409": { description: invalid_campaign_state }
   /api/agents/patch-result:
     post:
       summary: Agent bearer-token structured patch result (attempt-fenced, idempotent)
       responses:
         "200": { description: Operation state }
         "409": { description: stale_task }
+  /api/policies:
+    get:
+      summary: List non-archived versioned patch policies with next/last run, templates, verified platforms and safety notice (read permission)
+      responses:
+        "200": { description: "PolicyListResponse (items, total, templates, verified_platforms, auto_approval_verification_note, notice, generated_at)" }
+    post:
+      summary: Create a draft patch policy (administrator; config or template_key prefill; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PatchPolicyInput" }
+      responses:
+        "201": { description: Policy detail (draft revision 1, next run, planned occurrences) }
+        "400": { description: "invalid_policy or invalid_request" }
+        "409": { description: policy_name_conflict }
+  /api/policies/templates:
+    get:
+      summary: Safe draft-only patch policy templates (critical-security, weekly-workstations, monthly-servers) and verified platform note (read permission)
+      responses:
+        "200": { description: Templates and verified platform list }
+  /api/policies/preview:
+    post:
+      summary: Read-only calendar preview returning next occurrences local/UTC, duration, DST adjustment and blackout reasons (read permission)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                template_key: { type: string }
+                config: { $ref: "#/components/schemas/PatchPolicyConfig" }
+                after: { type: string, format: date-time }
+                count: { type: integer, minimum: 1, maximum: 20 }
+      responses:
+        "200": { description: "PolicyPreviewResponse (config, occurrences, next_dispatchable_at, DST/blackout/duration policy texts)" }
+        "400": { description: invalid_policy or invalid_request }
+  /api/policies/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Patch policy detail with config, revisions and occurrence/deployment history (read permission)
+      responses:
+        "200": { description: PolicyDetailResponse (summary fields, revisions, occurrences) }
+        "404": { description: policy_not_found }
+    put:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Edit policy; increments revision, returns enabled/paused policy to draft and clears approval (administrator; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/PatchPolicyInput" }
+      responses:
+        "200": { description: Updated draft policy detail }
+        "400": { description: invalid_policy }
+        "404": { description: policy_not_found }
+        "409": { description: "policy_revision_conflict, policy_name_conflict or policy_archived" }
+  /api/policies/{id}/approve:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Approve exact current revision (draft -> enabled); auto mode requires server-verified target scope (administrator; audited)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { expected_revision: { type: integer, minimum: 1 } }
+      responses:
+        "200": { description: Approved enabled policy detail }
+        "409": { description: "invalid_policy_state, policy_revision_conflict, policy_expired, policy_archived or auto_approval_unverified" }
+  /api/policies/{id}/pause:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Pause future occurrence dispatch without interrupting in-flight deployments (administrator; audited)
+      responses:
+        "200": { description: "{policy, in_flight_notice}" }
+        "409": { description: invalid_policy_state }
+  /api/policies/{id}/resume:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Resume future occurrences when approved revision, expiry and verified scope still pass (administrator; audited)
+      responses:
+        "200": { description: Resumed policy detail }
+        "409": { description: "invalid_policy_state, policy_expired or auto_approval_unverified" }
+  /api/policies/{id}/archive:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Archive policy immutably while retaining history (administrator; audited; idempotent)
+      responses:
+        "200": { description: Archived policy detail }
+  /api/policies/{id}/occurrences:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Policy occurrence/run identity history with manifest digest, campaign link and blockers (read permission)
+      responses:
+        "200": { description: "{policy_id, items, total}" }
+        "404": { description: policy_not_found }
+  /api/patch/rollouts:
+    get:
+      summary: List frozen staged rollout ring runs with per-stage counts, criteria, holds and next action (read permission)
+      responses:
+        "200": { description: "{items: [RolloutRingView], total, generated_at}" }
+  /api/patch/rollouts/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Read frozen rollout ring run detail including per-update progress and campaign links (read permission)
+      responses:
+        "200": { description: RolloutRingView }
+        "404": { description: rollout_not_found }
+  /api/patch/rollouts/{id}/pause:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Pause future ring stage openings without interrupting in-flight native installers (administrator; audited)
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "404": { description: rollout_not_found }
+  /api/patch/rollouts/{id}/resume:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Resume paused rollout ring run with explicit admin reason and fresh policy authorization check (administrator; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string } }
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "400": { description: reason_required }
+        "409": { description: "fresh_authorization_required or policy_expired" }
+  /api/patch/rollouts/{id}/updates/{catalogID}/pause:
+    post:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: catalogID, in: path, required: true, schema: { type: string } }
+      summary: Pause one update identity/revision in this and future ring stages (administrator; audited)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { revision: { type: string }, reason: { type: string } }
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "404": { description: rollout_not_found or rollout_update_not_found }
+  /api/patch/rollouts/{id}/updates/{catalogID}/resume:
+    post:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: catalogID, in: path, required: true, schema: { type: string } }
+      summary: Resume one paused update in this and future ring stages with explicit admin reason and fresh policy authorization (administrator; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { revision: { type: string }, reason: { type: string } }
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "400": { description: reason_required }
+        "409": { description: "fresh_authorization_required or policy_expired" }
 components:
   schemas:
+    PatchPolicyInput:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string }
+        description: { type: string }
+        template_key: { type: string }
+        config: { $ref: "#/components/schemas/PatchPolicyConfig" }
+        expected_revision: { type: integer, minimum: 1 }
+    PatchPolicyConfig:
+      type: object
+      required: [group_ids, update, supported_targets, approval_mode, recurrence, maintenance_window_minutes, max_concurrency, canary_count, reboot_policy]
+      properties:
+        group_ids: { type: array, items: { type: string } }
+        exclude_group_ids: { type: array, items: { type: string } }
+        update:
+          type: object
+          properties:
+            categories: { type: array, items: { type: string, enum: [os, app] } }
+            providers: { type: array, items: { type: string } }
+            platforms: { type: array, items: { type: string } }
+            vendors: { type: array, items: { type: string } }
+            classifications: { type: array, items: { type: string } }
+            severities: { type: array, items: { type: string, enum: [critical, high, medium, low, unknown] } }
+            kev_only: { type: boolean }
+            require_security_or_cve: { type: boolean }
+            require_known_cve: { type: boolean }
+            exclude_update_ids: { type: array, items: { type: string } }
+            exclude_packages: { type: array, items: { type: string } }
+        release_delay_hours: { type: integer, minimum: 0, maximum: 8760 }
+        allowed_dispositions: { type: array, items: { type: string, enum: [pending, approved] } }
+        supported_targets: { type: array, items: { type: string, enum: ["debian:apt", "rhel:dnf", "windows:windows_update"] } }
+        approval_mode: { type: string, enum: [manual, auto] }
+        recurrence:
+          type: object
+          required: [frequency, time_of_day, timezone]
+          properties:
+            frequency: { type: string, enum: [daily, weekly, monthly] }
+            interval: { type: integer, minimum: 1, maximum: 12 }
+            weekdays: { type: array, items: { type: integer, minimum: 0, maximum: 6 } }
+            day_of_month: { type: integer, minimum: 1, maximum: 31 }
+            time_of_day: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$" }
+            timezone: { type: string }
+            start_date: { type: string, format: date }
+        blackouts:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string }
+              start_date: { type: string, format: date }
+              end_date: { type: string, format: date }
+              weekdays: { type: array, items: { type: integer, minimum: 0, maximum: 6 } }
+              start_time: { type: string }
+              end_time: { type: string }
+              timezone: { type: string }
+        site_calendar: { type: string }
+        notifications: { type: array, items: { type: string, enum: [audit] } }
+        maintenance_window_minutes: { type: integer, minimum: 5, maximum: 1440 }
+        missed_window_cutoff_minutes: { type: integer, minimum: 0, maximum: 1440 }
+        offline_retry_minutes: { type: integer, minimum: 0 }
+        offline_retry_attempts: { type: integer, minimum: 0, maximum: 5 }
+        max_concurrency: { type: integer, minimum: 1, maximum: 100 }
+        canary_count: { type: integer, minimum: 0, maximum: 100 }
+        stop_on_failure: { type: boolean }
+        reboot_policy: { type: string, enum: [manual, defer, automatic] }
+        expires_at: { type: string, format: date-time }
+        rings:
+          type: array
+          minItems: 2
+          maxItems: 5
+          items:
+            type: object
+            required: [name, group_ids, min_verified, min_success_rate]
+            properties:
+              name: { type: string }
+              group_ids: { type: array, items: { type: string } }
+              wait_after_minutes: { type: integer, minimum: 0, maximum: 1440 }
+              min_verified: { type: integer, minimum: 1, maximum: 1000 }
+              min_success_rate: { type: number, minimum: 0.01, maximum: 1 }
+              require_no_failures: { type: boolean, default: true }
+              require_no_unknown: { type: boolean, default: true }
     Applicability:
       type: string
       enum: [confirmed_applicability, validated_behavior, probable, potential, needs_investigation, not_affected]
+
+    EndpointGroupInput:
+      type: object
+      required: [name, mode]
+      properties:
+        name: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 500 }
+        scope: { type: string, enum: [global], default: global }
+        mode: { type: string, enum: [static, dynamic] }
+        filter:
+          type: object
+          additionalProperties: false
+          properties:
+            os_family: { type: array, items: { type: string, enum: [windows, debian, rhel, macos, other] } }
+            connectivity: { type: array, items: { type: string, enum: [online, offline, unknown] } }
+            lifecycle: { type: array, items: { type: string, enum: [active, scan_only, revoked, decommissioned] } }
+            assessment_status: { type: array, items: { type: string, enum: [assessed, unassessed, stale, incomplete, unknown] } }
+            freshness: { type: array, items: { type: string, enum: [fresh, stale, partial, unsupported, unavailable, unknown] } }
+            patch_status: { type: array, items: { type: string, enum: [eligible, no_updates, blocked, stale, unavailable, unknown, decommissioned, no_agent] } }
+            compliance: { type: array, items: { type: string, enum: [compliant, non_compliant, unknown] } }
+            type: { type: array, items: { type: string, enum: [agent, scan_only, orphaned_agent, update_only, conflict] } }
+            arch: { type: array, items: { type: string } }
+            distro_id: { type: array, items: { type: string } }
+            capabilities: { type: array, items: { type: string } }
+            tags: { type: array, items: { type: string } }
+            managed: { type: boolean }
+            has_updates: { type: boolean }
+            reboot_pending: { type: boolean }
+            failure: { type: boolean }
+            needs_updates: { type: boolean }
+            needs_attention: { type: boolean }
+            q: { type: string, maxLength: 100 }
+        member_ids: { type: array, items: { type: string } }
+        exclude_ids: { type: array, items: { type: string } }
+        expected_revision: { type: integer, minimum: 1 }
+    EndpointGroupSummary:
+      type: object
+      properties:
+        id: { type: string }
+        scope: { type: string }
+        name: { type: string }
+        description: { type: string }
+        mode: { type: string, enum: [static, dynamic] }
+        filter: { type: object }
+        member_ids: { type: array, items: { type: string } }
+        exclude_ids: { type: array, items: { type: string } }
+        revision: { type: integer }
+        builtin: { type: boolean }
+        archived: { type: boolean }
+        member_count: { type: integer }
+        excluded_count: { type: integer }
+        unresolved_count: { type: integer }
+        evaluated_at: { type: string, format: date-time }
+        last_evaluated_at: { type: string, format: date-time }
+        created_by: { type: string }
+        updated_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        archived_at: { type: string, format: date-time }
+        archived_by: { type: string }

@@ -25,15 +25,19 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/auth"
 	"github.com/bgdnvk/clanker/internal/vuln/automation"
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
+	"github.com/bgdnvk/clanker/internal/vuln/groups"
 	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
+	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
+	"github.com/bgdnvk/clanker/internal/vuln/patchpolicies"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 	schema "github.com/bgdnvk/clanker/internal/vuln/schema"
 	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
 	"github.com/bgdnvk/clanker/internal/vuln/ticketing"
 	"github.com/bgdnvk/clanker/internal/vuln/trends"
+	"github.com/bgdnvk/clanker/internal/vuln/updates"
 )
 
 // DefaultRetentionDays bounds raw historical assessment storage by default.
@@ -103,6 +107,12 @@ type Options struct {
 	// PatchMaxConcurrency bounds simultaneously queued/running managed patch
 	// operations. Zero uses 4.
 	PatchMaxConcurrency int
+	// PatchVerifiedPlatforms is the server-side allowlist of adapter targets
+	// (debian:apt, rhel:dnf, windows:windows_update) with completed authorized
+	// lab-validation evidence. Auto-approval policy activation requires every
+	// policy supported target to be listed here; production defaults empty
+	// until Prompt 14 live validation is complete.
+	PatchVerifiedPlatforms []string
 	// Logger receives request and job logs.
 	Logger *slog.Logger
 	// Now is injectable for tests.
@@ -160,6 +170,12 @@ type Server struct {
 	remediate *remediate.Store
 	// patchops owns authorized managed patch operations and deployment campaigns.
 	patchops *patchops.Store
+	// updates owns the normalized available-update catalog/observations.
+	updates *updates.Store
+	// groups owns persistent static and dynamic endpoint groups.
+	groups *groups.Store
+	// patchPolicies owns versioned reusable patch policies and occurrences.
+	patchPolicies *patchpolicies.Store
 	// fixPlanCache memoizes the unfiltered Fix Plan summary keyed by the
 	// remediation trigger version and analyst overlay hash.
 	fixPlanCache fixPlanCache
@@ -302,6 +318,38 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise managed patch store: %w", err)
 	}
 	s.patchops = patchStore
+	updateStore, err := updates.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise update domain: %w", err)
+	}
+	s.updates = updateStore
+	groupStore, err := groups.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise endpoint groups: %w", err)
+	}
+	s.groups = groupStore
+	policyStore, err := patchpolicies.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise patch policies: %w", err)
+	}
+	s.patchPolicies = policyStore
+	if opts.PatchVerifiedPlatforms == nil {
+		raw := strings.TrimSpace(os.Getenv("CLANKER_GUARD_PATCH_VERIFIED_PLATFORMS"))
+		if raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if v := strings.ToLower(strings.TrimSpace(part)); v != "" {
+					opts.PatchVerifiedPlatforms = append(opts.PatchVerifiedPlatforms, v)
+				}
+			}
+		}
+	}
+	if err := patchmetrics.EnsureSchema(store.DB()); err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise patch metric snapshots: %w", err)
+	}
 	if !opts.EnableManagedPatchExecution {
 		if n, derr := patchStore.FailPendingOnDisabled(context.Background(), "managed endpoint patch execution is disabled on this server"); derr != nil {
 			s.log.Warn("could not cancel queued managed operations while disabled", "err", derr)
@@ -364,6 +412,7 @@ func New(opts Options) (*Server, error) {
 	// depend on somebody remembering to click something.
 	s.startMaintenance()
 	s.startPatchScheduler()
+	s.startUpdateRefreshScheduler()
 	// Vulnerability intelligence refreshes itself on a schedule; the same jobs nobody
 	// remembers to run by hand.
 	s.startIntelligenceSync()
@@ -433,6 +482,16 @@ func (s *Server) routes() {
 
 	s.mux.HandleFunc("GET /api/overview", s.handleOverview)
 	s.mux.HandleFunc("GET /api/assets", s.handleAssets)
+	s.mux.HandleFunc("GET /api/endpoints", s.handleEndpointsList)
+	s.mux.HandleFunc("POST /api/endpoints/selection", s.handleEndpointSelectionResolve)
+	s.mux.HandleFunc("GET /api/endpoints/{id}", s.handleEndpointDetail)
+	s.mux.HandleFunc("GET /api/groups", s.handleGroupsList)
+	s.mux.HandleFunc("POST /api/groups", s.handleGroupCreate)
+	s.mux.HandleFunc("POST /api/groups/preview", s.handleGroupPreview)
+	s.mux.HandleFunc("GET /api/groups/{id}", s.handleGroupDetail)
+	s.mux.HandleFunc("PUT /api/groups/{id}", s.handleGroupUpdate)
+	s.mux.HandleFunc("GET /api/groups/{id}/members", s.handleGroupMembers)
+	s.mux.HandleFunc("POST /api/groups/{id}/archive", s.handleGroupArchive)
 	s.mux.HandleFunc("GET /api/assets/{host}", s.handleAssetDetail)
 	s.mux.HandleFunc("GET /api/scan-targets", s.handleScanTargets)
 	s.mux.HandleFunc("POST /api/scan-targets/summary", s.handleScanTargetSummary)
@@ -486,14 +545,51 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/fix-verify/receipts/{id}", s.handleFixVerifyReceipt)
 	s.mux.HandleFunc("GET /api/fix-verify/exceptions", s.handleFixVerifyExceptions)
 
+	// Normalized available-update domain and read-only refresh requests.
+	s.mux.HandleFunc("GET /api/updates", s.handleUpdatesList)
+	s.mux.HandleFunc("POST /api/updates/dispositions/bulk", s.handleUpdateDispositionBulk)
+	s.mux.HandleFunc("GET /api/updates/endpoints/{asset}", s.handleEndpointUpdates)
+	s.mux.HandleFunc("GET /api/updates/{id}", s.handleUpdateDetail)
+	s.mux.HandleFunc("GET /api/update-dispositions/{id}", s.handleUpdateDispositionsGet)
+	s.mux.HandleFunc("PUT /api/updates/{id}/disposition", s.handleUpdateDispositionSet)
+	s.mux.HandleFunc("POST /api/updates/refresh", s.handleUpdatesRefresh)
+	s.mux.HandleFunc("POST /api/agents/{id}/update-refresh", s.handleAgentUpdateRefresh)
+	s.mux.HandleFunc("GET /api/assets/{host}/updates", s.handleEndpointUpdates)
+
 	// Managed endpoint patch operations (disabled by default; admin approval and
 	// explicit endpoint participation are required even when enabled).
 	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/operations", s.handleFixVerifyRequestOperation)
 	s.mux.HandleFunc("GET /api/patch/status", s.handlePatchStatus)
+	s.mux.HandleFunc("GET /api/patch/dashboard", s.handlePatchDashboard)
+	s.mux.HandleFunc("GET /api/patch/reports/export", s.handlePatchDashboard)
+	s.mux.HandleFunc("GET /api/policies", s.handlePoliciesList)
+	s.mux.HandleFunc("POST /api/policies", s.handlePolicyCreate)
+	s.mux.HandleFunc("GET /api/policies/templates", s.handlePolicyTemplates)
+	s.mux.HandleFunc("POST /api/policies/preview", s.handlePolicyPreview)
+	s.mux.HandleFunc("GET /api/policies/{id}", s.handlePolicyDetail)
+	s.mux.HandleFunc("PUT /api/policies/{id}", s.handlePolicyUpdate)
+	s.mux.HandleFunc("POST /api/policies/{id}/approve", s.handlePolicyApprove)
+	s.mux.HandleFunc("POST /api/policies/{id}/pause", s.handlePolicyPause)
+	s.mux.HandleFunc("POST /api/policies/{id}/resume", s.handlePolicyResume)
+	s.mux.HandleFunc("POST /api/policies/{id}/archive", s.handlePolicyArchive)
+	s.mux.HandleFunc("GET /api/policies/{id}/occurrences", s.handlePolicyOccurrences)
+	s.mux.HandleFunc("GET /api/patch/rollouts", s.handleListRollouts)
+	s.mux.HandleFunc("GET /api/patch/rollouts/{id}", s.handleGetRollout)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/pause", s.handlePauseRollout)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/resume", s.handleResumeRollout)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/updates/{catalogID}/pause", s.handlePauseRolloutUpdate)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/updates/{catalogID}/resume", s.handleResumeRolloutUpdate)
+	// Immutable read-only deployment previews and independent manifest confirmation.
+	s.mux.HandleFunc("POST /api/patch/deployments/preview", s.handleDeploymentPreviewCreate)
+	s.mux.HandleFunc("GET /api/patch/deployments/previews/{id}", s.handleDeploymentPreviewGet)
+	s.mux.HandleFunc("POST /api/patch/deployments/previews/{id}/confirm", s.handleDeploymentConfirmByID)
+	s.mux.HandleFunc("POST /api/patch/deployments/confirm", s.handleDeploymentConfirmBody)
 	s.mux.HandleFunc("GET /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("PUT /api/patch/policy", s.handlePatchPolicy)
 	s.mux.HandleFunc("GET /api/patch/operations", s.handlePatchListOperations)
+	s.mux.HandleFunc("GET /api/patch/operations/export", s.handlePatchOperationsExport)
 	s.mux.HandleFunc("GET /api/patch/operations/{id}", s.handlePatchGetOperation)
+	s.mux.HandleFunc("GET /api/patch/operations/{id}/attempts", s.handlePatchListAttempts)
 	s.mux.HandleFunc("POST /api/patch/operations/{id}/approve", s.handlePatchApprove)
 	s.mux.HandleFunc("POST /api/patch/operations/{id}/cancel", s.handlePatchCancel)
 	s.mux.HandleFunc("POST /api/patch/operations/{id}/retry", s.handlePatchRetry)
@@ -502,6 +598,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/patch/campaigns", s.handlePatchCreateCampaign)
 	s.mux.HandleFunc("POST /api/patch/campaigns/from-actions", s.handlePatchCampaignFromActions)
 	s.mux.HandleFunc("GET /api/patch/campaigns/{id}", s.handlePatchGetCampaign)
+	s.mux.HandleFunc("POST /api/patch/campaigns/{id}/pause", s.handlePatchCampaignPause)
+	s.mux.HandleFunc("POST /api/patch/campaigns/{id}/resume", s.handlePatchCampaignResume)
+	s.mux.HandleFunc("POST /api/patch/campaigns/{id}/cancel", s.handlePatchCampaignCancel)
 
 	// GitLab ticketing: configuration, connection test, and issues.
 	s.mux.HandleFunc("GET /api/integrations/gitlab", s.handleGitLabGet)

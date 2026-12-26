@@ -45,15 +45,24 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `scans.spec.ts` | three-step flow; network blocked with a reason; **real scan** with server progress, report link, one job per submit; cancellation stops the scan and stores no report |
 | `scan-selection.spec.ts` | Endpoint Scan target selector at **300 / 1,000 / 10,000 assets**: server pagination, filtering, sorting, cross-page quick selection, selection persistence, exact batch submission bodies, IP/severity/connectivity filters and an explicit target-load error state |
 | Performance harnesses (Go; opt-in workloads) | `TestReadModelScale` (100–10k endpoints / 100k findings read SLO), `TestScanBatchAndTargetsScale` (100–10k durable batch queue/status/targets), `TestAgentFleetSteadyState` (10k check-in/claim), microbenchmarks for assessment/batch/status, and the SQLite query-plan/read-pool/index tests. Results: [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md). |
-| `fix-verify.spec.ts` | Remediation five interactive summary cards/navigation; grouped plan review with guidance/preflight/dry-run/findings; Record external fix + queued rescan (never resolution); automatic verification receipt/proof; exceptions return to plan; optional Team Queue hides ticket controls when no provider is configured; automation-first campaign UI covered by Vitest + Go API tests |
+| `fix-verify.spec.ts` | Remediation summary cards/navigation; grouped plan review with guidance/preflight/dry-run/findings; Record external fix + queued rescan (never resolution); automatic verification receipt/proof; exceptions return to plan; direct legacy `/fix-verify` route; Team Queue moved to optional Administration (legacy `/remediation?tab=team` still renders optional surface) |
 | `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
 | `settings.spec.ts` | settings tabs and persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback; patch automation policy defaults covered by Vitest |
 | `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
+| `deployments.spec.ts` | Seeded 300-endpoint deployment history/older failure on page 2, grouped detail/attempts/receipts, truthful pause/cancel in-flight labels, pause before claim/resume fresh task, retry-only-failed independent window, mobile/themes/axe |
 | `improvement.spec.ts` | quality metrics + sample caveats; proposal evidence/fixtures/audit trail; approve → deploy → rollback with backend confirmation; rejection requires a written reason |
 | `ask.spec.ts` | grounded answers with citations, no privileged requests, improvement questions, Escape + focus return |
 | `a11y.spec.ts` | axe (WCAG 2.2 AA tags) on all 12 pages + the finding panel, zero serious/critical; skip link; keyboard navigation; dialog focus trap; keyboard-operable filters; table headers + captions |
 | `responsive.spec.ts` | 1920/1366/768/390/320 × pages (including Remediation): no page-level overflow, screenshots; sidebar ↔ mobile drawer; tables scroll internally; mobile dialog fits; dark mode |
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
+
+Managed patch platform validation is documented in
+[docs/patch-management-platform-pilot.md](patch-management-platform-pilot.md):
+the repeatable supervised lab runbook, required native evidence commands,
+BLOCKED platform matrix and evidence validator
+(`scripts/validate-patch-pilot-evidence.py`). Fake-runner tests are simulated
+logic evidence only; no live platform row is PASSED until executed on an
+authorized disposable/snapshot-backed host.
 
 Latest local results (2026-12-24, server `0.16.5`, agent `0.5.1`):
 

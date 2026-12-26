@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "app_id": "microsoft-edge",
+  "display_name": "Microsoft Edge",
+  "package_id": "MicrosoftEdge",
+  "source_url": "https://edgeupdates.microsoft.com/api/products?view=enterprise",
+  "release_notes_url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnote-stable-channel",
+  "rollback_url": "https://learn.microsoft.com/en-us/deployedge/edge-learnmore-rollback",
+  "channel": "stable",
+  "architecture": "x64",
+  "install_context": "machine",
+  "fetched_at": "2026-12-26T05:40:00Z",
+  "releases": [
+    {
+      "release_id": 138976,
+      "version": "159.0.4402.78",
+      "channel": "stable",
+      "architecture": "x64",
+      "installer_url": "https://msedge.sf.dl.delivery.mp.microsoft.com/filestreamingservice/files/ebc5f4e8-0890-4f7a-9c48-c2bc1da1507f/MicrosoftEdgeEnterpriseX64.msi",
+      "sha256": "6790c7b0e428dae4900a1d140a5385f780217386eecf3afa1f5ae34a46adbd26",
+      "size_bytes": 295714816,
+      "published_at": "2026-12-21T17:55:00Z",
+      "expires_at": "2027-12-21T17:55:00Z",
+      "severity": "high",
+      "severity_raw": "Important",
+      "cves": ["CVE-2027-1080", "CVE-2027-1082"],
+      "signer_organization": "Microsoft Corporation",
+      "signer_common_names": ["Microsoft Corporation", "Microsoft Windows"],
+      "release_notes_url": "https://learn.microsoft.com/en-us/deployedge/microsoft-edge-relnote-stable-channel"
+    }
+  ]
+}

@@ -772,7 +772,747 @@ export interface EnrolledAgent {
   revoked: boolean;
   /** Current machine hostname reported by an agent whose credential is bound to a different enrolled hostname. */
   hostname_mismatch?: string;
+  managed_patching?: boolean;
+  managed_patch_ready?: boolean;
+  managed_patch_blocked_reason?: string;
+  patch_capability?: PatchCapability;
   task?: AgentTask;
+}
+
+
+export interface UpdateSourceState {
+  endpoint_id: string;
+  host: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  freshness?: string;
+  provider: string;
+  platform: string;
+  source: string;
+  status: "fresh_complete" | "partial" | "stale" | "unsupported" | "unreachable" | "unknown";
+  reason?: string;
+  fresh: boolean;
+  fresh_complete: boolean;
+  observed_at: string;
+  metadata_time?: string;
+  report_id?: string;
+  task_id?: string;
+  task_attempt?: number;
+  sequence?: number;
+  boot_id?: string;
+  candidate_count: number;
+}
+
+export interface UpdateObservation {
+  catalog_id: string;
+  provider: string;
+  platform: string;
+  source: string;
+  endpoint_id: string;
+  host: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  source_status: string;
+  freshness?: string;
+  state: string;
+  installed_version?: string;
+  offered_version?: string;
+  applicability?: string;
+  expected_restart?: boolean;
+  observed_at: string;
+  report_id?: string;
+  task_id?: string;
+  task_attempt?: number;
+  sequence?: number;
+  boot_id?: string;
+  superseded_by?: string[];
+  cves?: string[];
+  eligible_for_deployment: boolean;
+  blocked_reason?: string;
+  adapter_supported?: boolean;
+  adapter_blocked_reason?: string;
+  disposition_state?: string;
+  disposition_raw_state?: string;
+  disposition_scope_type?: string;
+  disposition_scope_value?: string;
+  disposition_reason?: string;
+  disposition_expired?: boolean;
+  disposition_expired_reason?: string;
+  update_id?: string;
+  package_name?: string;
+  architecture?: string;
+  kb?: string;
+  target_version?: string;
+  title?: string;
+  vendor?: string;
+  severity?: string;
+  canonical_endpoint_id?: string;
+}
+
+export interface UpdateCatalogItem {
+  id: string;
+  identity_key: string;
+  provider: string;
+  platform: string;
+  update_id: string;
+  revision?: string;
+  package_name?: string;
+  architecture?: string;
+  kb?: string;
+  kbs?: string[];
+  product?: string;
+  build?: string;
+  target_version?: string;
+  target_build?: string;
+  title?: string;
+  vendor?: string;
+  classifications?: string[];
+  severity: string;
+  release_date?: string;
+  source?: string;
+  metadata_time?: string;
+  supersedes?: string[];
+  superseded_by?: string[];
+  cves?: string[];
+  first_seen: string;
+  last_seen: string;
+  endpoint_count: number;
+  fresh_endpoint_count: number;
+  deployable_endpoint_count: number;
+  state_counts: Record<string, number>;
+  source_status_counts: Record<string, number>;
+  endpoints?: string[];
+  operating_systems?: string[];
+  deployable: boolean;
+  observations?: UpdateObservation[];
+  kev?: boolean;
+  kev_cves?: string[];
+  deadline?: string;
+  overdue?: boolean;
+  expected_restart?: boolean;
+  kind?: string;
+  disposition: UpdateDispositionSummary;
+}
+
+export interface UpdateDispositionSummary {
+  state: string;
+  raw_state?: string;
+  scope_type?: string;
+  scope_value?: string;
+  reason?: string;
+  actor?: string;
+  policy_revision?: string;
+  review_at?: string;
+  expires_at?: string;
+  updated_at?: string;
+  version?: number;
+  explicit?: boolean;
+  expired?: boolean;
+  expired_reason?: string;
+  mixed?: boolean;
+  endpoint_scoped?: number;
+}
+
+export interface UpdateDisposition {
+  id: string;
+  catalog_id: string;
+  identity_key: string;
+  provider?: string;
+  platform?: string;
+  update_id?: string;
+  revision?: string;
+  scope_type: string;
+  scope_value?: string;
+  state: string;
+  reason?: string;
+  actor?: string;
+  policy_revision: string;
+  review_at?: string;
+  expires_at?: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+  effective_state: string;
+  expired?: boolean;
+  expired_reason?: string;
+}
+
+export interface UpdateDispositionResponse {
+  disposition: UpdateDisposition;
+  created: boolean;
+  unchanged: boolean;
+  tasks_created: number;
+  approval_is_not_deployment_authorization: boolean;
+}
+
+export interface UpdateDispositionBulkResponse {
+  total: number;
+  created: number;
+  updated: number;
+  unchanged: number;
+  tasks_created: number;
+  results: { update_id: string; disposition?: UpdateDisposition; created: boolean; unchanged: boolean; error?: string }[];
+}
+
+export interface UpdateDetailResponse extends UpdateCatalogItem {
+  item: UpdateCatalogItem;
+  dispositions?: UpdateDisposition[];
+  sources?: UpdateSourceState[];
+}
+
+export interface UpdateDispositionInput {
+  state: "pending" | "approved" | "held" | "declined";
+  scope: { type: "global" | "platform" | "endpoint"; value?: string };
+  reason?: string;
+  review_at?: string;
+  expires_at?: string;
+  expected_version?: number;
+}
+
+export interface UpdateDispositionBulkInput extends UpdateDispositionInput {
+  mode: "explicit_ids" | "all_matching";
+  update_ids?: string[];
+  exclude_ids?: string[];
+  criteria?: Record<string, string | number | boolean | undefined>;
+}
+
+export interface EndpointLinks {
+  self: string;
+  updates?: string;
+  report?: string;
+  enrollment?: string;
+  assessment?: string;
+}
+
+export interface EndpointUpdateSummary {
+  endpoint_id: string;
+  host?: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  provider?: string;
+  platform?: string;
+  providers?: string[];
+  status: string;
+  freshness: string;
+  reported: boolean;
+  stale: boolean;
+  reason?: string;
+  observed_at?: string;
+  metadata_time?: string;
+  sources?: UpdateSourceState[];
+  counts: {
+    total: number;
+    offered: number;
+    eligible: number;
+    excluded: number;
+    hidden: number;
+    installed: number;
+    superseded: number;
+    unknown: number;
+    required_missing?: number;
+    states?: Record<string, number>;
+    source_statuses?: Record<string, number>;
+  };
+}
+
+export interface EndpointGroupFilter {
+  os_family?: string[];
+  connectivity?: string[];
+  lifecycle?: string[];
+  assessment_status?: string[];
+  freshness?: string[];
+  patch_status?: string[];
+  compliance?: string[];
+  type?: string[];
+  arch?: string[];
+  distro_id?: string[];
+  capabilities?: string[];
+  tags?: string[];
+  managed?: boolean;
+  has_updates?: boolean;
+  reboot_pending?: boolean;
+  failure?: boolean;
+  needs_updates?: boolean;
+  needs_attention?: boolean;
+  q?: string;
+}
+
+export interface EndpointGroupRef {
+  id: string;
+  name: string;
+  mode: string;
+  revision: number;
+  builtin?: boolean;
+  archived?: boolean;
+  member_count: number;
+  evaluated_at?: string;
+}
+
+export interface EndpointGroupInput {
+  name?: string;
+  description?: string;
+  scope?: string;
+  mode?: string;
+  filter?: EndpointGroupFilter;
+  member_ids?: string[];
+  exclude_ids?: string[];
+  expected_revision?: number;
+}
+
+export interface EndpointGroupSummary extends EndpointGroupRef {
+  scope: string;
+  description: string;
+  filter: EndpointGroupFilter;
+  member_ids: string[];
+  exclude_ids: string[];
+  archived: boolean;
+  created_by?: string;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+  archived_at?: string;
+  archived_by?: string;
+  last_evaluated_at?: string;
+  excluded_count: number;
+  unresolved_count: number;
+}
+
+export interface EndpointGroupRevision {
+  group_id: string;
+  revision: number;
+  scope: string;
+  name: string;
+  description: string;
+  mode: string;
+  filter: EndpointGroupFilter;
+  member_ids: string[];
+  exclude_ids: string[];
+  archived: boolean;
+  actor: string;
+  created_at: string;
+}
+
+export interface EndpointGroupDetail extends EndpointGroupSummary {
+  revisions?: EndpointGroupRevision[];
+}
+
+export interface EndpointGroupMember {
+  id: string;
+  host: string;
+  agent_id?: string;
+  type: string;
+  os_family: string;
+  distro_id?: string;
+  arch: string;
+  os?: string;
+  lifecycle: string;
+  connectivity: string;
+  assessment_status: string;
+  freshness: string;
+  patch_status: string;
+  compliance: string;
+  capabilities?: string[];
+  tags?: string[];
+  managed_patching: boolean;
+  has_updates: boolean;
+  reboot_pending: boolean;
+  failure: boolean;
+  needs_updates: boolean;
+  needs_attention: boolean;
+}
+
+export interface EndpointGroupExclusion {
+  id: string;
+  host?: string;
+  reason: string;
+}
+
+export interface EndpointGroupListResponse {
+  items: EndpointGroupSummary[];
+  total: number;
+  generated_at: string;
+}
+
+export interface EndpointGroupMembersResponse {
+  group: EndpointGroupSummary;
+  revision: number;
+  mode: string;
+  evaluated_at: string;
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  members: EndpointGroupMember[];
+  exclusions: EndpointGroupExclusion[];
+  unresolved_ids: string[];
+}
+
+export interface EndpointGroupPreviewResponse {
+  valid: boolean;
+  mode: string;
+  evaluated_at: string;
+  total: number;
+  excluded_count: number;
+  unresolved_ids: string[];
+  page: number;
+  page_size: number;
+  pages: number;
+  members: EndpointGroupMember[];
+  exclusions: EndpointGroupExclusion[];
+  warnings: string[];
+}
+
+export interface EndpointRecord {
+  id: string;
+  endpoint_id: string;
+  type: string;
+  identity_basis: string;
+  identity_conflict?: boolean;
+  identity_conflict_reason?: string;
+  agent_id?: string;
+  agent_version?: string;
+  agent_state?: string;
+  capabilities?: string[];
+  tags?: string[];
+  enrolled_at?: string;
+  group?: string;
+  groups?: EndpointGroupRef[];
+  managed_patching?: boolean;
+  host: string;
+  enrolled_hostname?: string;
+  reported_hostname?: string;
+  hostname_mismatch?: boolean;
+  hostname_collision?: boolean;
+  hostname_collision_with?: string[];
+  hostname_status?: string;
+  lifecycle: string;
+  lifecycle_reason?: string;
+  connectivity: string;
+  connectivity_reason?: string;
+  online?: boolean;
+  last_seen?: string;
+  last_assessment_at?: string;
+  latest_report_id?: string;
+  report_count?: number;
+  os?: string;
+  os_version?: string;
+  distro_id?: string;
+  os_family?: string;
+  arch?: string;
+  is_container?: boolean;
+  assessment_status: string;
+  collection_status: string;
+  assessment_freshness: string;
+  assessment_complete?: boolean;
+  stale?: boolean;
+  stale_reason?: string;
+  tool_version?: string;
+  scan_mode?: string;
+  findings?: number;
+  actionable?: number;
+  critical?: number;
+  high?: number;
+  kev?: number;
+  updates: EndpointUpdateSummary;
+  patch_status: string;
+  patch_eligible?: boolean;
+  patch_ready?: boolean;
+  patch_eligibility_reason?: string;
+  patch_capability?: PatchCapability;
+  reboot_pending?: boolean;
+  reboot_pending_known?: boolean;
+  reboot_pending_reasons?: string[];
+  compliance: string;
+  freshness: string;
+  needs_updates?: boolean;
+  needs_attention?: boolean;
+  attention_reasons?: string[];
+  legacy_host_route_unambiguous?: boolean;
+  links?: EndpointLinks;
+}
+
+export interface PatchMetricCoverage {
+  total_endpoints: number;
+  active_enrolled_endpoints: number;
+  eligible_denominator: number;
+  not_assessed: number;
+  stale_or_partial: number;
+  unreachable_or_unsupported: number;
+  unknown_evidence: number;
+  excluded_endpoints: number;
+}
+
+export interface PatchMetricCompliance {
+  percent: number | null;
+  compliant_endpoints: number;
+  non_compliant_endpoints: number;
+  denominator: number;
+  total_endpoints: number;
+  coverage_percent: number | null;
+  active_coverage_percent: number | null;
+  coverage: PatchMetricCoverage;
+  required_updates_count: number;
+  required_update_pairs: number;
+  required_by_disposition: Record<string, number>;
+  pending_approval_required: number;
+  pending_approval_endpoints: number;
+}
+
+export interface PatchMetricUrgentUpdate {
+  catalog_id: string;
+  update_id?: string;
+  package_name?: string;
+  target_version?: string;
+  title?: string;
+  severity?: string;
+  cves?: string[];
+  kev: boolean;
+  affected_endpoints: number;
+  reasons: string[];
+  deadline_status: "overdue" | "on_track" | "unknown" | string;
+  earliest_deadline?: string;
+  overdue: boolean;
+}
+
+export interface PatchMetricAttention {
+  unique_endpoints: number;
+  by_reason: Record<string, number>;
+  overlapping_endpoints: number;
+  total_reason_assignments: number;
+  items: { endpoint_id: string; host: string; reasons: string[] }[];
+}
+
+export interface PatchMetricAction {
+  priority: number;
+  id: string;
+  title: string;
+  reason: string;
+  affected_endpoints: number;
+  count: number;
+  href: string;
+}
+
+export interface PatchMetricTrendPoint {
+  date: string;
+  captured_at: string;
+  compliance_percent: number | null;
+  compliant_endpoints: number;
+  non_compliant_endpoints: number;
+  denominator: number;
+  total_endpoints: number;
+  endpoints_needing_updates: number;
+  urgent_updates: number;
+  needs_attention: number;
+  required_updates: number;
+}
+
+export interface PatchDashboardResponse {
+  generated_at: string;
+  scope: { type: string; group_id?: string; label: string; group_filter_supported: boolean; note: string };
+  policy: { key: string; description: string; required_severities: string[]; require_security_or_cve: boolean };
+  compliance: PatchMetricCompliance;
+  endpoints_needing_updates: number;
+  urgent_updates: number;
+  urgent_unknown_deadline_updates: number;
+  urgent_affected_endpoints: number;
+  urgent_details: PatchMetricUrgentUpdate[];
+  needs_attention: PatchMetricAttention;
+  required_updates_count: number;
+  pending_approval_required: number;
+  pending_approval_endpoints: number;
+  freshness: {
+    fresh_endpoints: number;
+    stale_or_partial: number;
+    unreachable: number;
+    unknown_or_not_assessed: number;
+    excluded_endpoints: number;
+    latest_update_observed?: string;
+  };
+  recent_deployments: {
+    asset: string;
+    action: string;
+    target?: string;
+    state: string;
+    requested_at: string;
+    updated_at: string;
+    result_note?: string;
+    window_end?: string;
+  }[];
+  actions: PatchMetricAction[];
+  onboarding_required: boolean;
+  trend: {
+    days: number;
+    scope_type: string;
+    policy_key: string;
+    history_available: boolean;
+    points: PatchMetricTrendPoint[];
+  };
+}
+
+export type EndpointOption = Pick<EndpointRecord, "id" | "host" | "lifecycle" | "type" | "connectivity" | "patch_status">;
+
+export interface EndpointSelection {
+  mode: string;
+  criteria: Record<string, unknown>;
+  snapshot_version: string;
+  matching_count: number;
+  endpoint_ids?: string[];
+  query_token?: string;
+  review_only: boolean;
+  execution_authorization: boolean;
+  notice: string;
+}
+
+export interface EndpointListResponse {
+  items: EndpointRecord[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  counts: {
+    total: number;
+    lifecycle: Record<string, number>;
+    connectivity: Record<string, number>;
+    patch_status: Record<string, number>;
+    assessment_status: Record<string, number>;
+    os_family: Record<string, number>;
+    freshness: Record<string, number>;
+    types: Record<string, number>;
+    failure?: number;
+    needs_updates?: number;
+    needs_attention?: number;
+    compliance?: Record<string, number>;
+  };
+  snapshot_version: string;
+  selection: EndpointSelection;
+  criteria: Record<string, unknown>;
+  generated_at: string;
+}
+
+export interface EndpointHistoryEntry {
+  report_id: string;
+  host: string;
+  finished_at: string;
+  mode?: string;
+  tool_version?: string;
+  findings: number;
+  actionable: number;
+  kev_count: number;
+}
+
+export interface EndpointDetailResponse extends EndpointRecord {
+  endpoint: EndpointRecord;
+  history: EndpointHistoryEntry[];
+}
+
+export interface EndpointSelectionResolution {
+  selection: EndpointSelection;
+  requested_snapshot_version?: string;
+  current_snapshot_version: string;
+  drifted: boolean;
+  drift_reasons?: string[];
+  matched_count: number;
+  matched_endpoint_ids: string[];
+  missing_endpoint_ids?: string[];
+  review_only: boolean;
+  execution_authorization: boolean;
+}
+
+export interface UpdateCatalogListResponse {
+  items: UpdateCatalogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  counts: {
+    updates: number;
+    endpoints: number;
+    observations: number;
+    cves: number;
+    by_severity: Record<string, number>;
+    by_state: Record<string, number>;
+    by_source_status: Record<string, number>;
+    kev?: number;
+    critical?: number;
+    overdue?: number;
+    reboot_required?: number;
+    with_cves?: number;
+    non_security?: number;
+    pending_approval?: number;
+    approved?: number;
+    held?: number;
+    declined?: number;
+    mixed?: number;
+    critical_or_kev?: number;
+    urgent?: number;
+    by_disposition?: Record<string, number>;
+    by_platform?: Record<string, number>;
+    by_vendor?: Record<string, number>;
+    by_classification?: Record<string, number>;
+    by_kind?: Record<string, number>;
+  };
+  filters?: Record<string, unknown>;
+  group_scope?: EndpointGroupRef;
+  generated: string;
+  generated_at?: string;
+}
+
+export interface EndpointUpdatesResponse {
+  endpoint_id: string;
+  host: string;
+  agent_id?: string;
+  endpoint_os?: string;
+  status: string;
+  sources: UpdateSourceState[];
+  items: UpdateObservation[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  state_counts: Record<string, number>;
+  source_status_counts: Record<string, number>;
+  counts: Record<string, unknown>;
+  generated: string;
+}
+
+export interface PatchCapabilityCheck {
+  ok: boolean;
+  status: "ok" | "blocked" | "unknown";
+  reason?: string;
+  observed_at: string;
+}
+
+export interface ApplicationAdapterCapability {
+  app_id: string;
+  display_name?: string;
+  manager: string;
+  channel: string;
+  architecture: string;
+  adapter_version?: string;
+  adapter_check: PatchCapabilityCheck;
+  source_reachability: PatchCapabilityCheck;
+  metadata_freshness: PatchCapabilityCheck;
+  ready: boolean;
+  blocked_reason?: string;
+  observed_at: string;
+}
+
+export interface PatchCapability {
+  protocol_version: number;
+  service_identity: string;
+  elevated: boolean;
+  platform: string;
+  adapter: string;
+  adapter_version: string;
+  service: PatchCapabilityCheck;
+  privilege: PatchCapabilityCheck;
+  adapter_check: PatchCapabilityCheck;
+  source_reachability: PatchCapabilityCheck;
+  update_data_freshness: PatchCapabilityCheck;
+  application_adapters?: ApplicationAdapterCapability[];
+  ready: boolean;
+  blocked_reason?: string;
+  observed_at: string;
 }
 
 export interface ScanTargetTask {
@@ -991,10 +1731,13 @@ export interface AskResponse {
 export class ApiError extends Error {
   status: number;
   code: string;
-  constructor(status: number, code: string, message: string) {
+  /** Parsed error body when the server returned JSON (for typed conflict/diff details). */
+  data?: unknown;
+  constructor(status: number, code: string, message: string, data?: unknown) {
     super(message);
     this.status = status;
     this.code = code;
+    this.data = data;
   }
 }
 
@@ -1144,14 +1887,16 @@ async function finishRequest<T>(path: string, res: Response): Promise<T> {
   if (!res.ok) {
     let code = "http_error";
     let message = `${res.status} ${res.statusText}`;
+    let data: unknown;
     try {
       const body = (await res.json()) as { error?: string; code?: string };
+      data = body;
       if (body.error) message = body.error;
       if (body.code) code = body.code;
     } catch {
       /* non-JSON error body */
     }
-    throw new ApiError(res.status, code, message);
+    throw new ApiError(res.status, code, message, data);
   }
   if (res.status === 204) return undefined as T;
   return (await res.json()) as T;
@@ -1256,6 +2001,11 @@ export async function downloadSoftwareInventory(options: { format: "csv" | "cycl
       ? `clanker-guard-software-${options.host ?? "inventory"}.cdx.json`
       : "clanker-guard-software-inventory.csv";
   return downloadFile(`/api/software/export?${params.toString()}`, fallback);
+}
+
+export type PatchReportKind = "coverage" | "urgent" | "attention";
+export async function downloadPatchReport(params: { kind: PatchReportKind; format: "csv" | "json"; group?: string }): Promise<string> {
+  return downloadFile(`/api/patch/reports/export${qs(params)}`, `clanker-guard-patch-${params.kind}.${params.format}`);
 }
 
 export async function downloadFeedbackExport(): Promise<string> {
@@ -1440,12 +2190,105 @@ export const api = {
     request<{ receipt: VerificationReceipt }>(`/api/fix-verify/receipts/${encodeURIComponent(id)}`),
   fixVerifyExceptions: () => request<FixVerifyExceptions>("/api/fix-verify/exceptions"),
 
+  updates: (params?: Record<string, string | number | boolean | undefined>) =>
+    request<UpdateCatalogListResponse>(`/api/updates${qs(params ?? {})}`),
+  update: (id: string) => request<UpdateDetailResponse>(`/api/updates/${encodeURIComponent(id)}`),
+  updateDispositions: (id: string) =>
+    request<{ update_id: string; disposition: UpdateDispositionSummary; items: UpdateDisposition[] }>(
+      `/api/update-dispositions/${encodeURIComponent(id)}`,
+    ),
+  setUpdateDisposition: (id: string, body: UpdateDispositionInput) =>
+    request<UpdateDispositionResponse>(`/api/updates/${encodeURIComponent(id)}/disposition`, {
+      method: "PUT",
+      body: JSON.stringify(body),
+    }),
+  bulkUpdateDispositions: (body: UpdateDispositionBulkInput) =>
+    request<UpdateDispositionBulkResponse>("/api/updates/dispositions/bulk", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  endpoints: (params?: Record<string, string | number | boolean | undefined>) =>
+    request<EndpointListResponse>(`/api/endpoints${qs(params ?? {})}`),
+  endpoint: (id: string) => request<EndpointDetailResponse>(`/api/endpoints/${encodeURIComponent(id)}`),
+  resolveEndpointSelection: (body: {
+    query_token?: string;
+    snapshot_version?: string;
+    expected_count?: number;
+    ids?: string[];
+    criteria?: Record<string, string | number | boolean | undefined>;
+  }) =>
+    request<EndpointSelectionResolution>("/api/endpoints/selection", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  groups: (params?: { include_archived?: boolean }) =>
+    request<EndpointGroupListResponse>(`/api/groups${qs(params ?? {})}`),
+  group: (id: string) => request<EndpointGroupDetail>(`/api/groups/${encodeURIComponent(id)}`),
+  groupMembers: (id: string, params?: { page?: number; page_size?: number }) =>
+    request<EndpointGroupMembersResponse>(`/api/groups/${encodeURIComponent(id)}/members${qs(params ?? {})}`),
+  previewGroup: (body: EndpointGroupInput) =>
+    request<EndpointGroupPreviewResponse>("/api/groups/preview", { method: "POST", body: JSON.stringify(body) }),
+  createGroup: (body: EndpointGroupInput) =>
+    request<EndpointGroupSummary>("/api/groups", { method: "POST", body: JSON.stringify(body) }),
+  updateGroup: (id: string, body: EndpointGroupInput) =>
+    request<EndpointGroupSummary>(`/api/groups/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  archiveGroup: (id: string, expectedRevision?: number) =>
+    request<EndpointGroupSummary>(`/api/groups/${encodeURIComponent(id)}/archive`, {
+      method: "POST", body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+    }),
+  endpointUpdates: (asset: string, params?: Record<string, string | number | boolean | undefined>) =>
+    request<EndpointUpdatesResponse>(`/api/updates/endpoints/${encodeURIComponent(asset)}${qs(params ?? {})}`),
+  requestAgentUpdateRefresh: (agentId: string, force = false) =>
+    request<{ task: AgentTask; created: boolean }>(`/api/agents/${encodeURIComponent(agentId)}/update-refresh`, {
+      method: "POST", body: JSON.stringify({ force }),
+    }),
+  requestUpdatesRefresh: (body: { agent_ids?: string[]; asset?: string; group?: string; force?: boolean }) =>
+    request<{ requested: number; created: number; existing: number; tasks: AgentTask[]; skipped: Record<string, number> }>("/api/updates/refresh", {
+      method: "POST", body: JSON.stringify(body),
+    }),
   patchStatus: () => request<PatchStatus>("/api/patch/status"),
+  patchDashboard: (params?: Record<string, string | number | boolean | undefined>) =>
+    request<PatchDashboardResponse>(`/api/patch/dashboard${qs(params ?? {})}`),
   patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
+  policies: () => request<PatchPolicyListResponse>("/api/policies"),
+  policy: (id: string) => request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}`),
+  previewPolicy: (body: { template_key?: string; config?: PatchPolicyConfig; after?: string; count?: number }) =>
+    request<PatchPolicyPreviewResponse>("/api/policies/preview", { method: "POST", body: JSON.stringify(body) }),
+  createPolicy: (body: PatchPolicyInput) =>
+    request<PatchPolicyDetail>("/api/policies", { method: "POST", body: JSON.stringify(body) }),
+  updatePolicy: (id: string, body: PatchPolicyInput) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  approvePolicy: (id: string, expectedRevision?: number) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/approve`, {
+      method: "POST", body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+    }),
+  pausePolicy: (id: string) =>
+    request<{ policy: PatchPolicyDetail; in_flight_notice: string }>(`/api/policies/${encodeURIComponent(id)}/pause`, { method: "POST", body: "{}" }),
+  resumePolicy: (id: string) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/resume`, { method: "POST", body: "{}" }),
+  archivePolicy: (id: string) =>
+    request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/archive`, { method: "POST", body: "{}" }),
+  policyOccurrences: (id: string) =>
+    request<{ policy_id: string; items: PatchPolicyOccurrence[]; total: number }>(`/api/policies/${encodeURIComponent(id)}/occurrences`),
+  patchRollouts: () => request<{ items: PatchRolloutView[]; total: number; generated_at: string }>("/api/patch/rollouts"),
+  patchRollout: (id: string) => request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}`),
+  pausePatchRollout: (id: string, reason: string) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/pause`, { method: "POST", body: JSON.stringify({ reason }) }),
+  resumePatchRollout: (id: string, reason: string) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/resume`, { method: "POST", body: JSON.stringify({ reason }) }),
+  pausePatchRolloutUpdate: (id: string, catalogID: string, body: { revision: string; reason: string }) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/updates/${encodeURIComponent(catalogID)}/pause`, { method: "POST", body: JSON.stringify(body) }),
+  resumePatchRolloutUpdate: (id: string, catalogID: string, body: { revision: string; reason: string }) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/updates/${encodeURIComponent(catalogID)}/resume`, { method: "POST", body: JSON.stringify(body) }),
   savePatchPolicy: (policy: PatchPolicy) =>
     request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
-  patchOperations: (asset?: string) => request<{ items: PatchOperation[]; total: number }>(`/api/patch/operations${qs({ asset })}`),
+  patchOperations: (params?: { asset?: string; campaign_id?: string; agent_id?: string; status?: string; q?: string; limit?: number; cursor?: string }) =>
+    request<PatchOperationListResponse>(`/api/patch/operations${qs(params ?? {})}`),
+  exportPatchOperations: async (params: { asset?: string; campaign_id?: string; agent_id?: string; status?: string; q?: string; format?: "csv" | "json" }) =>
+    downloadFile(`/api/patch/operations/export${qs({ ...params, format: params.format ?? "csv" })}`, `clanker-guard-patch-operations.${params.format ?? "csv"}`),
   patchOperation: (id: string) => request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}`),
+  patchOperationAttempts: (id: string) =>
+    request<{ items: PatchAttempt[]; total: number }>(`/api/patch/operations/${encodeURIComponent(id)}/attempts`),
   requestManagedOperation: (actionId: string) =>
     request<{ operation: PatchOperation }>(`/api/fix-verify/actions/${encodeURIComponent(actionId)}/operations`, {
       method: "POST",
@@ -1463,9 +2306,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  rollbackPatchOperation: (id: string) =>
-    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/rollback`, { method: "POST", body: "{}" }),
-  patchCampaigns: () => request<{ items: PatchCampaign[]; total: number }>("/api/patch/campaigns"),
+  rollbackPatchOperation: (id: string, body: { reason?: string; window_start?: string; window_end?: string; scheduled_for?: string; reboot_policy?: string } = {}) =>
+    request<{ operation: PatchOperation }>(`/api/patch/operations/${encodeURIComponent(id)}/rollback`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  patchCampaigns: (params?: { scope?: string; state?: string; q?: string; group?: string; limit?: number; cursor?: string }) =>
+    request<PatchCampaignListResponse>(`/api/patch/campaigns${qs(params ?? {})}`),
+  patchCampaign: (id: string) =>
+    request<PatchCampaignDetail>(`/api/patch/campaigns/${encodeURIComponent(id)}`),
+  pausePatchCampaign: (id: string) =>
+    request<{ campaign: PatchCampaign }>(`/api/patch/campaigns/${encodeURIComponent(id)}/pause`, { method: "POST", body: "{}" }),
+  resumePatchCampaign: (id: string) =>
+    request<{ campaign: PatchCampaign }>(`/api/patch/campaigns/${encodeURIComponent(id)}/resume`, { method: "POST", body: "{}" }),
+  cancelPatchCampaign: (id: string) =>
+    request<{ campaign: PatchCampaign }>(`/api/patch/campaigns/${encodeURIComponent(id)}/cancel`, { method: "POST", body: "{}" }),
   createPatchCampaign: (body: {
     name: string;
     operation_ids: string[];
@@ -1490,10 +2345,22 @@ export const api = {
     reboot_policy: string;
     stop_on_failure: boolean;
   }) =>
-    request<{ campaign: PatchCampaign; created: number; skipped?: Record<string, number> }>(
+    request<{ campaign: PatchCampaign; created: number; skipped?: Record<string, number>; canary_shortfall?: string }>(
       "/api/patch/campaigns/from-actions",
       { method: "POST", body: JSON.stringify(body) },
     ),
+  createDeploymentPreview: (body: DeploymentPreviewRequest) =>
+    request<DeploymentPreviewResponse>("/api/patch/deployments/preview", {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  deploymentPreview: (id: string) =>
+    request<DeploymentPreviewResponse>(`/api/patch/deployments/previews/${encodeURIComponent(id)}`),
+  confirmDeploymentPreview: (id: string, body: DeploymentConfirmRequest) =>
+    request<DeploymentConfirmResponse>(`/api/patch/deployments/previews/${encodeURIComponent(id)}/confirm`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
   remediationGroups: (params: { team?: string; state?: string; owner?: string; asset?: string; overdue?: boolean } = {}) =>
     request<{ items: RemediationGroup[]; total: number; findings: number }>(`/api/remediation/groups${qs(params)}`),
   metrics: () => request<ProcessMetrics>("/api/metrics"),
@@ -2174,6 +3041,9 @@ export interface FixPlanRow extends FixPlan {
   can_rescan: boolean;
   managed_supported?: boolean;
   agent_managed_patching?: boolean;
+  agent_patch_ready?: boolean;
+  agent_patch_blocked_reason?: string;
+  agent_patch_capability?: PatchCapability;
 }
 
 export interface FixPlanResponse {
@@ -2249,12 +3119,17 @@ export interface FixActionDetail {
 export interface VerificationReceipt {
   id: string;
   action_id?: string;
+  attempt_id?: string;
+  verification_task_id?: string;
+  verification_task_attempt?: number;
+  verification_sequence?: number;
+  boot_id?: string;
   item_id?: string;
   asset: string;
   vulnerability_id: string;
   product?: string;
   action_label?: string;
-  outcome: "verified" | "still_present" | "inconclusive";
+  outcome: "verified" | "still_present" | "inconclusive" | "rolled_back";
   reason?: string;
   evidence_scope?: string;
   reporting_report_id?: string;
@@ -2309,6 +3184,660 @@ export interface FixVerifyVerification {
 }
 
 
+export interface DeploymentPreviewRequest {
+  update_ids?: string[];
+  update_filter?: Record<string, string | number | boolean | undefined>;
+  update_exclude_ids?: string[];
+  endpoint_ids?: string[];
+  endpoint_filter?: Record<string, string | number | boolean | undefined>;
+  group_ids?: string[];
+  exclude_group_ids?: string[];
+  endpoint_exclude_ids?: string[];
+  update_snapshot_version?: string;
+  endpoint_snapshot_version?: string;
+  window_start?: string;
+  window_end?: string;
+  scheduled_for?: string;
+  reboot_policy?: string;
+  max_concurrency?: number;
+  canary_count?: number;
+  stop_on_failure?: boolean;
+  name?: string;
+  expires_in_minutes?: number;
+}
+
+export interface DeploymentSchedule {
+  name: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  max_concurrency: number;
+  canary_count: number;
+  stop_on_failure: boolean;
+  timezone?: string;
+}
+
+export interface DeploymentUpdate {
+  catalog_id: string;
+  identity_key: string;
+  update_id: string;
+  revision?: string;
+  provider: string;
+  platform: string;
+  source?: string;
+  title?: string;
+  vendor?: string;
+  severity: string;
+  package_name?: string;
+  architecture?: string;
+  kb?: string;
+  kbs?: string[];
+  product?: string;
+  build?: string;
+  application_id?: string;
+  application_channel?: string;
+  target_version?: string;
+  target_build?: string;
+  classifications?: string[];
+  cves?: string[];
+  supersedes?: string[];
+  superseded_by?: string[];
+  release_date?: string;
+  deployable: boolean;
+  expected_restart?: boolean;
+}
+
+export interface DeploymentEndpoint {
+  id: string;
+  host: string;
+  agent_id?: string;
+  type: string;
+  lifecycle: string;
+  connectivity: string;
+  os?: string;
+  os_version?: string;
+  os_family?: string;
+  arch?: string;
+  managed_patching: boolean;
+  capabilities?: string[];
+  patch_status: string;
+  reboot_pending: boolean;
+  reboot_pending_reasons?: string[];
+  capability_ready: boolean;
+  capability_reason?: string;
+  patch_capability_digest?: string;
+  updates: {
+    endpoint_id?: string;
+    host?: string;
+    status: string;
+    freshness?: string;
+    reported: boolean;
+    stale: boolean;
+    observed_at?: string;
+  };
+}
+
+export interface DeploymentDisposition {
+  state: string;
+  raw_state?: string;
+  scope_type?: string;
+  scope_value?: string;
+  reason?: string;
+  actor?: string;
+  version?: number;
+  review_at?: string;
+  expires_at?: string;
+  updated_at?: string;
+  expired?: boolean;
+  expired_reason?: string;
+}
+
+export interface DeploymentTarget {
+  target_key: string;
+  catalog_id: string;
+  identity_key: string;
+  endpoint_id: string;
+  agent_id?: string;
+  host: string;
+  update_id: string;
+  revision?: string;
+  provider: string;
+  platform: string;
+  manager: string;
+  kind: string;
+  package_name?: string;
+  product?: string;
+  application_id?: string;
+  application_channel?: string;
+  package_architecture?: string;
+  kb?: string;
+  kbs?: string[];
+  installed_version: string;
+  offered_version?: string;
+  target_version?: string;
+  target_build?: string;
+  title?: string;
+  vendor?: string;
+  severity: string;
+  source?: string;
+  classifications?: string[];
+  cves?: string[];
+  source_status: string;
+  observed_at: string;
+  snapshot_observed_at: string;
+  disposition: DeploymentDisposition;
+  restart_required: boolean;
+  reboot_pending: boolean;
+  restart_impact: string;
+  action_id: string;
+  action_key?: string;
+  plan_status: string;
+  plan_readiness: string;
+  plan_reason?: string;
+  plan_summary?: string;
+  warnings?: string[];
+  dependency_warnings?: string[];
+  removal_warnings?: string[];
+  batch: number;
+  canary: boolean;
+}
+
+export interface DeploymentExclusion {
+  scope: "endpoint" | "target" | string;
+  update_id?: string;
+  catalog_id?: string;
+  identity_key?: string;
+  endpoint_id?: string;
+  host?: string;
+  reason: string;
+  detail?: string;
+  source_status?: string;
+  state?: string;
+  disposition_state?: string;
+  lifecycle?: string;
+}
+
+export interface DeploymentCanaries {
+  requested: number;
+  resolved: number;
+  shortfall?: string;
+  endpoint_ids: string[];
+  hosts: string[];
+}
+
+export interface DeploymentBatch {
+  batch: number;
+  canary: boolean;
+  endpoint_ids: string[];
+  hosts: string[];
+  target_keys: string[];
+}
+
+export interface DeploymentGroupRef {
+  id: string;
+  name: string;
+  mode: string;
+  revision: number;
+  builtin?: boolean;
+  archived?: boolean;
+  member_count: number;
+}
+
+export interface DeploymentPreviewScope {
+  update_mode: string;
+  update_ids?: string[];
+  update_filter?: Record<string, string | number | boolean | undefined>;
+  update_exclude_ids?: string[];
+  endpoint_mode: string;
+  endpoint_ids?: string[];
+  endpoint_filter?: Record<string, string | number | boolean | undefined>;
+  group_ids?: string[];
+  exclude_group_ids?: string[];
+  group_refs?: DeploymentGroupRef[];
+  exclude_group_refs?: DeploymentGroupRef[];
+  endpoint_exclude_ids?: string[];
+  selected_update_ids: string[];
+  selected_endpoint_ids: string[];
+  selection_version: string;
+  update_snapshot_version: string;
+  endpoint_snapshot_version: string;
+}
+
+export interface DeploymentPreviewSummary {
+  selected_endpoints: number;
+  selected_updates: number;
+  eligible_endpoints: number;
+  excluded_endpoints: number;
+  eligible_updates: number;
+  ineligible_updates: number;
+  eligible_targets: number;
+  excluded_targets: number;
+  endpoint_exclusions: number;
+  target_exclusions: number;
+  restart_required_targets: number;
+  cve_linked_targets: number;
+  no_cve_targets: number;
+  warned_targets: number;
+  exclusions_by_reason: Record<string, number>;
+}
+
+export interface DeploymentPreviewManifest {
+  version: number;
+  id: string;
+  digest: string;
+  created_at: string;
+  expires_at: string;
+  requester: string;
+  requester_role: string;
+  policy_revision: string;
+  scope: DeploymentPreviewScope;
+  schedule: DeploymentSchedule;
+  selected_updates: DeploymentUpdate[];
+  selected_endpoints: DeploymentEndpoint[];
+  targets: DeploymentTarget[];
+  exclusions: DeploymentExclusion[];
+  canaries: DeploymentCanaries;
+  batches: DeploymentBatch[];
+  summary: DeploymentPreviewSummary;
+  warnings?: string[];
+  notice: string;
+}
+
+export interface DeploymentPreviewResponse {
+  preview_id: string;
+  manifest: DeploymentPreviewManifest;
+  manifest_digest: string;
+  manifest_json: string;
+  state?: string;
+  expires_at: string;
+  expired: boolean;
+  confirmable: boolean;
+  blockers: string[];
+  blocker_reasons?: Record<string, string>;
+  notice: string;
+  deployment_id?: string;
+  campaign_id?: string;
+  operation_ids?: string[];
+  confirmed_at?: string;
+  confirmed_by?: string;
+}
+
+export interface DeploymentConfirmRequest {
+  preview_id?: string;
+  manifest_digest: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy?: string;
+}
+
+export interface DeploymentConfirmResponse {
+  preview_id: string;
+  manifest_digest: string;
+  deployment_id: string;
+  campaign_id: string;
+  campaign_state: string;
+  operation_ids: string[];
+  confirmed: boolean;
+  idempotent: boolean;
+  confirmed_by: string;
+  confirmed_at: string;
+  window_start: string;
+  window_end: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  canary_count: number;
+  canary_shortfall?: string;
+  notice: string;
+}
+
+export interface DeploymentTargetFieldChange {
+  field: string;
+  before: unknown;
+  after: unknown;
+}
+
+export interface DeploymentTargetChange {
+  target_key: string;
+  endpoint_id: string;
+  catalog_id: string;
+  update_id: string;
+  fields: DeploymentTargetFieldChange[];
+}
+
+export interface DeploymentTargetDelta {
+  target_key: string;
+  endpoint_id: string;
+  catalog_id: string;
+  update_id: string;
+  host?: string;
+  action_id?: string;
+}
+
+export interface DeploymentPreviewDiff {
+  changed: boolean;
+  requires_fresh_preview: boolean;
+  changes: string[];
+  scope_changed: boolean;
+  requester_changed: boolean;
+  policy_revision_changed: boolean;
+  schedule_changed: boolean;
+  snapshot_changed: boolean;
+  requester_before?: string;
+  requester_after?: string;
+  policy_revision_before?: string;
+  policy_revision_after?: string;
+  endpoint_snapshot_before?: string;
+  endpoint_snapshot_after?: string;
+  update_snapshot_before?: string;
+  update_snapshot_after?: string;
+  selected_endpoints_added?: string[];
+  selected_endpoints_removed?: string[];
+  selected_updates_added?: string[];
+  selected_updates_removed?: string[];
+  targets_added?: DeploymentTargetDelta[];
+  targets_removed?: DeploymentTargetDelta[];
+  targets_changed?: DeploymentTargetChange[];
+  exclusions_added?: DeploymentExclusion[];
+  exclusions_removed?: DeploymentExclusion[];
+  schedule_before?: DeploymentSchedule;
+  schedule_after?: DeploymentSchedule;
+  canaries_before?: DeploymentCanaries;
+  canaries_after?: DeploymentCanaries;
+  group_refs_changed?: boolean;
+  group_refs_before?: DeploymentGroupRef[];
+  group_refs_after?: DeploymentGroupRef[];
+  exclude_group_refs_before?: DeploymentGroupRef[];
+  exclude_group_refs_after?: DeploymentGroupRef[];
+}
+
+export interface DeploymentConflictResponse {
+  error?: string;
+  code?: string;
+  preview_id?: string;
+  manifest_digest?: string;
+  reason?: string;
+  expires_at?: string;
+  requires_fresh_preview?: boolean;
+  diff?: DeploymentPreviewDiff;
+  existing_deployment_id?: string;
+  existing_campaign_id?: string;
+}
+
+export interface PatchPolicyUpdateRule {
+  categories?: string[];
+  providers?: string[];
+  platforms?: string[];
+  vendors?: string[];
+  classifications?: string[];
+  severities?: string[];
+  kev_only?: boolean;
+  require_security_or_cve?: boolean;
+  require_known_cve?: boolean;
+  exclude_update_ids?: string[];
+  exclude_packages?: string[];
+}
+
+export interface PatchPolicyRecurrence {
+  frequency: "daily" | "weekly" | "monthly" | string;
+  interval?: number;
+  weekdays?: number[];
+  day_of_month?: number;
+  time_of_day: string;
+  timezone: string;
+  start_date?: string;
+}
+
+export interface PatchPolicyBlackout {
+  name: string;
+  start_date?: string;
+  end_date?: string;
+  weekdays?: number[];
+  start_time?: string;
+  end_time?: string;
+  timezone?: string;
+}
+
+export interface PatchPolicyConfig {
+  group_ids: string[];
+  exclude_group_ids?: string[];
+  update: PatchPolicyUpdateRule;
+  release_delay_hours: number;
+  allowed_dispositions?: string[];
+  supported_targets: string[];
+  approval_mode: "manual" | "auto" | string;
+  recurrence: PatchPolicyRecurrence;
+  blackouts?: PatchPolicyBlackout[];
+  site_calendar?: string;
+  notifications?: string[];
+  maintenance_window_minutes: number;
+  missed_window_cutoff_minutes: number;
+  offline_retry_minutes: number;
+  offline_retry_attempts: number;
+  max_concurrency: number;
+  canary_count: number;
+  stop_on_failure: boolean;
+  reboot_policy: string;
+  expires_at?: string;
+  rings?: PatchPolicyRingStage[];
+}
+
+export interface PatchPolicyRingStage {
+  name: string;
+  group_ids: string[];
+  wait_after_minutes: number;
+  min_verified: number;
+  min_success_rate: number;
+  require_no_failures?: boolean;
+  require_no_unknown?: boolean;
+}
+
+export interface PatchRolloutCounts {
+  verified: number; failed: number; pending_reboot: number; noop: number; inconclusive: number;
+  offline: number; unknown: number; denominator: number;
+}
+
+export interface PatchRolloutUpdateStage {
+  stage: number;
+  status: string;
+  campaign_id?: string;
+  operation_ids?: string[];
+  opened_at?: string;
+  promoted_at?: string;
+  wait_until?: string;
+  hold_reasons?: string[];
+  counts: PatchRolloutCounts;
+  success_rate?: number;
+  next_action?: string;
+}
+
+export interface PatchRolloutUpdate {
+  key: string;
+  catalog_id: string;
+  revision: string;
+  update_id: string;
+  current_stage: number;
+  completed: boolean;
+  paused: boolean;
+  pause_reason?: string;
+  paused_by?: string;
+  paused_at?: string;
+  resumed_by?: string;
+  resumed_at?: string;
+  states: PatchRolloutUpdateStage[];
+  hold_reasons?: string[];
+}
+
+export interface PatchRolloutStage {
+  stage: number;
+  name: string;
+  group_ids: string[];
+  assigned_endpoints: number;
+  update_count: number;
+  status: string;
+  campaign_ids?: string[];
+  criteria: PatchPolicyRingStage;
+  wait_until?: string;
+  hold_reasons?: string[];
+  next_action: string;
+  counts: PatchRolloutCounts;
+  success_rate?: number;
+}
+
+export interface PatchRolloutView {
+  id: string;
+  policy_id: string;
+  policy_name: string;
+  policy_revision: number;
+  approved_revision: number;
+  state: string;
+  reason?: string;
+  occurrence_at: string;
+  window_start: string;
+  window_end: string;
+  manifest_id: string;
+  manifest_digest: string;
+  frozen_at: string;
+  paused: boolean;
+  pause_reason?: string;
+  paused_by?: string;
+  paused_at?: string;
+  stages: PatchRolloutStage[];
+  updates: PatchRolloutUpdate[];
+  next_action: string;
+  selected_endpoints: number;
+  selected_updates: number;
+}
+
+export interface PatchPolicyTemplate {
+  key: string;
+  name: string;
+  description: string;
+  config: PatchPolicyConfig;
+}
+
+export interface PatchPolicyRevision {
+  policy_id: string;
+  revision: number;
+  name: string;
+  description: string;
+  state: string;
+  approved_revision: number;
+  config: PatchPolicyConfig;
+  actor: string;
+  created_at: string;
+}
+
+export interface PatchPolicyOccurrence {
+  id: string;
+  policy_id: string;
+  policy_name?: string;
+  policy_revision: number;
+  approved_revision: number;
+  occurrence_at: string;
+  attempt: number;
+  state: string;
+  reason?: string;
+  blockers?: string[];
+  window_start: string;
+  window_end: string;
+  manifest_id?: string;
+  manifest_digest?: string;
+  preview_id?: string;
+  campaign_id?: string;
+  operation_ids?: string[];
+  selected_update_ids?: string[];
+  selected_endpoint_ids?: string[];
+  exclusions_by_reason?: Record<string, number>;
+  retry_until?: string;
+  retry_endpoint_ids?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface PatchPolicyOccurrencePreview {
+  occurrence_at: string;
+  local_start: string;
+  local_end: string;
+  utc_start: string;
+  utc_end: string;
+  timezone: string;
+  window_minutes: number;
+  blackout: boolean;
+  blackout_reasons?: string[];
+  nonexistent_time_adjusted?: boolean;
+}
+
+export interface PatchPolicyDefinition {
+  id: string;
+  name: string;
+  description: string;
+  state: string;
+  revision: number;
+  approved_revision: number;
+  approved_by?: string;
+  approved_at?: string;
+  paused_by?: string;
+  paused_at?: string;
+  archived_by?: string;
+  archived_at?: string;
+  template_key?: string;
+  config: PatchPolicyConfig;
+  created_by: string;
+  updated_by: string;
+  created_at: string;
+  updated_at: string;
+  last_evaluated_at?: string;
+  expired?: boolean;
+  next_run?: string;
+  next_run_local?: string;
+  next_run_utc?: string;
+  next_run_active?: boolean;
+  next_dispatchable_at?: string;
+  auto_approval_ready?: boolean;
+  auto_approval_missing_targets?: string[];
+  auto_approval_blocker?: string;
+  last_run?: PatchPolicyOccurrence;
+  planned_occurrences?: PatchPolicyOccurrencePreview[];
+}
+
+export interface PatchPolicyDetail extends PatchPolicyDefinition {
+  revisions: PatchPolicyRevision[];
+  occurrences: PatchPolicyOccurrence[];
+}
+
+export interface PatchPolicyListResponse {
+  items: PatchPolicyDefinition[];
+  total: number;
+  templates: PatchPolicyTemplate[];
+  verified_platforms: string[];
+  auto_approval_verification_note: string;
+  notice: string;
+  generated_at: string;
+}
+
+export interface PatchPolicyPreviewResponse {
+  config: PatchPolicyConfig;
+  after: string;
+  occurrences: PatchPolicyOccurrencePreview[];
+  next_dispatchable_at?: string;
+  dst_handling: string;
+  blackout_policy: string;
+  timezone: string;
+  duration_policy: string;
+  notifications: string[];
+  notice: string;
+}
+
+export interface PatchPolicyInput {
+  name?: string;
+  description?: string;
+  template_key?: string;
+  config?: PatchPolicyConfig;
+  expected_revision?: number;
+}
+
 export interface PatchPolicy {
   window_start_utc: string;
   window_minutes: number;
@@ -2322,6 +3851,8 @@ export interface PatchStatus {
   reason: string;
   max_concurrency: number;
   participating_endpoints: number;
+  opted_in_endpoints?: number;
+  blocked_endpoints?: Record<string, number>;
   supported_kinds: string[];
   policy?: PatchPolicy;
 }
@@ -2329,12 +3860,16 @@ export interface PatchStatus {
 export interface PatchResult {
   status: string;
   healthy: boolean;
+  stage?: string;
+  started_at?: string;
+  boot_id?: string;
   note?: string;
   before_version?: string;
   after_version?: string;
   before_build?: string;
   after_build?: string;
   restart_pending?: boolean;
+  window_overrun?: boolean;
   already_applied?: boolean;
   rollback_attempted?: boolean;
   rollback_succeeded?: boolean;
@@ -2342,8 +3877,85 @@ export interface PatchResult {
   completed_at?: string;
 }
 
+export interface PatchOperationListResponse {
+  items: PatchOperation[];
+  total: number;
+  state_counts?: Record<string, number>;
+  active?: number;
+  endpoints?: number;
+  next_cursor?: string;
+  limit?: number;
+}
+
+export interface PatchCampaignListResponse {
+  items: PatchCampaign[];
+  total: number;
+  state_counts?: Record<string, number>;
+  scope_counts?: Record<string, number>;
+  next_cursor?: string;
+  limit?: number;
+}
+
+export interface PatchCampaignDetail {
+  campaign: PatchCampaign;
+}
+
+export interface PatchAttempt {
+  id: string;
+  operation_id: string;
+  attempt_no: number;
+  action_id?: string;
+  action_label?: string;
+  asset: string;
+  agent_id: string;
+  platform: string;
+  kind: string;
+  manager: string;
+  package_name?: string;
+  installed_version?: string;
+  target_version?: string;
+  target_build?: string;
+  kb?: string;
+  previous_version?: string;
+  restart_required: boolean;
+  allow_reboot: boolean;
+  approved_by?: string;
+  approved_at?: string;
+  window_start?: string;
+  window_end?: string;
+  scheduled_for?: string;
+  reboot_policy: string;
+  state: string;
+  task_id?: string;
+  task_attempt?: number;
+  scan_task_id?: string;
+  result?: PatchResult;
+  before_version?: string;
+  after_version?: string;
+  before_build?: string;
+  after_build?: string;
+  already_applied?: boolean;
+  restart_pending?: boolean;
+  window_overrun?: boolean;
+  installer_started_at?: string;
+  installer_finished_at?: string;
+  result_phase?: string;
+  change_outcome?: "changed" | "noop" | "uncertain" | string;
+  boot_required?: boolean;
+  boot_marker?: string;
+  outcome_at?: string;
+  original_attempt_id?: string;
+  legacy?: boolean;
+  legacy_ambiguous?: boolean;
+  note?: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface PatchOperation {
   id: string;
+  attempt_id?: string;
+  attempt_no?: number;
   action_id?: string;
   action_label?: string;
   asset: string;
@@ -2396,6 +4008,20 @@ export interface PatchCampaign {
   stop_on_failure: boolean;
   note?: string;
   items?: { operation_id: string; batch: number; position: number }[];
+  canary_endpoints?: string[];
+  canary_endpoint_ids?: string[];
+  canary_actions?: number;
+  canary_reboot_impact?: number;
+  total_endpoints?: number;
+  total_operations?: number;
+  active_operations?: number;
+  pending_operations?: number;
+  running_operations?: number;
+  verified_operations?: number;
+  failed_operations?: number;
+  reboot_required_operations?: number;
+  needs_reconciliation_operations?: number;
+  next_event_at?: string;
 }
 
 export interface PatchApprovalInput {
@@ -2403,6 +4029,7 @@ export interface PatchApprovalInput {
   window_end: string;
   scheduled_for?: string;
   reboot_policy?: string;
+  reason?: string;
 }
 
 export interface FixVerifyExceptions {

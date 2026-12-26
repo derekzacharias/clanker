@@ -48,7 +48,7 @@ const ProtocolVersion = 1
 // Capabilities lists optional protocol behaviours implemented by this build.
 // The server may ignore unknown capabilities; the header is diagnostic and
 // lets operators see what an endpoint supports.
-const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching,hostname-reporting"
+const Capabilities = "durable-queue,task-attempts,heartbeat,idle-version,managed-patching,hostname-reporting,update-refresh"
 
 // Config is the on-disk enrollment. Token is a per-agent bearer credential.
 type Config struct {
@@ -226,18 +226,21 @@ func RemoveConfig(path string) error {
 
 // Status is what the agent reports about itself.
 type Status struct {
-	TaskID          string `json:"task_id,omitempty"`
-	Attempt         int    `json:"attempt,omitempty"`
-	Heartbeat       bool   `json:"heartbeat,omitempty"`
-	Probe           bool   `json:"probe,omitempty"`
-	State           string `json:"state"`
-	Phase           string `json:"phase,omitempty"`
-	Percent         int    `json:"percent"`
-	Message         string `json:"message,omitempty"`
-	Findings        int    `json:"findings"`
-	Version         string `json:"version,omitempty"`
-	OS              string `json:"os,omitempty"`
-	ManagedPatching bool   `json:"managed_patching,omitempty"`
+	TaskID          string                     `json:"task_id,omitempty"`
+	Attempt         int                        `json:"attempt,omitempty"`
+	Heartbeat       bool                       `json:"heartbeat,omitempty"`
+	Probe           bool                       `json:"probe,omitempty"`
+	State           string                     `json:"state"`
+	Phase           string                     `json:"phase,omitempty"`
+	Percent         int                        `json:"percent"`
+	Message         string                     `json:"message,omitempty"`
+	Findings        int                        `json:"findings"`
+	Version         string                     `json:"version,omitempty"`
+	OS              string                     `json:"os,omitempty"`
+	ManagedPatching bool                       `json:"managed_patching,omitempty"`
+	PatchCapability *patchwire.PatchCapability `json:"patch_capability,omitempty"`
+	Capabilities    []string                   `json:"capabilities,omitempty"`
+	BootID          string                     `json:"boot_id,omitempty"`
 }
 
 // Ack is the server's answer to an ingested report.
@@ -295,6 +298,12 @@ func (c *Client) Enroll(ctx context.Context, enrollToken, host, osName, version 
 
 // Checkin records what the agent is doing.
 func (c *Client) Checkin(ctx context.Context, st Status) error {
+	if strings.TrimSpace(st.BootID) == "" {
+		st.BootID = HostBootID()
+	}
+	if len(st.Capabilities) == 0 {
+		st.Capabilities = strings.Split(Capabilities, ",")
+	}
 	return c.post(ctx, "/api/agents/checkin", st, nil, nil)
 }
 

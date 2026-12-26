@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -83,15 +84,16 @@ type WindowsRegistryCollector struct {
 func (c *WindowsRegistryCollector) Name() string { return "windows_registry" }
 
 const windowsInventoryScript = `$ErrorActionPreference='SilentlyContinue';
+try { $enc=New-Object System.Text.UTF8Encoding($false); [Console]::OutputEncoding=$enc; $OutputEncoding=$enc } catch { }
 $out=@();
 # Filtering uses Where-Object, never a return statement inside
 # ForEach-Object: in PowerShell, return inside a pipeline script block
 # exits the ENTIRE script, which silently dropped every registry entry
 # this collector ever saw.
-function Add-Uninstall([string]$path, [string]$scope, [string]$arch){
+function Get-Uninstall([string]$path, [string]$scope, [string]$arch){
   Get-ItemProperty $path | Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
     ForEach-Object {
-      $out += [pscustomobject]@{
+      [pscustomobject]@{
         name=$_.DisplayName; version=$_.DisplayVersion; publisher=$_.Publisher;
         install_date=$_.InstallDate; location=$_.InstallLocation; scope=$scope; arch=$arch;
         product_id=$_.PSChildName; msi=[bool]$_.WindowsInstaller; url_about=$_.URLInfoAbout;
@@ -99,9 +101,9 @@ function Add-Uninstall([string]$path, [string]$scope, [string]$arch){
       }
     }
 }
-Add-Uninstall 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' 'machine' 'x64';
-Add-Uninstall 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' 'machine' 'x86';
-Add-Uninstall 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' 'user' 'x64';
+$out += @(Get-Uninstall 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' 'machine' 'x64');
+$out += @(Get-Uninstall 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' 'machine' 'x86');
+$out += @(Get-Uninstall 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' 'user' 'x64');
 # Windows Installer metadata: one row per installed MSI product. Entries whose
 # product code already appeared in the Uninstall hives are dropped by the
 # deduplicator, not here (dedupe keeps the evidence).
@@ -125,7 +127,13 @@ if(Test-Path $c2r){
     }
   }
 }
-$out | ConvertTo-Json -Compress -Depth 3`
+$json = ($out | ConvertTo-Json -Compress -Depth 3);
+try {
+  $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($json));
+  Write-Output ('CLANKER_INVENTORY_B64:' + $b64);
+} catch {
+  Write-Output $json;
+}`
 
 // windowsFileVersionScript probes the standard install paths of well-known
 // applications that sometimes install without a usable registry version
@@ -197,23 +205,95 @@ func (c *WindowsRegistryCollector) Collect(ctx context.Context, opts Options) ([
 // a single application as an object, so both are handled).
 // NOTE: the JSON object shape for the collector result is in the script above;
 // the fields here mirror it.
+type flexWindowsString string
+
+// UnmarshalJSON accepts string, number, boolean or null registry values.
+// Windows Uninstall DisplayVersion is not always a string (some vendors write a
+// numeric version), and one numeric value previously failed the whole array.
+func (f *flexWindowsString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = ""
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
+		*f = flexWindowsString(s)
+		return nil
+	}
+	*f = flexWindowsString(strings.Trim(trimmed, `"`))
+	return nil
+}
+
 type windowsPackage struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Publisher   string `json:"publisher"`
-	InstallDate string `json:"install_date"`
-	Location    string `json:"location"`
-	Scope       string `json:"scope"`
-	Arch        string `json:"arch"`
-	ProductID   string `json:"product_id"`
-	MSI         bool   `json:"msi"`
-	URLAbout    string `json:"url_about"`
-	Source      string `json:"source"`
-	PkgID       string `json:"pkg_id"`
+	Name        flexWindowsString `json:"name"`
+	Version     flexWindowsString `json:"version"`
+	Publisher   flexWindowsString `json:"publisher"`
+	InstallDate flexWindowsString `json:"install_date"`
+	Location    flexWindowsString `json:"location"`
+	Scope       flexWindowsString `json:"scope"`
+	Arch        flexWindowsString `json:"arch"`
+	ProductID   flexWindowsString `json:"product_id"`
+	MSI         bool              `json:"msi"`
+	URLAbout    flexWindowsString `json:"url_about"`
+	Source      flexWindowsString `json:"source"`
+	PkgID       flexWindowsString `json:"pkg_id"`
+}
+
+// normalizeWindowsScriptJSON removes a UTF-8 BOM and converts UTF-16LE output
+// (Windows PowerShell can switch encoding when stdout is redirected under a
+// service account) before JSON parsing. Non-JSON output stays untouched and is
+// rejected by the caller.
+func normalizeWindowsScriptJSON(raw []byte) []byte {
+	raw = []byte(strings.TrimSpace(string(raw)))
+	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
+		raw = raw[3:]
+	}
+	if len(raw) >= 2 && ((raw[0] == 0xFF && raw[1] == 0xFE) || (raw[0] != 0 && raw[1] == 0)) {
+		if len(raw) >= 2 && raw[0] == 0xFF && raw[1] == 0xFE {
+			raw = raw[2:]
+		}
+		if len(raw)%2 == 0 {
+			decoded := make([]byte, 0, len(raw)/2)
+			for i := 0; i+1 < len(raw); i += 2 {
+				if raw[i+1] != 0 {
+					return raw
+				}
+				decoded = append(decoded, raw[i])
+			}
+			raw = decoded
+		}
+	}
+	return []byte(strings.TrimSpace(string(raw)))
+}
+
+// decodeWindowsInventoryEnvelope unwraps the ASCII base64 envelope emitted by
+// the registry PowerShell script. Base64 avoids Windows PowerShell/console
+// code-page corruption for application names containing non-ASCII characters.
+func decodeWindowsInventoryEnvelope(raw []byte) []byte {
+	const prefix = "CLANKER_INVENTORY_B64:"
+	text := string(raw)
+	idx := strings.Index(text, prefix)
+	if idx < 0 {
+		return raw
+	}
+	payload := text[idx+len(prefix):]
+	if cut := strings.IndexAny(payload, "\r\n"); cut >= 0 {
+		payload = payload[:cut]
+	}
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimSpace(payload))
+	if err != nil {
+		return nil
+	}
+	return []byte(strings.TrimSpace(string(decoded)))
 }
 
 func parseWindowsInventory(raw []byte) []model.Package {
-	raw = []byte(strings.TrimSpace(string(raw)))
+	raw = normalizeWindowsScriptJSON(raw)
+	raw = decodeWindowsInventoryEnvelope(raw)
 	if len(raw) == 0 {
 		return nil
 	}
@@ -227,28 +307,34 @@ func parseWindowsInventory(raw []byte) []model.Package {
 	}
 	out := make([]model.Package, 0, len(list))
 	for _, p := range list {
-		if p.Name == "" {
+		name := strings.TrimSpace(string(p.Name))
+		if name == "" {
 			continue
 		}
+		version := strings.TrimSpace(string(p.Version))
+		publisher := strings.TrimSpace(string(p.Publisher))
+		source := strings.TrimSpace(string(p.Source))
+		scope := strings.TrimSpace(string(p.Scope))
+		archRaw := strings.TrimSpace(string(p.Arch))
 		// An MSI entry whose product code already produced an Uninstall
-		// record adds no identity; the deduplicator merges them.
+		// record adds no identity; the deduplicator merges it.
 		pkg := model.Package{
-			Name:            strings.TrimSpace(p.Name),
-			Version:         strings.TrimSpace(p.Version),
+			Name:            name,
+			Version:         version,
 			Ecosystem:       model.EcosystemWindows,
 			Source:          model.OriginManifest,
-			Manager:         sourceManager(p.Source),
-			Vendor:          strings.TrimSpace(p.Publisher),
-			Publisher:       strings.TrimSpace(p.Publisher),
-			InstallDate:     strings.TrimSpace(p.InstallDate),
-			Location:        strings.TrimSpace(p.Location),
-			Scope:           strings.TrimSpace(p.Scope),
-			Arch:            normalizeArchField(p.Arch),
-			ProductID:       strings.TrimSpace(p.ProductID),
-			PkgManagerID:    strings.TrimSpace(p.PkgID),
-			EvidenceSources: []string{evSource(p.Source, p.Scope, p.Arch)},
+			Manager:         sourceManager(source),
+			Vendor:          publisher,
+			Publisher:       publisher,
+			InstallDate:     strings.TrimSpace(string(p.InstallDate)),
+			Location:        strings.TrimSpace(string(p.Location)),
+			Scope:           scope,
+			Arch:            normalizeArchField(archRaw),
+			ProductID:       strings.TrimSpace(string(p.ProductID)),
+			PkgManagerID:    strings.TrimSpace(string(p.PkgID)),
+			EvidenceSources: []string{evSource(source, scope, archRaw)},
 		}
-		if pkg.Version == "" && p.Source == "registry" {
+		if pkg.Version == "" && source == "registry" {
 			// A registry entry without a DisplayVersion cannot be evaluated;
 			// keep it with an empty version so coverage shows it was skipped.
 		}

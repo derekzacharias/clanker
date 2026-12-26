@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/agent"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 )
 
 // Name is the unit/label/task name used everywhere.
@@ -28,6 +29,11 @@ const Name = "clanker-guard-agent"
 // ErrUnsupported means this platform has no supervisor this package knows how to
 // drive; the caller should tell the operator how to run `watch` themselves.
 var ErrUnsupported = errors.New("this platform has no supported service manager")
+
+// ErrPrivilegeRequired means an explicit managed patch service was requested
+// without the root/administrator privilege needed to install a protected
+// machine-level service. It is never silently downgraded to a user service.
+var ErrPrivilegeRequired = errors.New("installing the privileged managed patch service requires root/administrator privileges")
 
 // Runner runs an external command. Injected so tests can assert the exact
 // invocation without touching the host's service manager.
@@ -57,6 +63,14 @@ type Manager struct {
 	// Windows scheduled task to acquire the watcher lock before reporting
 	// status. Zero disables the wait (tests using fake runners).
 	WatcherStartTimeout time.Duration
+	// Managed explicitly installs the privileged system service path
+	// (systemd system unit on Linux, protected SYSTEM machine task on
+	// Windows). Scan-only installations leave it false and never elevate
+	// existing services automatically.
+	Managed bool
+	// Elevated is injectable for tests; production uses the real process
+	// privilege (root on Unix, elevated Windows token).
+	Elevated func() bool
 
 	goos string
 	// systemdSystem selects a system-wide systemd unit. Root installations
@@ -115,12 +129,22 @@ func (m *Manager) home() (string, error) {
 
 // Status describes the installed service.
 type Status struct {
-	Platform  string `json:"platform"`
-	Installed bool   `json:"installed"`
-	Enabled   bool   `json:"enabled"`
-	Running   bool   `json:"running"`
-	Path      string `json:"path,omitempty"`
-	Detail    string `json:"detail,omitempty"`
+	Platform       string `json:"platform"`
+	Installed      bool   `json:"installed"`
+	Enabled        bool   `json:"enabled"`
+	Running        bool   `json:"running"`
+	Path           string `json:"path,omitempty"`
+	Detail         string `json:"detail,omitempty"`
+	Identity       string `json:"identity,omitempty"`
+	Privileged     bool   `json:"privileged"`
+	ManagedCapable bool   `json:"managed_capable"`
+}
+
+func (m *Manager) elevated() bool {
+	if m.Elevated != nil {
+		return m.Elevated()
+	}
+	return defaultServiceElevated()
 }
 
 // Install writes the platform definition and starts it. It reports what it did so
@@ -128,10 +152,19 @@ type Status struct {
 func (m *Manager) Install(ctx context.Context) (Status, error) {
 	switch m.goos {
 	case "linux":
+		if m.Managed {
+			return m.installSystemdManaged(ctx)
+		}
 		return m.installSystemdUser(ctx)
 	case "darwin":
+		if m.Managed {
+			return Status{Platform: m.goos}, fmt.Errorf("%w: managed patch service is not supported on %s", ErrUnsupported, m.goos)
+		}
 		return m.installLaunchd(ctx)
 	case "windows":
+		if m.Managed {
+			return m.installScheduledTaskManaged(ctx)
+		}
 		return m.installScheduledTask(ctx)
 	default:
 		return Status{Platform: m.goos}, ErrUnsupported
@@ -142,6 +175,12 @@ func (m *Manager) Install(ctx context.Context) (Status, error) {
 func (m *Manager) Uninstall(ctx context.Context) (Status, error) {
 	switch m.goos {
 	case "linux":
+		if m.Managed {
+			if !m.elevated() {
+				return Status{Platform: m.goos}, ErrPrivilegeRequired
+			}
+			m.systemdSystem = true
+		}
 		return m.uninstallSystemdUser(ctx)
 	case "darwin":
 		return m.uninstallLaunchd(ctx)
@@ -157,6 +196,9 @@ func (m *Manager) Uninstall(ctx context.Context) (Status, error) {
 func (m *Manager) Start(ctx context.Context) error {
 	switch m.goos {
 	case "linux":
+		if m.Managed && !m.systemdSystem {
+			return ErrPrivilegeRequired
+		}
 		_, err := m.systemctl(ctx, "start", Name+".service")
 		return err
 	case "darwin":
@@ -187,6 +229,9 @@ func (m *Manager) Start(ctx context.Context) error {
 func (m *Manager) Stop(ctx context.Context) error {
 	switch m.goos {
 	case "linux":
+		if m.Managed && !m.systemdSystem {
+			return ErrPrivilegeRequired
+		}
 		_, err := m.systemctl(ctx, "stop", Name+".service")
 		return err
 	case "darwin":
@@ -244,6 +289,9 @@ func (m *Manager) waitWatcherStopped(ctx context.Context) error {
 func (m *Manager) Restart(ctx context.Context) error {
 	switch m.goos {
 	case "linux":
+		if m.Managed && !m.systemdSystem {
+			return ErrPrivilegeRequired
+		}
 		_, err := m.systemctl(ctx, "restart", Name+".service")
 		return err
 	default:
@@ -313,8 +361,10 @@ func (m *Manager) systemctl(ctx context.Context, args ...string) (string, error)
 // to see exactly what gets written.
 func (m *Manager) SystemdUnit() string {
 	wantedBy := "default.target"
+	identity := patchwire.ServiceSystemdUser
 	if m.systemdSystem {
 		wantedBy = "multi-user.target"
+		identity = patchwire.ServiceSystemdSystem
 	}
 	return fmt.Sprintf(`[Unit]
 Description=Clanker Guard endpoint agent
@@ -324,14 +374,74 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s watch --config %s
+ExecStart=%s watch --config %s --service-identity=%s
 Restart=always
 RestartSec=10
 Nice=10
 
 [Install]
 WantedBy=%s
-`, m.ExePath, m.ConfigPath, wantedBy)
+`, m.ExePath, m.ConfigPath, identity, wantedBy)
+}
+
+// installSystemdManaged installs the explicit privileged system unit. It
+// refuses to downgrade to a user unit when root is missing and protects the
+// config/token and local patch journal before the service starts.
+func (m *Manager) installSystemdManaged(ctx context.Context) (Status, error) {
+	if !m.elevated() {
+		return Status{Platform: m.goos}, ErrPrivilegeRequired
+	}
+	if err := m.protectManagedLinuxPaths(); err != nil {
+		return Status{Platform: m.goos}, err
+	}
+	m.systemdSystem = true
+	return m.installSystemdUser(ctx)
+}
+
+func (m *Manager) protectManagedLinuxPaths() error {
+	if strings.TrimSpace(m.ConfigPath) != "" {
+		if info, err := os.Stat(m.ConfigPath); err == nil {
+			if info.IsDir() {
+				return fmt.Errorf("config path %s is a directory", m.ConfigPath)
+			}
+			if err := os.Chmod(m.ConfigPath, 0o600); err != nil {
+				return fmt.Errorf("protect config/token %s: %w", m.ConfigPath, err)
+			}
+			dir := filepath.Dir(m.ConfigPath)
+			if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- owner-only 0700 directory needs traverse permission for the service user
+				return fmt.Errorf("protect config directory %s: %w", dir, err)
+			}
+			if os.Geteuid() == 0 {
+				if err := os.Chown(m.ConfigPath, 0, 0); err != nil {
+					return fmt.Errorf("protect config ownership %s: %w", m.ConfigPath, err)
+				}
+				if err := os.Chown(dir, 0, 0); err != nil {
+					return fmt.Errorf("protect config directory ownership %s: %w", dir, err)
+				}
+			}
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	if strings.TrimSpace(m.ExePath) != "" {
+		if info, err := os.Stat(m.ExePath); err == nil && !info.IsDir() {
+			if info.Mode().Perm()&0o022 != 0 {
+				return fmt.Errorf("agent executable %s is writable by group or others", m.ExePath)
+			}
+			if os.Geteuid() == 0 && info.Mode().Perm() != 0o755 {
+				_ = os.Chmod(m.ExePath, 0o755) // #nosec G302 -- installed agent executable must be executable by the service user
+			}
+		}
+	}
+	if journal := agent.PatchOutcomeQueuePath(m.ConfigPath); journal != "" {
+		queue, err := agent.OpenPatchOutcomeQueue(journal)
+		if err == nil {
+			_ = queue
+		} else {
+			return fmt.Errorf("protect patch journal %s: %w", journal, err)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) installSystemdUser(ctx context.Context) (Status, error) {
@@ -407,9 +517,16 @@ func (m *Manager) systemdStatus(ctx context.Context) Status {
 		return Status{Platform: m.goos}
 	}
 	st := Status{Platform: m.goos, Path: unitPath}
+	if m.systemdSystem {
+		st.Identity = patchwire.ServiceSystemdSystem
+		st.Privileged = m.systemdStatusPrivileged()
+	} else {
+		st.Identity = patchwire.ServiceSystemdUser
+	}
 	if _, err := os.Stat(unitPath); err == nil {
 		st.Installed = true
 	}
+	st.ManagedCapable = m.systemdSystem && st.Privileged && st.Installed
 	if out, err := m.systemctl(ctx, "is-enabled", Name+".service"); err == nil {
 		st.Enabled = strings.TrimSpace(out) == "enabled"
 	}
@@ -496,7 +613,7 @@ func (m *Manager) launchdStatus(ctx context.Context) Status {
 	if err != nil {
 		return Status{Platform: m.goos}
 	}
-	st := Status{Platform: m.goos, Path: plist}
+	st := Status{Platform: m.goos, Path: plist, Identity: patchwire.ServiceLaunchdUser}
 	if _, err := os.Stat(plist); err == nil {
 		st.Installed = true
 		st.Enabled = true
@@ -505,6 +622,18 @@ func (m *Manager) launchdStatus(ctx context.Context) Status {
 		st.Running = strings.Contains(out, "state = running")
 	}
 	return st
+}
+
+func (m *Manager) systemdStatusPrivileged() bool {
+	if m.Elevated != nil {
+		return m.Elevated()
+	}
+	if m.systemUnitDir != "" {
+		// Tests may set a temporary system unit directory without running as
+		// root; the directory still represents the privileged system identity.
+		return m.systemdSystem
+	}
+	return os.Geteuid() == 0
 }
 
 // ---------------------------------------------------------------- windows ---
@@ -524,12 +653,22 @@ func windowsHeadlessConhost() string {
 	return "conhost.exe"
 }
 
+// windowsTaskExecutable quotes an executable path only when it contains
+// whitespace. Task Scheduler stores an unquoted no-space path cleanly; embedding
+// quotes made the boot-trigger action fail with 0x80070003 on Server 2019.
+func windowsTaskExecutable(path string) string {
+	if strings.ContainsAny(path, " \t") {
+		return `"` + path + `"`
+	}
+	return path
+}
+
 func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 	// A logon task, not a Windows service: no binary in C:\Windows, and it stops when the
 	// user logs out for good (which is when the endpoint is unreachable anyway).
 	// conhost --headless keeps the watcher out of a visible Windows Terminal window.
-	taskCommand := fmt.Sprintf(`"%s" --headless "%s" watch --config "%s" --lock-wait=%s`,
-		windowsHeadlessConhost(), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait)
+	taskCommand := fmt.Sprintf(`%s --headless "%s" watch --config "%s" --lock-wait=%s`,
+		windowsTaskExecutable(windowsHeadlessConhost()), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait)
 	if _, err := m.Run(ctx, "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", Name,
 		"/TR", taskCommand); err != nil {
 		// Task creation is refused on some managed machines ("Access is denied"). A per-user
@@ -561,7 +700,7 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 				}
 			}
 			return Status{Platform: m.goos, Installed: true, Enabled: true, Running: running,
-				Path: m.startupPath(), Detail: detail}, nil
+				Path: m.startupPath(), Identity: patchwire.ServiceWindowsStartup, Detail: detail}, nil
 		}
 		return Status{Platform: m.goos}, err
 	}
@@ -594,6 +733,93 @@ func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 		}
 	}
 	return m.taskStatus(ctx), nil
+}
+
+// installScheduledTaskManaged installs an appropriately protected machine-level
+// noninteractive task (ONSTART, SYSTEM). Standard-user/logon/Startup fallbacks
+// are deliberately not used because they cannot guarantee elevated unattended
+// execution; failure leaves the existing service untouched.
+func (m *Manager) installScheduledTaskManaged(ctx context.Context) (Status, error) {
+	if !m.elevated() {
+		return Status{Platform: m.goos}, ErrPrivilegeRequired
+	}
+	if err := m.protectManagedWindowsPaths(ctx); err != nil {
+		return Status{Platform: m.goos}, err
+	}
+	taskCommand := fmt.Sprintf(`%s --headless "%s" watch --config "%s" --lock-wait=%s --service-identity=%s`,
+		windowsTaskExecutable(windowsHeadlessConhost()), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait, patchwire.ServiceWindowsSystemTask)
+	// Delay the boot trigger slightly so disk/system services are ready, and
+	// emit the command path without quotes (Task Scheduler otherwise stores a
+	// quoted executable and failed with 0x80070003 at boot on Server 2019).
+	if _, err := m.Run(ctx, "schtasks", "/Create", "/F", "/SC", "ONSTART", "/TN", Name,
+		"/RU", "SYSTEM", "/RL", "HIGHEST", "/DELAY", "0000:30", "/TR", taskCommand); err != nil {
+		return Status{Platform: m.goos}, fmt.Errorf("install protected managed patch task: %w", err)
+	}
+	_, _ = m.Run(ctx, "schtasks", "/End", "/TN", Name)
+	if m.StopWatcher != nil && m.ConfigPath != "" {
+		_ = m.StopWatcher(m.ConfigPath)
+		if m.WatcherStartTimeout > 0 {
+			_ = m.waitWatcherStopped(ctx)
+		}
+	}
+	_, _ = m.Run(ctx, "schtasks", "/Run", "/TN", Name)
+	if m.WatcherStartTimeout > 0 {
+		deadline := time.Now().Add(m.WatcherStartTimeout)
+		for {
+			st := m.taskStatus(ctx)
+			if st.Running || time.Now().After(deadline) {
+				return st, nil
+			}
+			select {
+			case <-ctx.Done():
+				return st, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	return m.taskStatus(ctx), nil
+}
+
+// protectManagedWindowsPaths restricts executable, config/token and the local
+// patch result journal to SYSTEM and built-in Administrators using icacls
+// SIDs (locale-independent).
+func (m *Manager) protectManagedWindowsPaths(ctx context.Context) error {
+	paths := []string{}
+	if strings.TrimSpace(m.ExePath) != "" {
+		if _, err := os.Stat(m.ExePath); err == nil {
+			paths = append(paths, m.ExePath)
+		}
+	}
+	if strings.TrimSpace(m.ConfigPath) != "" {
+		if _, err := os.Stat(m.ConfigPath); err == nil {
+			paths = append(paths, m.ConfigPath)
+		}
+	}
+	if journal := agent.PatchOutcomeQueuePath(m.ConfigPath); journal != "" {
+		if q, err := agent.OpenPatchOutcomeQueue(journal); err == nil {
+			_ = q
+			paths = append(paths, journal)
+		} else {
+			return fmt.Errorf("protect patch journal %s: %w", journal, err)
+		}
+	}
+	if cacheDir := agent.WindowsAppInstallerCacheDir(); cacheDir != "" {
+		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+			return fmt.Errorf("create protected application installer cache %s: %w", cacheDir, err)
+		}
+		paths = append(paths, cacheDir)
+	}
+	for _, path := range paths {
+		grantSystem, grantAdmins := "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"
+		if info, err := os.Stat(path); err == nil && info.IsDir() {
+			grantSystem, grantAdmins = "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"
+		}
+		args := []string{path, "/inheritance:r", "/grant:r", grantSystem, grantAdmins}
+		if _, err := m.Run(ctx, "icacls", args...); err != nil {
+			return fmt.Errorf("protect managed path %s: %w", path, err)
+		}
+	}
+	return nil
 }
 
 func (m *Manager) uninstallScheduledTask(ctx context.Context) (Status, error) {
@@ -647,11 +873,23 @@ func shortErr(err error) string {
 }
 
 func (m *Manager) taskStatus(ctx context.Context) Status {
-	st := Status{Platform: m.goos}
+	st := Status{Platform: m.goos, Identity: patchwire.ServiceUnknown}
 	_, err := m.Run(ctx, "schtasks", "/Query", "/TN", Name)
 	if err == nil {
 		st.Installed = true
 		st.Enabled = true
+		if xml, xerr := m.Run(ctx, "schtasks", "/Query", "/TN", Name, "/XML"); xerr == nil && strings.TrimSpace(xml) != "" {
+			upper := strings.ToUpper(xml)
+			if strings.Contains(upper, "S-1-5-18") || strings.Contains(upper, "NT AUTHORITY\\SYSTEM") || strings.Contains(upper, ">SYSTEM<") {
+				st.Identity = patchwire.ServiceWindowsSystemTask
+				st.Privileged = true
+				st.ManagedCapable = true
+			} else {
+				st.Identity = patchwire.ServiceWindowsLogonTask
+			}
+		} else {
+			st.Identity = patchwire.ServiceWindowsLogonTask
+		}
 	}
 	// The scheduled task is refused on some managed machines and the
 	// installer falls back to a Startup shortcut. Status must reflect the
@@ -662,6 +900,7 @@ func (m *Manager) taskStatus(ctx context.Context) Status {
 				st.Installed = true
 				st.Enabled = true
 				st.Path = path
+				st.Identity = patchwire.ServiceWindowsStartup
 				st.Detail = "installed as a Startup shortcut (the scheduled task was refused)"
 			}
 		}

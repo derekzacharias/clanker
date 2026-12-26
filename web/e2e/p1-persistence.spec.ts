@@ -53,7 +53,7 @@ test("ownership edits preserve access, service and maintenance fields", async ({
   expect(put.status()).toBe(200);
 
   await page.goto("/remediation?tab=team");
-  await expect(page.getByRole("tab", { name: /Team Queue/i })).toHaveAttribute("aria-selected", "true");
+  await expect(page.getByRole("tabpanel", { name: /Optional Team Queue legacy view/i })).toBeVisible();
   const teamSelect = page.getByLabel(`Team for ${host}`);
   await expect(teamSelect).toBeVisible();
   const [response] = await Promise.all([

@@ -70,7 +70,6 @@ test.describe("scan workflow", () => {
 
   test("starts a real scan, reports server-side progress and links the report", async ({ page }) => {
     const issues = trackIssues(page);
-    const before = (await jobs(page)).length;
     await page.goto("/scans/new");
     await page.getByRole("button", { name: /^Continue$/ }).click();
     await expect(page.getByText(/Configure local assessment/i)).toBeVisible();
@@ -93,7 +92,9 @@ test.describe("scan workflow", () => {
     await expect(page.getByRole("button", { name: /View report/i })).toBeVisible();
 
     const after = await jobs(page);
-    expect(after.length).toBe(before + 1);
+    // /api/scans keeps the newest 50 jobs, so assert the exact new job is
+    // present instead of assuming the complete history fits in one response.
+    expect(after.some((j) => j.id === created.id)).toBe(true);
 
     await page.getByRole("button", { name: /View report/i }).click();
     await expect(page).toHaveURL(/\/reports\/SCAN-/);
@@ -102,18 +103,21 @@ test.describe("scan workflow", () => {
   });
 
   test("duplicate submission does not create a second job", async ({ page }) => {
-    const before = (await jobs(page)).length;
     await page.goto("/scans/new");
     await page.getByRole("button", { name: /^Continue$/ }).click();
     await page.getByLabel(/Use cached intelligence only/i).check();
     await page.getByRole("button", { name: /^Continue$/ }).click();
     const start = page.getByRole("button", { name: /Start Scan/i });
-    await start.click();
+    const [createdResponse] = await Promise.all([
+      page.waitForResponse((r) => r.url().endsWith("/api/scans") && r.request().method() === "POST"),
+      start.click(),
+    ]);
+    const created = (await createdResponse.json()) as Job;
     // The button must be unusable while the request is in flight.
     await expect(page.getByText(/Assessment running/i)).toBeVisible();
     await expect(start).toHaveCount(0);
-    const after = (await jobs(page)).length;
-    expect(after).toBe(before + 1);
+    const after = await jobs(page);
+    expect(after.filter((j) => j.id === created.id)).toHaveLength(1);
     await waitForScansIdle(page);
   });
 

@@ -219,13 +219,14 @@ describe("continuous improvement page", () => {
 });
 
 describe("overview improvement indicator", () => {
-  it("surfaces proposals available for review", async () => {
+  it("hides the noisy detection improvement banner while the improvement page remains available", async () => {
     mockApi([
       ["/api/overview", { ...overviewFixture, improvements_available: 2, reviewed_findings: 1 }],
     ]);
     render(<Overview />);
-    expect(await screen.findByText(/2 detection improvements available for review/i)).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: /Review proposals/i })).toHaveAttribute("href", "/settings?tab=improvement");
+    await screen.findByRole("heading", { name: "Dashboard" });
+    expect(screen.queryByText(/detection improvements available for review/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Review proposals/i })).not.toBeInTheDocument();
   });
 });
 

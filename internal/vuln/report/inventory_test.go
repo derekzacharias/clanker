@@ -182,18 +182,18 @@ func TestInventoryExportNeutralisesFormulaInjection(t *testing.T) {
 		{"web01", "@SUM(1+1)", "1.0"},
 		{"web01", "openssl", "1.0"},
 	}
-	out := neutralise(rows[0])
+	out := NeutraliseCSVCells(rows[0])
 	if !strings.HasPrefix(out[1], "'=") {
 		t.Fatalf("formula not neutralised: %q", out[1])
 	}
 	for _, row := range rows[1:] {
-		got := neutralise(row)[1]
+		got := NeutraliseCSVCells(row)[1]
 		if strings.ContainsAny(string(got[0]), "=+-@") {
 			t.Fatalf("cell %q still starts with a formula character", got)
 		}
 	}
 	// Ordinary values are untouched.
-	if got := neutralise(rows[4])[1]; got != "openssl" {
+	if got := NeutraliseCSVCells(rows[4])[1]; got != "openssl" {
 		t.Fatalf("plain value changed: %q", got)
 	}
 }

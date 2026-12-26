@@ -315,3 +315,13 @@ func TestConfigPersistsAcrossRestart(t *testing.T) {
 		t.Fatalf("configuration did not survive: %+v", loaded)
 	}
 }
+
+func TestDefaultConfigKeepsOptionalAIDraftingDisabledForNewInstalls(t *testing.T) {
+	cfg := DefaultConfig()
+	if cfg.UseAI {
+		t.Fatalf("optional AI drafting must be disabled for new installs by default: %+v", cfg)
+	}
+	if cfg.Mode != ModeManual {
+		t.Fatalf("automation must default to manual mode: %+v", cfg)
+	}
+}

@@ -656,7 +656,12 @@ func (s *Store) applyFindingsTx(ctx context.Context, q queryer, report model.Rep
 			continue
 		}
 
-		// Existing item: refresh the evidence, keep the human decisions.
+		// Existing item: ignore a late report that predates (or cannot be
+		// causally attributed to) this item's applied fix. It must neither
+		// reopen a fix awaiting verification nor block later fresh evidence.
+		if s.staleEvidenceForItem(ctx, q, existing, report) {
+			continue
+		}
 		item := *existing
 		item.LastSeen = now
 		item.UpdatedAt = now
@@ -711,6 +716,27 @@ func (s *Store) applyFindingsTx(ctx context.Context, q queryer, report model.Rep
 
 // evidenceFor is the one-line justification stored with the item: what was seen and
 // what fixes it, without leaking scanner internals into the work item.
+// staleEvidenceForItem reports whether a report's evidence is causally older
+// than or unbound to the item's applied verification action.
+func (s *Store) staleEvidenceForItem(ctx context.Context, q queryer, item *Item, report model.Report) bool {
+	if item == nil {
+		return false
+	}
+	if item.VerificationActionID != "" {
+		a, err := s.getActionQ(ctx, q, item.VerificationActionID)
+		if err == nil {
+			return !verificationEvidenceQualifies(&a, report)
+		}
+	}
+	if item.AppliedAt != nil {
+		if report.Metadata.StartedAt.IsZero() || report.Metadata.StartedAt.Before(*item.AppliedAt) ||
+			(report.Metadata.FinishedAt != nil && report.Metadata.FinishedAt.Before(*item.AppliedAt)) {
+			return true
+		}
+	}
+	return false
+}
+
 func evidenceFor(f model.Finding) string {
 	parts := []string{strings.ToLower(strings.TrimSpace(f.Severity))}
 	if f.FixedVersion != "" {

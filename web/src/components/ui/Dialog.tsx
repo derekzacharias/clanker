@@ -76,6 +76,7 @@ export function Modal({
   description,
   children,
   footer,
+  size = "default",
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -83,6 +84,7 @@ export function Modal({
   description?: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
+  size?: "default" | "xl";
 }) {
   const opener = useRef<HTMLElement | null>(null);
   useEffect(() => {
@@ -99,7 +101,11 @@ export function Modal({
             const target = opener.current;
             if (target && document.contains(target)) target.focus();
           }}
-          className="panel-dialog fixed left-1/2 top-1/2 z-50 w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 max-h-[90dvh] overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-xl"
+          className={
+            size === "xl"
+              ? "panel-dialog fixed left-1/2 top-1/2 z-50 w-[min(58rem,94vw)] -translate-x-1/2 -translate-y-1/2 max-h-[90dvh] overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-xl"
+              : "panel-dialog fixed left-1/2 top-1/2 z-50 w-[min(34rem,92vw)] -translate-x-1/2 -translate-y-1/2 max-h-[90dvh] overflow-y-auto rounded-card border border-border bg-surface p-6 shadow-xl"
+          }
         >
           <div className="flex items-start justify-between gap-4">
             <div>

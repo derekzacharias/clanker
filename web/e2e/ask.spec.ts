@@ -13,8 +13,8 @@ test.describe("Ask Guard", () => {
       }
     });
 
-    await page.goto("/");
-    await page.getByRole("button", { name: /Ask Guard/i }).first().click();
+    await page.goto("/settings?tab=advanced&section=ask");
+    await page.getByRole("button", { name: "Open Ask Guard" }).click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();
     await expect(dialog.getByText(/No model is consulted/i)).toBeVisible();
@@ -34,16 +34,16 @@ test.describe("Ask Guard", () => {
   });
 
   test("answers improvement questions from proposals and reviews", async ({ page }) => {
-    await page.goto("/");
-    await page.getByRole("button", { name: /Ask Guard/i }).first().click();
+    await page.goto("/settings?tab=advanced&section=ask");
+    await page.getByRole("button", { name: "Open Ask Guard" }).click();
     const dialog = page.getByRole("dialog");
     await dialog.getByRole("button", { name: /What did you learn from my false-positive reviews\?/ }).click();
     await expect(dialog.getByText(/review|No analyst reviews/i).first()).toBeVisible();
   });
 
   test("closes with Escape and returns focus to the trigger", async ({ page }) => {
-    await page.goto("/");
-    const trigger = page.getByRole("button", { name: /Ask Guard/i }).first();
+    await page.goto("/settings?tab=advanced&section=ask");
+    const trigger = page.getByRole("button", { name: "Open Ask Guard" });
     await trigger.click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");

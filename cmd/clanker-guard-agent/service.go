@@ -25,6 +25,7 @@ func cmdService(args []string) int {
 	fs.SetOutput(os.Stderr)
 	configPath := fs.String("config", "", "agent enrollment config path")
 	asJSON := fs.Bool("json", false, "machine-readable output (status)")
+	managed := fs.Bool("managed", false, "use the explicit privileged managed patch service path (requires root/administrator)")
 	if err := fs.Parse(args[1:]); err != nil {
 		return 3
 	}
@@ -37,21 +38,34 @@ func cmdService(args []string) int {
 		return 4
 	}
 	mgr := service.New(exe, *configPath)
+	mgr.Managed = *managed
 	ctx := context.Background()
 
 	switch action {
 	case "install":
 		// The service runs `watch`, which needs an enrollment to be meaningful.
-		if _, err := agent.LoadConfig(*configPath); err != nil {
-			if errors.Is(err, agent.ErrNotEnrolled) {
+		cfg, cfgErr := agent.LoadConfig(*configPath)
+		if cfgErr != nil {
+			if errors.Is(cfgErr, agent.ErrNotEnrolled) {
 				fmt.Fprintln(os.Stderr, "error: this agent is not enrolled, so there is nothing to keep available")
 				fmt.Fprintln(os.Stderr, "  clanker-guard-agent enroll --server URL --enroll-token TOKEN")
 				return 3
 			}
-			fmt.Fprintln(os.Stderr, "error: "+err.Error())
+			fmt.Fprintln(os.Stderr, "error: "+cfgErr.Error())
+			return 3
+		}
+		if *managed && !cfg.ManagedPatching {
+			fmt.Fprintln(os.Stderr, "error: opt in before installing the privileged managed patch service")
+			fmt.Fprintf(os.Stderr, "  clanker-guard-agent managed-patching enable --config %q\n", *configPath)
+			fmt.Fprintln(os.Stderr, "  then run this command as root/administrator with --managed")
 			return 3
 		}
 		st, err := mgr.Install(ctx)
+		if errors.Is(err, service.ErrPrivilegeRequired) {
+			fmt.Fprintln(os.Stderr, "error: "+err.Error())
+			fmt.Fprintln(os.Stderr, "  re-run as root/administrator (sudo on Linux, elevated PowerShell/terminal on Windows); the agent did not install or elevate a user fallback")
+			return 4
+		}
 		if errors.Is(err, service.ErrUnsupported) {
 			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
 			fmt.Fprintln(os.Stderr, "run the watcher yourself instead, e.g. in a supervisor:")
@@ -63,7 +77,7 @@ func cmdService(args []string) int {
 			return 4
 		}
 		fmt.Fprintf(os.Stderr, "service installed: %s\n", st.Path)
-		fmt.Fprintf(os.Stderr, "  enabled=%v running=%v platform=%s\n", st.Enabled, st.Running, st.Platform)
+		fmt.Fprintf(os.Stderr, "  enabled=%v running=%v platform=%s identity=%s privileged=%v managed_capable=%v\n", st.Enabled, st.Running, st.Platform, st.Identity, st.Privileged, st.ManagedCapable)
 		if st.Detail != "" {
 			fmt.Fprintln(os.Stderr, "  "+st.Detail)
 		}
@@ -107,7 +121,7 @@ func cmdService(args []string) int {
 			_ = json.NewEncoder(os.Stdout).Encode(st)
 			return 0
 		}
-		fmt.Fprintf(os.Stdout, "platform:  %s\ninstalled: %v\nenabled:   %v\nrunning:   %v\n", st.Platform, st.Installed, st.Enabled, st.Running)
+		fmt.Fprintf(os.Stdout, "platform:  %s\ninstalled: %v\nenabled:   %v\nrunning:   %v\nidentity:  %s\nprivileged: %v\nmanaged_capable: %v\n", st.Platform, st.Installed, st.Enabled, st.Running, st.Identity, st.Privileged, st.ManagedCapable)
 		if st.Path != "" {
 			fmt.Fprintf(os.Stdout, "path:      %s\n", st.Path)
 		}

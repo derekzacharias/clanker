@@ -3,6 +3,8 @@ package patchplan
 import (
 	"fmt"
 	"strings"
+
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // stageCommands attaches the platform adapter's deterministic guidance. Nothing
@@ -216,6 +218,10 @@ func stageCommands(plan *Plan, in Input, kind, target, kb, requiredBuild string)
 		plan.Operational = appendUnique(plan.Operational, "Known supersedence is recorded with the finding; Windows Update may offer a newer cumulative update than the one named.")
 
 	case KindWindowsApplication:
+		if plan.Manager == winapps.EdgeManager {
+			stageEdgeApplicationCommands(plan, in, target)
+			break
+		}
 		lang := "powershell"
 		plan.Status = StatusReview
 		plan.Confidence = "medium"

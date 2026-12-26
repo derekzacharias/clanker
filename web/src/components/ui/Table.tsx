@@ -1,8 +1,8 @@
-import type { HTMLAttributes, ReactNode, ThHTMLAttributes } from "react";
+import type { HTMLAttributes, ReactNode, TdHTMLAttributes, ThHTMLAttributes } from "react";
 import { cn } from "../../lib/cn";
 
 export function TableWrap({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("table-frame scroll-x w-full", className)} {...rest} />;
+  return <div className={cn("table-frame scroll-x relative w-full", className)} {...rest} />;
 }
 
 export function Table({ children, caption }: { children: ReactNode; caption?: string }) {
@@ -27,7 +27,7 @@ export function Th({ className, scope = "col", ...rest }: ThHTMLAttributes<HTMLT
   );
 }
 
-export function Td({ className, ...rest }: HTMLAttributes<HTMLTableCellElement>) {
+export function Td({ className, ...rest }: TdHTMLAttributes<HTMLTableCellElement>) {
   return <td className={cn("border-b border-border px-3 py-3.5 align-top", className)} {...rest} />;
 }
 

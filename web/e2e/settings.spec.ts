@@ -25,8 +25,14 @@ test.describe("settings", () => {
     await expect(page.getByText(/Vulnerability intelligence/i)).toBeVisible();
     await expect(page.getByRole("table").first()).toBeVisible();
 
-    await page.getByRole("tab", { name: /Continuous improvement/i }).click();
+    await page.getByRole("tab", { name: /Advanced & optional/i }).click();
+    await expect(page.getByText(/Optional and advanced features/i)).toBeVisible();
+    await page.getByRole("button", { name: "Continuous improvement", exact: true }).click();
     await expect(page.getByText(/How this loop works/i)).toBeVisible();
+    await page.getByRole("button", { name: "Team Queue & ownership", exact: true }).click();
+    await expect(page.getByRole("heading", { name: /Ownership/i }).first()).toBeVisible();
+    await page.getByRole("button", { name: "Ask Guard", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Open Ask Guard" })).toBeVisible();
 
     await page.getByRole("tab", { name: /^Access$/ }).click();
     await expect(page.getByText(/API access/i)).toBeVisible();
@@ -67,22 +73,43 @@ test.describe("settings", () => {
     expect(/ago|stale|fresh|No intelligence/i.test(body)).toBeTruthy();
   });
 
-  test("agent install section never shows fabricated release commands", async ({ page }) => {
+  test("agent install section never shows fabricated release commands", async ({ page, browserName }) => {
     const api = await apiGet<Agents>(page, "/api/agents");
+    if (api.install.published && browserName !== "chromium") {
+      // Capture the app's Clipboard API call without browser-specific OS permissions.
+      await page.addInitScript(() => {
+        let copied = "";
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              copied = value;
+            },
+            readText: async () => copied,
+          },
+        });
+      });
+    }
     await page.goto("/fleet");
     if (api.install.published) {
       await expect(page.getByText(/curl -fsSL/).first()).toBeVisible();
       // The command must enroll the endpoint with this server and make it report,
       // not merely install a binary.
       await expect(page.getByText(/--enroll-token/).first()).toBeVisible();
-      // Copying is a real action here, not a decorative button.
-      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      // Copying is a real action here, not a decorative button. Only Chromium
+      // exposes Playwright's clipboard permissions; other engines capture the
+      // Clipboard API call through the init-script stub above.
+      if (browserName === "chromium") {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      }
       const copy = page.getByRole("button", { name: "Copy Linux install command" });
       await copy.click();
       await expect(copy).toHaveText("Copied");
-      const copied = await page.evaluate(() => navigator.clipboard.readText());
-      expect(copied).toContain("install-agent.sh");
-      expect(copied).toContain("--enroll-token");
+      if (browserName === "chromium") {
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        expect(copied).toContain("install-agent.sh");
+        expect(copied).toContain("--enroll-token");
+      }
     } else {
       await expect(page.getByText(/No agent artifacts have been published yet/i)).toBeVisible();
       await expect(page.getByText(/curl -fsSL https:\/\/github.com/)).toHaveCount(0);
@@ -103,7 +130,9 @@ test.describe("settings", () => {
     }
     const table = page.getByRole("table", { name: /Enrolled endpoints/i });
     await expect(table).toBeVisible();
-    for (const agent of api.fleet.enrolled) {
+    await expect(table.locator("tbody tr")).toHaveCount(api.fleet.enrolled.length);
+    const sample = api.fleet.enrolled.length > 10 ? [...api.fleet.enrolled.slice(0, 6), ...api.fleet.enrolled.slice(-4)] : api.fleet.enrolled;
+    for (const agent of sample) {
       await expect(table.getByText(agent.host).first()).toBeVisible();
     }
   });

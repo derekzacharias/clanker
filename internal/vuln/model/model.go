@@ -240,6 +240,23 @@ type WindowsState struct {
 	// WUAStatus is "ok", "unavailable", "running", or "error: <reason>". Anything but "ok"
 	// means update applicability was not assessed.
 	WUAStatus string `json:"wua_status,omitempty"`
+	// UpdateSource is the configured native update source actually queried
+	// (for example "windows_update", "wsus:<server>", or "offline_catalog").
+	UpdateSource string `json:"update_source,omitempty"`
+	// UpdateSourceKind distinguishes live_wua, offline_catalog and unavailable.
+	UpdateSourceKind string `json:"update_source_kind,omitempty"`
+	// UpdateCollectedAt is when the live WUA query last produced a result.
+	UpdateCollectedAt *time.Time `json:"update_collected_at,omitempty"`
+	// ObservedUpdates contains every normalized WUA observation including
+	// hidden/superseded/installed states for the update catalog.
+	ObservedUpdates []WindowsUpdate `json:"observed_updates,omitempty"`
+	// OfflineCatalogUpdates lists candidates added only by the offline catalog.
+	OfflineCatalogUpdates []WindowsUpdate `json:"offline_catalog_updates,omitempty"`
+	// UpdateLastError captures the last WUA collection error for diagnostics.
+	UpdateLastError string `json:"update_last_error,omitempty"`
+	// LiveWUAOK records that the most recent WUA query itself succeeded (before
+	// any offline catalog merge).
+	LiveWUAOK bool `json:"live_wua_ok,omitempty"`
 	// CollectorStatus records per-source outcomes so partial coverage is visible.
 	CollectorStatus map[string]string `json:"collector_status,omitempty"`
 }
@@ -351,6 +368,23 @@ type WindowsUpdate struct {
 	RebootBehavior string   `json:"reboot_behavior,omitempty"`
 	Downloaded     bool     `json:"downloaded,omitempty"`
 	SupportURL     string   `json:"support_url,omitempty"`
+	// Stable WUA/native identity and normalized observation evidence.
+	UpdateID       string   `json:"update_id,omitempty"`
+	RevisionNumber int      `json:"revision_number,omitempty"`
+	Product        string   `json:"product,omitempty"`
+	Platform       string   `json:"platform,omitempty"`
+	Architecture   string   `json:"architecture,omitempty"`
+	Build          string   `json:"build,omitempty"`
+	Applicable     bool     `json:"applicable,omitempty"`
+	IsHidden       bool     `json:"is_hidden,omitempty"`
+	IsSuperseded   bool     `json:"is_superseded,omitempty"`
+	IsInstalled    bool     `json:"is_installed,omitempty"`
+	State          string   `json:"state,omitempty"` // offered|hidden|excluded|superseded|superseded_by|installed|unknown
+	Source         string   `json:"source,omitempty"`
+	SourceKind     string   `json:"source_kind,omitempty"` // live_wua|offline_catalog|unavailable
+	MetadataDate   string   `json:"metadata_date,omitempty"`
+	ReleaseDate    string   `json:"release_date,omitempty"`
+	CVEs           []string `json:"cves,omitempty"`
 }
 
 // IsSecurityUpdate reports whether the update is classified as a security update.
@@ -491,16 +525,25 @@ type ScanMetadata struct {
 	ToolVersion          string                       `json:"tool_version"`
 	StartedAt            time.Time                    `json:"started_at"`
 	FinishedAt           *time.Time                   `json:"finished_at,omitempty"`
-	Mode                 string                       `json:"mode"` // local | network | sbom
-	Host                 string                       `json:"host"`
-	Offline              bool                         `json:"offline"`
-	FeedFreshness        []FeedState                  `json:"feed_freshness,omitempty"`
-	Permissions          string                       `json:"permissions,omitempty"`
-	Errors               []string                     `json:"errors,omitempty"`
-	SkippedChecks        []SkippedCheck               `json:"skipped_checks,omitempty"`
-	Coverage             Coverage                     `json:"coverage"`
-	Scope                *Scope                       `json:"scope,omitempty"`
-	Policy               Policy                       `json:"policy"`
+	// BootID identifies the host boot session in which this assessment was
+	// collected (Linux boot_id or equivalent platform marker).
+	BootID string `json:"boot_id,omitempty"`
+	// TaskID/TaskAttempt/Sequence carry trusted task provenance filled from the
+	// authenticated report receipt (RunRecord); they are not trusted from the
+	// report body.
+	TaskID        string         `json:"task_id,omitempty"`
+	TaskAttempt   int            `json:"task_attempt,omitempty"`
+	Sequence      int64          `json:"sequence,omitempty"`
+	Mode          string         `json:"mode"` // local | network | sbom
+	Host          string         `json:"host"`
+	Offline       bool           `json:"offline"`
+	FeedFreshness []FeedState    `json:"feed_freshness,omitempty"`
+	Permissions   string         `json:"permissions,omitempty"`
+	Errors        []string       `json:"errors,omitempty"`
+	SkippedChecks []SkippedCheck `json:"skipped_checks,omitempty"`
+	Coverage      Coverage       `json:"coverage"`
+	Scope         *Scope         `json:"scope,omitempty"`
+	Policy        Policy         `json:"policy"`
 	// DetectionPolicy lists non-default detection decisions that shaped the
 	// findings, so a report explains itself without external context.
 	DetectionPolicy []string `json:"detection_policy,omitempty"`
@@ -601,6 +644,10 @@ type Report struct {
 	// WindowsDiagnostics is present for Windows assessments and explains build,
 	// update and advisory evidence plus exclusion reasons.
 	WindowsDiagnostics *WindowsDiagnostics `json:"windows_diagnostics,omitempty"`
+	// UpdateObservations is the additive typed available-update evidence block.
+	// Reports from older agents omit it; the server treats absence as unknown,
+	// never as a clean fresh snapshot.
+	UpdateObservations []UpdateSnapshot `json:"update_observations,omitempty"`
 }
 
 // Delta compares this run with a previous one.

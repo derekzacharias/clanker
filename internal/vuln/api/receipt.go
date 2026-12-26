@@ -101,6 +101,8 @@ func (s *Server) acceptReport(ctx context.Context, rec model.RunRecord, payload 
 				note = string(runes[:500])
 			}
 		}
+		var taskKind string
+		_ = tx.QueryRowContext(ctx, `SELECT kind FROM agent_tasks WHERE id = ? AND agent_id = ?`, rec.TaskID, rec.AgentID).Scan(&taskKind)
 		res, err := tx.ExecContext(ctx, `UPDATE agent_tasks SET status = ?, finished_at = ?,
 			note = ?, report_id = ?, lease_expires_at = NULL
 			WHERE id = ? AND agent_id = ? AND status = ? AND attempts = ? AND lease_expires_at >= ?`,
@@ -110,6 +112,11 @@ func (s *Server) acceptReport(ctx context.Context, rec model.RunRecord, payload 
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			return false, last, fleet.ErrStaleAttempt
+		}
+		if taskKind == fleet.TaskUpdateRefresh {
+			if err := fleet.FinalizeUpdateRefreshTask(ctx, tx, rec.AgentID, status, note, s.opts.Now().UTC()); err != nil {
+				return false, last, err
+			}
 		}
 	}
 	if err := intel.SaveRunTx(ctx, tx, rec, payload); err != nil {

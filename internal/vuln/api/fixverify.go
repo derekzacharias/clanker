@@ -17,6 +17,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
+	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
 )
@@ -36,11 +37,14 @@ type fixPlanEntry struct {
 
 type fixPlanRow struct {
 	patchplan.Plan
-	AgentID              string `json:"agent_id,omitempty"`
-	AgentOnline          bool   `json:"agent_online"`
-	CanRescan            bool   `json:"can_rescan"`
-	ManagedSupported     bool   `json:"managed_supported"`
-	AgentManagedPatching bool   `json:"agent_managed_patching"`
+	AgentID                 string                     `json:"agent_id,omitempty"`
+	AgentOnline             bool                       `json:"agent_online"`
+	CanRescan               bool                       `json:"can_rescan"`
+	ManagedSupported        bool                       `json:"managed_supported"`
+	AgentManagedPatching    bool                       `json:"agent_managed_patching"`
+	AgentPatchReady         bool                       `json:"agent_patch_ready"`
+	AgentPatchBlockedReason string                     `json:"agent_patch_blocked_reason,omitempty"`
+	AgentPatchCapability    *patchwire.PatchCapability `json:"agent_patch_capability,omitempty"`
 }
 
 type fixPlanCache struct {
@@ -365,7 +369,11 @@ func (s *Server) handleFixVerifyPlan(w http.ResponseWriter, r *http.Request) {
 			row.AgentID = ag.ID
 			row.AgentOnline = ag.Online(now)
 			row.CanRescan = true
-			row.AgentManagedPatching = ag.ManagedPatching
+			ready, reason := agentPatchReadiness(ag)
+			row.AgentManagedPatching = ready
+			row.AgentPatchReady = ready
+			row.AgentPatchBlockedReason = reason
+			row.AgentPatchCapability = ag.PatchCapability
 		}
 		rows = append(rows, row)
 	}
@@ -428,7 +436,10 @@ func (s *Server) handleFixVerifySummary(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) fixPlanInputFromItems(items []remediate.Item) patchplan.Input {
-	states := s.analystStates(context.Background())
+	return s.fixPlanInputFromItemsWithStates(items, s.analystStates(context.Background()))
+}
+
+func (s *Server) fixPlanInputFromItemsWithStates(items []remediate.Item, states map[string]improve.State) patchplan.Input {
 	in := patchplan.Input{}
 	for i, item := range items {
 		if i == 0 {
@@ -473,22 +484,6 @@ func (s *Server) fixPlanInputFromItems(items []remediate.Item) patchplan.Input {
 	return in
 }
 
-func (s *Server) agentForAsset(ctx context.Context, asset string) (fleet.Agent, bool) {
-	if s.fleet == nil {
-		return fleet.Agent{}, false
-	}
-	agents, err := s.fleet.List(ctx)
-	if err != nil {
-		return fleet.Agent{}, false
-	}
-	for _, a := range agents {
-		if !a.Revoked && strings.EqualFold(a.Host, strings.TrimSpace(asset)) {
-			return a, true
-		}
-	}
-	return fleet.Agent{}, false
-}
-
 // handleFixVerifyActionDetail returns one action's plan and individually
 // traceable findings. Applied actions return their stored plan snapshot and
 // verification outcomes; open actions return the current plan.
@@ -521,10 +516,18 @@ func (s *Server) handleFixVerifyActionDetail(w http.ResponseWriter, r *http.Requ
 			plan = patchplan.Build(in)
 		}
 		ag, hasAgent := s.agentForAsset(ctx, stored.Asset)
+		ready, patchReason := false, ""
+		if hasAgent {
+			ready, patchReason = agentPatchReadiness(ag)
+		}
 		writeJSON(w, http.StatusOK, map[string]any{
 			"action": stored, "plan": plan, "items": items,
 			"agent_id": ag.ID, "can_rescan": hasAgent && !ag.Revoked,
-			"agent_online": hasAgent && ag.Online(s.opts.Now()),
+			"agent_online":               hasAgent && ag.Online(s.opts.Now()),
+			"agent_managed_patching":     ready,
+			"agent_patch_ready":          ready,
+			"agent_patch_blocked_reason": patchReason,
+			"agent_patch_capability":     ag.PatchCapability,
 		})
 		return
 	} else if !errors.Is(err, remediate.ErrNotFound) {
@@ -552,10 +555,18 @@ func (s *Server) handleFixVerifyActionDetail(w http.ResponseWriter, r *http.Requ
 		})
 	}
 	ag, hasAgent := s.agentForAsset(ctx, in.Asset)
+	ready, patchReason := false, ""
+	if hasAgent {
+		ready, patchReason = agentPatchReadiness(ag)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"action": nil, "plan": plan, "items": actionItems,
 		"agent_id": ag.ID, "can_rescan": hasAgent && !ag.Revoked,
-		"agent_online": hasAgent && ag.Online(s.opts.Now()),
+		"agent_online":               hasAgent && ag.Online(s.opts.Now()),
+		"agent_managed_patching":     ready,
+		"agent_patch_ready":          ready,
+		"agent_patch_blocked_reason": patchReason,
+		"agent_patch_capability":     ag.PatchCapability,
 	})
 }
 
@@ -661,6 +672,9 @@ func (s *Server) handleFixVerifyRescan(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, "rescan_error", err.Error())
 		}
 		return
+	}
+	if s.remediate != nil {
+		_, _ = s.remediate.BindPendingManualVerificationTask(r.Context(), asset, task.ID)
 	}
 	s.audit(r, "fixverify.rescan", asset, fmt.Sprintf("agent=%s task=%s created=%t", ag.ID, task.ID, created))
 	writeJSON(w, http.StatusOK, map[string]any{"asset": asset, "agent_id": ag.ID, "task": task, "created": created})

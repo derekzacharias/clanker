@@ -31,8 +31,12 @@ beforeEach(() => {
       },
     });
   }
-  Object.assign(navigator, {
-    clipboard: { writeText: vi.fn().mockResolvedValue(undefined) },
+  // Define rather than assign: @testing-library/user-event may have installed a
+  // configurable getter-only clipboard stub during a previous test.
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    writable: true,
+    value: { writeText: vi.fn().mockResolvedValue(undefined) },
   });
   localStorage.clear();
   window.history.replaceState({}, "", "/");

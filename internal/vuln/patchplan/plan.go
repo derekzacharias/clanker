@@ -20,6 +20,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // Status is the trust level of a proposed corrective action.
@@ -151,67 +152,85 @@ type FindingInput struct {
 // Input is everything the planning engine examines. It is deliberately plain
 // data so every platform rule can be tested without a server or an endpoint.
 type Input struct {
-	ActionKey        string
-	Asset            string
-	OS               string
-	OSVersion        string
-	Arch             string
-	Product          string
-	InstalledVersion string
-	FixedVersion     string
-	Ecosystem        string
-	Category         string
-	Source           string
-	EvidenceScope    string
-	RequiredBuild    string
-	PackageRef       string
-	Remediation      string
-	EvidenceText     string
-	Applicability    string
-	Confidence       string
-	Supersedes       []string
-	Findings         []FindingInput
-	Evidence         []Evidence
-	Access           Access
+	ActionKey           string
+	Asset               string
+	OS                  string
+	OSVersion           string
+	Arch                string
+	Product             string
+	InstalledVersion    string
+	FixedVersion        string
+	Ecosystem           string
+	Category            string
+	Provider            string
+	Source              string
+	UpdateID            string
+	UpdateRevision      string
+	EvidenceScope       string
+	RequiredBuild       string
+	PackageRef          string
+	PackageArchitecture string
+	ApplicationID       string
+	ApplicationChannel  string
+	Remediation         string
+	EvidenceText        string
+	Applicability       string
+	Confidence          string
+	Supersedes          []string
+	Findings            []FindingInput
+	Evidence            []Evidence
+	Access              Access
 }
 
 // Plan is the deterministic, human-reviewable work order for one compatible
 // corrective action on one asset.
 type Plan struct {
-	ActionID      string             `json:"action_id"`
-	ActionKey     string             `json:"-"`
-	Asset         string             `json:"asset"`
-	Product       string             `json:"product"`
-	Installed     string             `json:"installed_version"`
-	Target        string             `json:"target_version,omitempty"`
-	TargetBuild   string             `json:"target_build,omitempty"`
-	KB            string             `json:"kb,omitempty"`
-	PackageName   string             `json:"package_name,omitempty"`
-	Kind          string             `json:"kind"`
-	Platform      string             `json:"platform"`
-	Manager       string             `json:"manager,omitempty"`
-	Status        Status             `json:"status"`
-	Readiness     Readiness          `json:"readiness"`
-	StatusLabel   string             `json:"status_label"`
-	Confidence    string             `json:"confidence"`
-	Reason        string             `json:"reason,omitempty"`
-	Title         string             `json:"title"`
-	Summary       string             `json:"summary"`
-	Impact        Impact             `json:"impact"`
-	Restart       RestartRequirement `json:"restart"`
-	Operational   []string           `json:"operational_considerations"`
-	Prerequisites []string           `json:"prerequisites"`
-	Warnings      []string           `json:"warnings"`
-	Guidance      []Step             `json:"guidance"`
-	Preflight     []Command          `json:"preflight"`
-	DryRun        []Command          `json:"dry_run"`
-	Verify        []Command          `json:"verify"`
-	Rollback      []Command          `json:"rollback"`
-	RecoveryNote  string             `json:"recovery_note,omitempty"`
-	Disruptive    bool               `json:"disruptive"`
-	Evidence      []Evidence         `json:"evidence"`
-	References    []Reference        `json:"references"`
-	FindingIDs    []string           `json:"finding_ids"`
+	ActionID       string `json:"action_id"`
+	ActionKey      string `json:"-"`
+	Asset          string `json:"asset"`
+	Product        string `json:"product"`
+	Installed      string `json:"installed_version"`
+	Target         string `json:"target_version,omitempty"`
+	TargetBuild    string `json:"target_build,omitempty"`
+	KB             string `json:"kb,omitempty"`
+	UpdateID       string `json:"update_id,omitempty"`
+	UpdateRevision string `json:"update_revision,omitempty"`
+	Source         string `json:"source,omitempty"`
+	// DeploymentManifest* bind a frozen deployment preview manifest and its
+	// expiry into the plan carried by authorized patch operations. Legacy
+	// finding-derived plans leave these empty.
+	DeploymentManifestID        string             `json:"deployment_manifest_id,omitempty"`
+	DeploymentManifestDigest    string             `json:"deployment_manifest_digest,omitempty"`
+	DeploymentManifestExpiresAt string             `json:"deployment_manifest_expires_at,omitempty"`
+	PackageName                 string             `json:"package_name,omitempty"`
+	PackageArchitecture         string             `json:"package_architecture,omitempty"`
+	ApplicationID               string             `json:"application_id,omitempty"`
+	ApplicationChannel          string             `json:"application_channel,omitempty"`
+	Kind                        string             `json:"kind"`
+	Platform                    string             `json:"platform"`
+	Manager                     string             `json:"manager,omitempty"`
+	Status                      Status             `json:"status"`
+	Readiness                   Readiness          `json:"readiness"`
+	StatusLabel                 string             `json:"status_label"`
+	Confidence                  string             `json:"confidence"`
+	Reason                      string             `json:"reason,omitempty"`
+	Title                       string             `json:"title"`
+	Summary                     string             `json:"summary"`
+	Impact                      Impact             `json:"impact"`
+	Restart                     RestartRequirement `json:"restart"`
+	Operational                 []string           `json:"operational_considerations"`
+	Prerequisites               []string           `json:"prerequisites"`
+	Warnings                    []string           `json:"warnings"`
+	Guidance                    []Step             `json:"guidance"`
+	Preflight                   []Command          `json:"preflight"`
+	DryRun                      []Command          `json:"dry_run"`
+	Verify                      []Command          `json:"verify"`
+	Rollback                    []Command          `json:"rollback"`
+	RecoveryNote                string             `json:"recovery_note,omitempty"`
+	Disruptive                  bool               `json:"disruptive"`
+	Evidence                    []Evidence         `json:"evidence"`
+	References                  []Reference        `json:"references"`
+	FindingIDs                  []string           `json:"finding_ids"`
 }
 
 // Certainty reports whether an applicability value is strong enough to support a
@@ -317,6 +336,10 @@ func classify(in Input) (kind, platform, manager string) {
 		return KindApplication, "application", "maven"
 	case strings.Contains(eco, "nuget"), strings.Contains(eco, "dotnet"):
 		return KindApplication, "application", "nuget"
+	}
+	if strings.EqualFold(strings.TrimSpace(in.Provider), winapps.ProviderWindowsApp) ||
+		strings.EqualFold(strings.TrimSpace(in.Source), winapps.EdgeSource) {
+		return KindWindowsApplication, "windows", winapps.EdgeManager
 	}
 	if category == "desktop_application" || strings.Contains(eco, "winget") {
 		return KindWindowsApplication, "windows", "winget"
@@ -660,6 +683,32 @@ func buildPlan(in Input, stage bool) Plan {
 		plan.Target, plan.KB, plan.TargetBuild = target, kb, requiredBuild
 		plan.Impact.Superseded = superseded
 	case KindWindowsApplication:
+		if plan.Manager == winapps.EdgeManager {
+			target = strings.TrimSpace(in.FixedVersion)
+			rel, ok := winapps.Default().FindRelease(in.ApplicationID, in.ApplicationChannel, in.PackageArchitecture, target)
+			if !ok || !strings.EqualFold(in.ApplicationID, winapps.AppMicrosoftEdge) ||
+				strings.TrimSpace(in.UpdateID) != winapps.UpdateID(winapps.AppMicrosoftEdge, rel.Channel, rel.Architecture) {
+				plan.Status = StatusUnsupported
+				plan.Reason = "This Microsoft Edge release identity is not in the curated trusted catalog; no managed application update is available."
+				plan.Confidence = "none"
+				plan.Preflight = inspectionCommands(kind, packageNameFor(in), in)
+				return settlePlan(plan, in)
+			}
+			plan.PackageName = winapps.EdgeDisplayName
+			plan.PackageArchitecture = rel.Architecture
+			plan.ApplicationID = winapps.AppMicrosoftEdge
+			plan.ApplicationChannel = rel.Channel
+			plan.Source = winapps.EdgeSource
+			plan.UpdateID = winapps.UpdateID(winapps.AppMicrosoftEdge, rel.Channel, rel.Architecture)
+			plan.UpdateRevision = rel.Version
+			plan.Confidence = "high"
+			plan.Evidence = append(plan.Evidence, Evidence{
+				Kind: "curated_vendor_catalog", Source: "Microsoft Edge Enterprise update API",
+				Detail: "Microsoft Edge " + rel.Version + " " + rel.Channel + " " + rel.Architecture + " Enterprise MSI; SHA-256 " + rel.SHA256,
+				URL:    rel.ReleaseNotesURL,
+			})
+			break
+		}
 		target = highestVersion("generic", collectFixed(in))
 		plan.PackageName = packageNameFor(in)
 		if target == "" {
@@ -705,7 +754,17 @@ func buildPlan(in Input, stage bool) Plan {
 		if kind == KindWindowsApplication {
 			compareEco = ""
 		}
-		cmp, err := version.Compare(compareEco, target, in.InstalledVersion)
+		cmp := 0
+		var err error
+		if kind == KindWindowsApplication && plan.Manager == winapps.EdgeManager {
+			if !winapps.VersionRe.MatchString(strings.TrimSpace(in.InstalledVersion)) {
+				err = fmt.Errorf("invalid installed Edge version")
+			} else {
+				cmp = winapps.CompareVersions(target, in.InstalledVersion)
+			}
+		} else {
+			cmp, err = version.Compare(compareEco, target, in.InstalledVersion)
+		}
 		if err != nil || cmp <= 0 {
 			plan.Status = StatusNeedsInvestigation
 			plan.Reason = fmt.Sprintf("The published fixed version %s does not sort after the installed version %s for this ecosystem; verify the vendor advisory and repository before changing anything.", target, in.InstalledVersion)
@@ -718,7 +777,19 @@ func buildPlan(in Input, stage bool) Plan {
 		// Mirror stageCommands' status/readiness classification without building
 		// guidance, commands or long warning strings.
 		switch kind {
-		case KindContainer, KindWindowsApplication, KindApplication:
+		case KindWindowsApplication:
+			if plan.Manager == winapps.EdgeManager {
+				plan.Status = StatusVerified
+				if plan.Confidence == "" {
+					plan.Confidence = "high"
+				}
+			} else {
+				plan.Status = StatusReview
+				if plan.Confidence == "" || plan.Confidence == "high" {
+					plan.Confidence = "medium"
+				}
+			}
+		case KindContainer, KindApplication:
 			plan.Status = StatusReview
 			if plan.Confidence == "" || plan.Confidence == "high" {
 				plan.Confidence = "medium"
@@ -765,6 +836,24 @@ func buildPlan(in Input, stage bool) Plan {
 }
 
 func settlePlan(plan Plan, in Input) Plan {
+	if plan.PackageArchitecture == "" {
+		plan.PackageArchitecture = strings.TrimSpace(in.PackageArchitecture)
+	}
+	if plan.ApplicationID == "" {
+		plan.ApplicationID = strings.TrimSpace(in.ApplicationID)
+	}
+	if plan.ApplicationChannel == "" {
+		plan.ApplicationChannel = strings.TrimSpace(in.ApplicationChannel)
+	}
+	if plan.UpdateID == "" {
+		plan.UpdateID = strings.TrimSpace(in.UpdateID)
+	}
+	if plan.UpdateRevision == "" {
+		plan.UpdateRevision = strings.TrimSpace(in.UpdateRevision)
+	}
+	if plan.Source == "" {
+		plan.Source = strings.TrimSpace(in.Source)
+	}
 	if plan.StatusLabel == "" {
 		plan.StatusLabel = plan.Status.Label()
 	}

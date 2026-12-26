@@ -6,9 +6,16 @@ import AxeBuilder from "@axe-core/playwright";
  * the keyboard tests below cover behaviour axe cannot see.
  */
 const PAGES: { path: string; name: string }[] = [
-  { path: "/", name: "overview" },
+  { path: "/", name: "dashboard" },
   { path: "/assets", name: "assets" },
   { path: "/assets/openclaw", name: "asset detail" },
+  { path: "/updates", name: "updates" },
+  { path: "/deployments", name: "deployments" },
+  { path: "/deployments?campaign=CAMP-FIXTURE-ACTIVE", name: "deployment detail" },
+  { path: "/policies", name: "policies" },
+  { path: "/settings?tab=advanced&section=ask", name: "settings advanced" },
+  { path: "/endpoints", name: "endpoints" },
+  { path: "/endpoints/AGT-FIXTURE0000", name: "endpoint detail" },
   { path: "/vulnerabilities?q=CVE-2023-48795", name: "vulnerabilities" },
   { path: "/scans", name: "scans" },
   { path: "/scans/new", name: "new scan" },
@@ -26,10 +33,13 @@ const PAGES: { path: string; name: string }[] = [
 ];
 
 for (const p of PAGES) {
-  test(`axe: ${p.name} has no serious or critical violations`, async ({ page }) => {
+  test(`axe: ${p.name} has no serious or critical violations`, async ({ page, browserName }) => {
+    test.skip(browserName === "firefox", "axe-core crashes the Firefox content process on large pages; Chromium and WebKit cover axe");
     await page.goto(p.path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     const results = await new AxeBuilder({ page })
+      .setLegacyMode()
+      .options({ resultTypes: ["violations"] })
       .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
       .analyze();
     const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
@@ -46,11 +56,16 @@ for (const p of PAGES) {
   });
 }
 
-test("axe: finding detail panel meets the same bar", async ({ page }) => {
+test("axe: finding detail panel meets the same bar", async ({ page, browserName }) => {
+  test.skip(browserName === "firefox", "axe-core crashes the Firefox content process on large pages; Chromium and WebKit cover axe");
   await page.goto("/vulnerabilities");
   await page.locator("tbody tr button").first().click();
   await expect(page.getByRole("dialog")).toBeVisible();
-  const results = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
+  const results = await new AxeBuilder({ page })
+    .setLegacyMode()
+    .options({ resultTypes: ["violations"] })
+    .withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"])
+    .analyze();
   const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");
   if (bad.length > 0) console.log(JSON.stringify(bad.map((v) => ({ id: v.id, nodes: v.nodes.slice(0, 3).map((n) => n.target) })), null, 2));
   expect(bad).toEqual([]);
@@ -72,14 +87,14 @@ test.describe("keyboard workflows", () => {
   test("the whole sidebar is reachable with the keyboard", async ({ page }) => {
     await page.goto("/");
     const nav = page.getByRole("navigation", { name: /Workflow/i });
-    await nav.getByRole('link', { name: 'Findings', exact: true }).focus();
+    await nav.getByRole('link', { name: 'Deployments', exact: true }).focus();
     await page.keyboard.press("Enter");
-    await expect(page).toHaveURL(/\/vulnerabilities/);
+    await expect(page).toHaveURL(/\/deployments/);
   });
 
   test("dialogs trap focus, close on Escape and restore focus", async ({ page }) => {
-    await page.goto("/");
-    const trigger = page.getByRole("button", { name: /Ask Guard/i }).first();
+    await page.goto("/settings?tab=advanced&section=ask");
+    const trigger = page.getByRole("button", { name: "Open Ask Guard" });
     await trigger.click();
     const dialog = page.getByRole("dialog");
     await expect(dialog).toBeVisible();

@@ -381,3 +381,19 @@ server's verified snapshot instead of synchronizing NVD themselves:
   server whenever it is missing or older than a week (at most daily).
 - the snapshot is regenerated whenever a synchronization changes the
   dataset, so a pull is always current.
+
+## Curated Windows third-party application updates (Prompt 29)
+
+The first trusted Windows application patch adapter supports **Microsoft Edge
+Stable x64 machine-wide Enterprise MSI** only. It uses the official Microsoft
+Edge Enterprise metadata API, exact version/SHA-256/Authenticode allowlist
+(`internal/vuln/winapps/edge_catalog.json`), a protected install cache, and the
+existing immutable preview/approval/result/receipt workflow. Per-user installs,
+Beta/Dev/Canary, ARM64, general WinGet packages, silent app termination and
+automated rollback are explicitly unsupported; recovery is snapshot restore or
+Microsoft's documented manual Enterprise MSI rollback. Detection and offered
+updates appear as provider `windows_app` / source `edge_enterprise`, with
+capability shown in Fleet/Endpoint detail and observation adapter support in
+Updates. Full design, safety controls, vendor provenance and the live Windows
+11 lab trial are in
+[patch-management-edge-app-updates.md](patch-management-edge-app-updates.md).

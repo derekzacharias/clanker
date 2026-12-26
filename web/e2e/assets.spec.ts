@@ -13,7 +13,11 @@ test.describe("assets", () => {
     await page.goto("/assets");
     const table = page.getByRole("table");
     await expect(table).toBeVisible();
-    for (const asset of api.items) {
+    await expect(table.locator("tbody tr")).toHaveCount(api.items.length);
+    // The fixture has a large inventory; verify a deterministic sample across
+    // the whole table rather than asserting every row sequentially.
+    const sample = api.items.length > 12 ? [...api.items.slice(0, 8), ...api.items.slice(-4)] : api.items;
+    for (const asset of sample) {
       const row = page.getByRole("row", { name: new RegExp(asset.host) });
       await expect(row).toContainText(asset.os_version);
       await expect(row).toContainText(String(asset.packages));

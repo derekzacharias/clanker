@@ -53,7 +53,7 @@ describe("accessibility", () => {
         <p>content</p>
       </AppShell>,
     );
-    const overview = screen.getByRole("link", { name: /Overview/i });
+    const overview = screen.getByRole("link", { name: /Dashboard/i });
     expect(overview).toHaveAttribute("aria-current", "page");
   });
 

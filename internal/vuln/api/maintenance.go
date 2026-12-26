@@ -113,6 +113,14 @@ func (s *Server) runMaintenance(ctx context.Context) error {
 			firstErr = err
 		}
 	}
+	if s.patchPolicies != nil {
+		if err := s.evaluatePatchPolicies(ctx, s.opts.Now().UTC()); err != nil {
+			s.log.Warn("patch policy evaluation failed", "err", err)
+			if firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
 	s.notifyDigest(ctx)
 	return firstErr
 }

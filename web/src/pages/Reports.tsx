@@ -1,12 +1,13 @@
 import { Download, FileBarChart2 } from "lucide-react";
 import { api, downloadReportExport, downloadSoftwareInventory } from "../lib/api";
 import { useAsync } from "../lib/useApi";
-import { navigate } from "../lib/router";
+import { Link, navigate } from "../lib/router";
 import { formatDate } from "../lib/format";
+import { PatchReportsPanel } from "../components/PatchReportsPanel";
 import { PageHeader } from "../components/PageHeader";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
-import { EmptyState, ErrorState, LoadingBlock } from "../components/ui/Feedback";
+import { Banner, EmptyState, ErrorState, LoadingBlock } from "../components/ui/Feedback";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
 
@@ -44,10 +45,26 @@ export default function Reports({ embedded = false }: { embedded?: boolean }) {
       ) : (
       <PageHeader
         title="Reports"
-        description="Stored assessments. Every export preserves evidence, confidence, sources and stated limitations."
-        actions={softwareInventoryButton}
+        description="Patch reports and stored vulnerability assessments."
+        help="Patch reports use the same current evidence as the dashboard. Assessment reports document findings and inventory evidence; they are not patch deployment attestations."
+        actions={
+          <div className="flex flex-wrap gap-2">
+            <Button variant="secondary" size="sm" onClick={() => navigate("/scans")}>Assessment history</Button>
+            <Button variant="secondary" size="sm" onClick={() => navigate("/deployments")}>Deployments &amp; receipts</Button>
+            {softwareInventoryButton}
+          </div>
+        }
       />
       )}
+      {!embedded ? <PatchReportsPanel /> : null}
+      {!embedded ? (
+        <Banner tone="info" title="Vulnerability assessment reports only">
+          A report records what a scan observed and the limits of that evidence. It does not prove a patch was deployed or that an endpoint is compliant. For patch status and deployment evidence open{" "}
+          <Link to="/deployments" className="text-accent underline underline-offset-2">Deployments</Link>,{" "}
+          <Link to="/remediation?tab=verification" className="text-accent underline underline-offset-2">Verification receipts</Link>, or{" "}
+          <Link to="/scans" className="text-accent underline underline-offset-2">assessment history</Link>.
+        </Banner>
+      ) : null}
 
       {loading && !data ? <LoadingBlock label="Loading reports" /> : null}
       {error ? <ErrorState message={error.message} onRetry={reload} /> : null}
