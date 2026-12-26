@@ -183,6 +183,12 @@ test.describe("Deployment wizard", () => {
     expect(ops.items.filter((op) => wizardAssets.has(op.asset))).toHaveLength(2);
     await expect(page.getByText(campaignName).first()).toBeVisible();
     await expect(page.getByRole("heading", { name: fleet.a.host })).toBeVisible();
+    // Stop the queued wizard operations so later specs in this single-worker
+    // database start from the same active-campaign and global-concurrency baseline.
+    const createdCampaign = campaigns.items.find((c) => c.name === campaignName);
+    expect(createdCampaign?.id).toBeTruthy();
+    const canceled = await page.request.post(`/api/patch/campaigns/${createdCampaign!.id}/cancel`);
+    expect(canceled.status(), await canceled.text()).toBe(200);
     expectNoIssues(issues);
   });
 

@@ -2,7 +2,7 @@ import type { HTMLAttributes, ReactNode, TdHTMLAttributes, ThHTMLAttributes } fr
 import { cn } from "../../lib/cn";
 
 export function TableWrap({ className, ...rest }: HTMLAttributes<HTMLDivElement>) {
-  return <div className={cn("table-frame scroll-x w-full", className)} {...rest} />;
+  return <div className={cn("table-frame scroll-x relative w-full", className)} {...rest} />;
 }
 
 export function Table({ children, caption }: { children: ReactNode; caption?: string }) {

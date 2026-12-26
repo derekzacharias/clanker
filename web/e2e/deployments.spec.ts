@@ -78,9 +78,13 @@ test.describe("Deployments workspace", () => {
     const issues = trackIssues(page);
     await page.goto("/deployments");
     await expect(page.getByRole("heading", { level: 1, name: "Deployments" })).toBeVisible();
-    await expect(page.getByRole("tab", { name: /Active \(2\)/ })).toHaveAttribute("aria-selected", "true");
-    await expect(page.getByRole("tab", { name: /Scheduled \(1\)/ })).toBeVisible();
-    await expect(page.getByRole("tab", { name: /History \(29\)/ })).toBeVisible();
+    const counts = await apiGet<{ scope_counts: Record<string, number> }>(page, "/api/patch/campaigns?page_size=1");
+    const activeTab = page.getByRole("tab", { name: new RegExp(`Active \\(${counts.scope_counts.active}\\)`) });
+    const scheduledTab = page.getByRole("tab", { name: new RegExp(`Scheduled \\(${counts.scope_counts.scheduled}\\)`) });
+    const historyTab = page.getByRole("tab", { name: new RegExp(`History \\(${counts.scope_counts.history}\\)`) });
+    await expect(activeTab).toHaveAttribute("aria-selected", "true");
+    await expect(scheduledTab).toBeVisible();
+    await expect(historyTab).toBeVisible();
     const table = page.getByRole("table", { name: /Patch deployments/ });
     const activeRow = table.locator("tbody tr", { hasText: "Fixture active canary rollout" }).first();
     await expect(activeRow).toBeVisible();
@@ -97,7 +101,7 @@ test.describe("Deployments workspace", () => {
     await expect(table.locator("tbody tr", { hasText: "Fixture paused rollout" })).toBeVisible();
 
     // History page 2 exposes the older failure.
-    await page.getByRole("tab", { name: /History \(29\)/ }).click();
+    await historyTab.click();
     await expect(page).toHaveURL(/tab=history/);
     await expect(table.locator("tbody tr")).toHaveCount(25);
     await page.getByRole("button", { name: /Next/ }).click();
@@ -112,8 +116,8 @@ test.describe("Deployments workspace", () => {
 
     // Back preserves the history page/filter, then open active detail with grouped endpoints and immutable receipt link.
     await page.getByRole("button", { name: /Back to deployments/i }).click();
-    await expect(page.getByRole("tab", { name: /History \(29\)/ })).toHaveAttribute("aria-selected", "true");
-    await page.getByRole("tab", { name: /Active \(2\)/ }).click();
+    await expect(historyTab).toHaveAttribute("aria-selected", "true");
+    await activeTab.click();
     await table.locator("tbody tr", { hasText: "Fixture active canary rollout" }).first().getByRole("button", { name: "View" }).click();
     await expect(page.getByRole("heading", { name: "fixture-endpoint-000" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "fixture-endpoint-001" })).toBeVisible();
