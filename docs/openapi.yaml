@@ -776,6 +776,74 @@ paths:
       responses:
         "200": { description: "{policy_id, items, total}" }
         "404": { description: policy_not_found }
+  /api/patch/rollouts:
+    get:
+      summary: List frozen staged rollout ring runs with per-stage counts, criteria, holds and next action (read permission)
+      responses:
+        "200": { description: "{items: [RolloutRingView], total, generated_at}" }
+  /api/patch/rollouts/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Read frozen rollout ring run detail including per-update progress and campaign links (read permission)
+      responses:
+        "200": { description: RolloutRingView }
+        "404": { description: rollout_not_found }
+  /api/patch/rollouts/{id}/pause:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Pause future ring stage openings without interrupting in-flight native installers (administrator; audited)
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "404": { description: rollout_not_found }
+  /api/patch/rollouts/{id}/resume:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Resume paused rollout ring run with explicit admin reason and fresh policy authorization check (administrator; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { reason: { type: string } }
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "400": { description: reason_required }
+        "409": { description: "fresh_authorization_required or policy_expired" }
+  /api/patch/rollouts/{id}/updates/{catalogID}/pause:
+    post:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: catalogID, in: path, required: true, schema: { type: string } }
+      summary: Pause one update identity/revision in this and future ring stages (administrator; audited)
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties: { revision: { type: string }, reason: { type: string } }
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "404": { description: rollout_not_found or rollout_update_not_found }
+  /api/patch/rollouts/{id}/updates/{catalogID}/resume:
+    post:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: catalogID, in: path, required: true, schema: { type: string } }
+      summary: Resume one paused update in this and future ring stages with explicit admin reason and fresh policy authorization (administrator; audited)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [reason]
+              properties: { revision: { type: string }, reason: { type: string } }
+      responses:
+        "200": { description: Updated RolloutRingView }
+        "400": { description: reason_required }
+        "409": { description: "fresh_authorization_required or policy_expired" }
 components:
   schemas:
     PatchPolicyInput:
@@ -846,6 +914,21 @@ components:
         stop_on_failure: { type: boolean }
         reboot_policy: { type: string, enum: [manual, defer, automatic] }
         expires_at: { type: string, format: date-time }
+        rings:
+          type: array
+          minItems: 2
+          maxItems: 5
+          items:
+            type: object
+            required: [name, group_ids, min_verified, min_success_rate]
+            properties:
+              name: { type: string }
+              group_ids: { type: array, items: { type: string } }
+              wait_after_minutes: { type: integer, minimum: 0, maximum: 1440 }
+              min_verified: { type: integer, minimum: 1, maximum: 1000 }
+              min_success_rate: { type: number, minimum: 0.01, maximum: 1 }
+              require_no_failures: { type: boolean, default: true }
+              require_no_unknown: { type: boolean, default: true }
     Applicability:
       type: string
       enum: [confirmed_applicability, validated_behavior, probable, potential, needs_investigation, not_affected]

@@ -31,6 +31,7 @@ import { formatDate, pluralize, relativeTime } from "../lib/format";
 import { cn } from "../lib/cn";
 import { PageHeader } from "../components/PageHeader";
 import { GroupSelect } from "../components/GroupSelect";
+import { RolloutRingsPanel } from "../components/RolloutRingsPanel";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
@@ -1231,6 +1232,8 @@ export default function Deployments({ campaignId: routeCampaignId }: { campaignI
       </div>
 
       {actionError ? <Banner tone="danger" title="Deployment action failed">{actionError}</Banner> : null}
+
+      <RolloutRingsPanel canEdit={isAdmin} />
 
       <Card>
         <div className="space-y-3 border-b border-border p-4">

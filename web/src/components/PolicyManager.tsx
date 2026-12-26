@@ -363,6 +363,36 @@ function PolicyEditor({
         </section>
 
         <section className="space-y-3 rounded-md border border-border bg-surface-2 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h4 className="text-sm font-semibold">Staged rollout rings (pilot / early / broad)</h4>
+              <p className="text-xs text-muted">Ordered stages freeze group assignment at occurrence time; a duplicate endpoint belongs only to the earliest ring. Ring policies require automatic approval mode within server-verified lab scope and cannot be approved as manual drafts.</p>
+            </div>
+            {(config!.rings?.length ?? 0) === 0 ? (
+              <Button variant="secondary" size="sm" onClick={() => updateConfig({ rings: [
+                { name: "Pilot", group_ids: ["pilot"], wait_after_minutes: 0, min_verified: 2, min_success_rate: 1 },
+                { name: "Early", group_ids: ["early"], wait_after_minutes: 30, min_verified: 2, min_success_rate: 1 },
+                { name: "Broad", group_ids: ["broad"], wait_after_minutes: 60, min_verified: 2, min_success_rate: 1 },
+              ] })}><Plus className="h-3.5 w-3.5" aria-hidden="true" /> Add ring stages</Button>
+            ) : null}
+          </div>
+          {(config!.rings?.length ?? 0) > 0 ? (
+            <div className="space-y-2">
+              {config!.rings!.map((ring, idx) => (
+                <div key={`${ring.name}-${idx}`} className="grid gap-2 rounded border border-border bg-surface p-2 sm:grid-cols-5">
+                  <Field label={`Ring ${idx + 1} name`} htmlFor={`ring-name-${idx}`}><Input id={`ring-name-${idx}`} value={ring.name} onChange={(e) => updateConfig({ rings: config!.rings!.map((r, i) => i === idx ? { ...r, name: e.target.value } : r) })} /></Field>
+                  <Field label="Groups (comma)" htmlFor={`ring-groups-${idx}`}><Input id={`ring-groups-${idx}`} value={ring.group_ids.join(", ")} onChange={(e) => updateConfig({ rings: config!.rings!.map((r, i) => i === idx ? { ...r, group_ids: splitCsv(e.target.value) } : r) })} /></Field>
+                  <Field label="Min verified" htmlFor={`ring-min-${idx}`}><Input id={`ring-min-${idx}`} type="number" min={1} value={ring.min_verified} onChange={(e) => updateConfig({ rings: config!.rings!.map((r, i) => i === idx ? { ...r, min_verified: Number(e.target.value) || 1 } : r) })} /></Field>
+                  <Field label="Min success rate (0-1)" htmlFor={`ring-rate-${idx}`}><Input id={`ring-rate-${idx}`} type="number" min={0.01} max={1} step={0.01} value={ring.min_success_rate} onChange={(e) => updateConfig({ rings: config!.rings!.map((r, i) => i === idx ? { ...r, min_success_rate: Number(e.target.value) || 1 } : r) })} /></Field>
+                  <Field label="Wait after prior (min)" htmlFor={`ring-wait-${idx}`}><Input id={`ring-wait-${idx}`} type="number" min={0} max={1440} value={ring.wait_after_minutes} onChange={(e) => updateConfig({ rings: config!.rings!.map((r, i) => i === idx ? { ...r, wait_after_minutes: Number(e.target.value) || 0 } : r) })} /></Field>
+                </div>
+              ))}
+              <Button variant="ghost" size="sm" onClick={() => updateConfig({ rings: [] })}>Remove ring stages</Button>
+            </div>
+          ) : null}
+        </section>
+
+        <section className="space-y-3 rounded-md border border-border bg-surface-2 p-3">
           <h4 className="text-sm font-semibold">Local maintenance calendar</h4>
           <div className="grid gap-3 sm:grid-cols-3">
             <Field label="Frequency" htmlFor="policy-frequency">
@@ -568,11 +598,11 @@ function PolicyDetailModal({
             <div className="grid gap-3 text-xs sm:grid-cols-2">
               <div className="rounded-md border border-border p-3">
                 <p className="font-semibold">Scope and schedule</p>
-                <p className="mt-1 text-muted">Groups: {d.config.group_ids.join(", ")}{d.config.exclude_group_ids?.length ? ` (excluding ${d.config.exclude_group_ids.join(", ")})` : ""}</p>
+                <p className="mt-1 text-muted">Groups: {(d.config.group_ids ?? []).join(", ")}{d.config.exclude_group_ids?.length ? ` (excluding ${d.config.exclude_group_ids.join(", ")})` : ""}</p>
                 <p className="text-muted">Recurrence: {d.config.recurrence.frequency}{d.config.recurrence.interval && d.config.recurrence.interval > 1 ? ` every ${d.config.recurrence.interval}` : ""} at {d.config.recurrence.time_of_day} {d.config.recurrence.timezone}{d.config.recurrence.weekdays?.length ? ` on ${d.config.recurrence.weekdays.join(",")}` : ""}{d.config.recurrence.day_of_month ? ` day ${d.config.recurrence.day_of_month}` : ""}</p>
                 <p className="text-muted">Window: {d.config.maintenance_window_minutes}m · cutoff {d.config.missed_window_cutoff_minutes}m · retry {d.config.offline_retry_minutes}m / {d.config.offline_retry_attempts} attempts</p>
                 <p className="text-muted">Reboot: {d.config.reboot_policy} · concurrency {d.config.max_concurrency} · canary {d.config.canary_count} · stop on failure {d.config.stop_on_failure ? "yes" : "no"}</p>
-                <p className="text-muted">Targets: {d.config.supported_targets.join(", ")} · release delay {d.config.release_delay_hours}h</p>
+                <p className="text-muted">Targets: {(d.config.supported_targets ?? []).join(", ")} · release delay {d.config.release_delay_hours}h</p>
                 <p className="text-muted">Site calendar: {d.config.site_calendar || "not labelled"} · notifications {d.config.notifications?.join(", ") || "audit"}</p>
                 {d.config.blackouts?.length ? <p className="text-muted">Blackouts: {d.config.blackouts.map((b) => b.name).join(", ")}</p> : null}
               </div>
@@ -585,6 +615,13 @@ function PolicyDetailModal({
                 <p className="text-muted">Allowed dispositions: {(d.config.allowed_dispositions ?? []).join(", ") || "pending, approved"} (held/declined never auto-approved)</p>
               </div>
             </div>
+            {(d.config.rings?.length ?? 0) > 0 ? (
+              <div className="rounded-md border border-border p-3 text-xs">
+                <p className="font-semibold">Staged rollout rings</p>
+                <p className="mt-1 text-muted">{d.config.rings!.map((r) => `${r.name} [${r.group_ids.join(",")}] min verified ${r.min_verified}, rate ≥ ${(r.min_success_rate * 100).toFixed(0)}%, wait ${r.wait_after_minutes}m`).join(" → ")}</p>
+                <p className="mt-1 text-muted">Promotion is per update identity/revision and ring; pilot proof, waits, reconnects and holds appear in the Deployments rollout ring detail.</p>
+              </div>
+            ) : null}
             {(d.planned_occurrences?.length ?? 0) > 0 ? (
               <div>
                 <h4 className="mb-1 text-sm font-semibold">Next occurrence windows</h4>
@@ -765,7 +802,7 @@ export function PolicyManager({ canEdit }: { canEdit: boolean }) {
                       {p.auto_approval_ready === false ? <p className="mt-1 text-xs text-high">Auto gated: {p.auto_approval_missing_targets?.join(", ")}</p> : null}
                     </Td>
                     <Td>
-                      <p className="text-xs">Groups: {p.config.group_ids.length ? p.config.group_ids.join(", ") : "none"}</p>
+                      <p className="text-xs">Groups: {(p.config.group_ids ?? []).length ? (p.config.group_ids ?? []).join(", ") : "none"}</p>
                       <p className="text-xs text-muted">{p.config.recurrence.frequency} at {p.config.recurrence.time_of_day} {p.config.recurrence.timezone} · {p.config.maintenance_window_minutes}m window</p>
                       <p className="text-xs text-muted">{p.config.update.categories?.join(", ") || "any category"} · {p.config.approval_mode === "auto" ? "automatic (gated)" : "manual approval"} · reboot {p.config.reboot_policy}</p>
                     </Td>

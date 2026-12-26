@@ -37,6 +37,9 @@ const (
 	OccurrenceMissed         = "missed"
 	OccurrenceWaitingRetry   = "waiting_retry"
 	OccurrenceRetryScheduled = "retry_scheduled"
+	OccurrenceRingRunning    = "ring_running"
+	OccurrenceRingHeld       = "ring_held"
+	OccurrenceRingCompleted  = "ring_completed"
 )
 
 var (
@@ -91,27 +94,96 @@ type Blackout struct {
 	Timezone  string `json:"timezone,omitempty"`
 }
 
+type RingStage struct {
+	Name              string   `json:"name"`
+	GroupIDs          []string `json:"group_ids"`
+	WaitAfterMinutes  int      `json:"wait_after_minutes"`
+	MinVerified       int      `json:"min_verified"`
+	MinSuccessRate    float64  `json:"min_success_rate"`
+	RequireNoFailures *bool    `json:"require_no_failures,omitempty"`
+	RequireNoUnknown  *bool    `json:"require_no_unknown,omitempty"`
+}
+
+type RingCounts struct {
+	Verified      int `json:"verified"`
+	Failed        int `json:"failed"`
+	PendingReboot int `json:"pending_reboot"`
+	Noop          int `json:"noop"`
+	Inconclusive  int `json:"inconclusive"`
+	Offline       int `json:"offline"`
+	Unknown       int `json:"unknown"`
+	Denominator   int `json:"denominator"`
+}
+
+type RingUpdateStageState struct {
+	Stage        int        `json:"stage"`
+	Status       string     `json:"status"` // pending, running, promoted, held, paused, completed
+	CampaignID   string     `json:"campaign_id,omitempty"`
+	OperationIDs []string   `json:"operation_ids,omitempty"`
+	OpenedAt     *time.Time `json:"opened_at,omitempty"`
+	PromotedAt   *time.Time `json:"promoted_at,omitempty"`
+	WaitUntil    *time.Time `json:"wait_until,omitempty"`
+	HoldReasons  []string   `json:"hold_reasons,omitempty"`
+	Counts       RingCounts `json:"counts"`
+	SuccessRate  *float64   `json:"success_rate,omitempty"`
+	NextAction   string     `json:"next_action,omitempty"`
+}
+
+type RingUpdateState struct {
+	Key          string                 `json:"key"`
+	CatalogID    string                 `json:"catalog_id"`
+	Revision     string                 `json:"revision"`
+	UpdateID     string                 `json:"update_id"`
+	CurrentStage int                    `json:"current_stage"`
+	Completed    bool                   `json:"completed"`
+	Paused       bool                   `json:"paused"`
+	PauseReason  string                 `json:"pause_reason,omitempty"`
+	PausedBy     string                 `json:"paused_by,omitempty"`
+	PausedAt     *time.Time             `json:"paused_at,omitempty"`
+	ResumedBy    string                 `json:"resumed_by,omitempty"`
+	ResumedAt    *time.Time             `json:"resumed_at,omitempty"`
+	States       []RingUpdateStageState `json:"states"`
+	HoldReasons  []string               `json:"hold_reasons,omitempty"`
+}
+
+type RolloutRingState struct {
+	FrozenAt           time.Time                   `json:"frozen_at"`
+	ManifestID         string                      `json:"manifest_id"`
+	ManifestDigest     string                      `json:"manifest_digest"`
+	Paused             bool                        `json:"paused"`
+	PauseReason        string                      `json:"pause_reason,omitempty"`
+	PausedBy           string                      `json:"paused_by,omitempty"`
+	PausedAt           *time.Time                  `json:"paused_at,omitempty"`
+	ResumedBy          string                      `json:"resumed_by,omitempty"`
+	ResumedAt          *time.Time                  `json:"resumed_at,omitempty"`
+	Rings              []RingStage                 `json:"rings"`
+	Assignments        map[string]int              `json:"assignments"`
+	Updates            map[string]*RingUpdateState `json:"updates"`
+	AssignmentsByStage []int                       `json:"assignments_by_stage"`
+}
+
 type Config struct {
-	GroupIDs                  []string   `json:"group_ids"`
-	ExcludeGroupIDs           []string   `json:"exclude_group_ids,omitempty"`
-	Update                    UpdateRule `json:"update"`
-	ReleaseDelayHours         int        `json:"release_delay_hours"`
-	AllowedDispositions       []string   `json:"allowed_dispositions,omitempty"`
-	SupportedTargets          []string   `json:"supported_targets"`
-	ApprovalMode              string     `json:"approval_mode"`
-	Recurrence                Recurrence `json:"recurrence"`
-	Blackouts                 []Blackout `json:"blackouts,omitempty"`
-	SiteCalendar              string     `json:"site_calendar,omitempty"`
-	Notifications             []string   `json:"notifications,omitempty"`
-	MaintenanceWindowMinutes  int        `json:"maintenance_window_minutes"`
-	MissedWindowCutoffMinutes int        `json:"missed_window_cutoff_minutes"`
-	OfflineRetryMinutes       int        `json:"offline_retry_minutes"`
-	OfflineRetryAttempts      int        `json:"offline_retry_attempts"`
-	MaxConcurrency            int        `json:"max_concurrency"`
-	CanaryCount               int        `json:"canary_count"`
-	StopOnFailure             bool       `json:"stop_on_failure"`
-	RebootPolicy              string     `json:"reboot_policy"`
-	ExpiresAt                 *time.Time `json:"expires_at,omitempty"`
+	GroupIDs                  []string    `json:"group_ids"`
+	ExcludeGroupIDs           []string    `json:"exclude_group_ids,omitempty"`
+	Update                    UpdateRule  `json:"update"`
+	ReleaseDelayHours         int         `json:"release_delay_hours"`
+	AllowedDispositions       []string    `json:"allowed_dispositions,omitempty"`
+	SupportedTargets          []string    `json:"supported_targets"`
+	ApprovalMode              string      `json:"approval_mode"`
+	Recurrence                Recurrence  `json:"recurrence"`
+	Blackouts                 []Blackout  `json:"blackouts,omitempty"`
+	SiteCalendar              string      `json:"site_calendar,omitempty"`
+	Notifications             []string    `json:"notifications,omitempty"`
+	MaintenanceWindowMinutes  int         `json:"maintenance_window_minutes"`
+	MissedWindowCutoffMinutes int         `json:"missed_window_cutoff_minutes"`
+	OfflineRetryMinutes       int         `json:"offline_retry_minutes"`
+	OfflineRetryAttempts      int         `json:"offline_retry_attempts"`
+	MaxConcurrency            int         `json:"max_concurrency"`
+	CanaryCount               int         `json:"canary_count"`
+	StopOnFailure             bool        `json:"stop_on_failure"`
+	RebootPolicy              string      `json:"reboot_policy"`
+	ExpiresAt                 *time.Time  `json:"expires_at,omitempty"`
+	Rings                     []RingStage `json:"rings,omitempty"`
 }
 
 func (c Config) MarshalJSON() ([]byte, error) {
@@ -166,7 +238,51 @@ func validWeekdaySet(days []int) error {
 func ValidateConfig(cfg Config) (Config, error) {
 	cfg.GroupIDs = normalizeFolderList(cfg.GroupIDs)
 	cfg.ExcludeGroupIDs = normalizeFolderList(cfg.ExcludeGroupIDs)
-	if len(cfg.GroupIDs) == 0 {
+	if len(cfg.Rings) > 0 {
+		cfg.GroupIDs = []string{}
+		if len(cfg.Rings) < 2 || len(cfg.Rings) > 5 {
+			return Config{}, fmt.Errorf("%w: staged rings require between 2 and 5 ordered stages", ErrInvalidPolicy)
+		}
+		names := map[string]bool{}
+		for i := range cfg.Rings {
+			r := &cfg.Rings[i]
+			r.Name = strings.TrimSpace(r.Name)
+			if r.Name == "" || len(r.Name) > 60 || names[strings.ToLower(r.Name)] {
+				return Config{}, fmt.Errorf("%w: ring %d needs a unique readable name", ErrInvalidPolicy, i+1)
+			}
+			names[strings.ToLower(r.Name)] = true
+			r.GroupIDs = normalizeFolderList(r.GroupIDs)
+			if len(r.GroupIDs) == 0 {
+				return Config{}, fmt.Errorf("%w: ring %q requires at least one endpoint group", ErrInvalidPolicy, r.Name)
+			}
+			if r.WaitAfterMinutes < 0 {
+				r.WaitAfterMinutes = 0
+			}
+			if r.WaitAfterMinutes > 1440 {
+				return Config{}, fmt.Errorf("%w: ring %q wait_after_minutes must be 0..1440", ErrInvalidPolicy, r.Name)
+			}
+			if r.MinVerified < 1 || r.MinVerified > 1000 {
+				return Config{}, fmt.Errorf("%w: ring %q min_verified must be between 1 and 1000", ErrInvalidPolicy, r.Name)
+			}
+			if r.MinSuccessRate == 0 {
+				r.MinSuccessRate = 1
+			}
+			if r.MinSuccessRate < 0.01 || r.MinSuccessRate > 1 {
+				return Config{}, fmt.Errorf("%w: ring %q min_success_rate must be between 0.01 and 1", ErrInvalidPolicy, r.Name)
+			}
+			if r.RequireNoFailures == nil {
+				v := true
+				r.RequireNoFailures = &v
+			}
+			if r.RequireNoUnknown == nil {
+				v := true
+				r.RequireNoUnknown = &v
+			}
+			if i == 0 && r.WaitAfterMinutes != 0 {
+				return Config{}, fmt.Errorf("%w: first ring wait_after_minutes must be 0", ErrInvalidPolicy)
+			}
+		}
+	} else if len(cfg.GroupIDs) == 0 {
 		return Config{}, fmt.Errorf("%w: policy scope requires at least one endpoint group (use builtin all explicitly for the whole fleet)", ErrInvalidPolicy)
 	}
 	if cfg.Update.Categories == nil {
@@ -450,9 +566,20 @@ func Templates() []Template {
 		Recurrence:               Recurrence{Frequency: FreqMonthly, DayOfMonth: 1, TimeOfDay: "02:00", Timezone: "UTC", Interval: 1},
 		MaintenanceWindowMinutes: 120, MissedWindowCutoffMinutes: 30, MaxConcurrency: 1, CanaryCount: 1, SiteCalendar: "site-default",
 	})
+	staged := manual(Config{
+		Update:                   UpdateRule{Categories: []string{"os"}, Severities: []string{"critical", "high"}, RequireSecurityOrCVE: true},
+		Recurrence:               Recurrence{Frequency: FreqDaily, TimeOfDay: "02:00", Timezone: "UTC", Interval: 1},
+		MaintenanceWindowMinutes: 120, MissedWindowCutoffMinutes: 15, MaxConcurrency: 1, CanaryCount: 1, SiteCalendar: "site-default",
+		Rings: []RingStage{
+			{Name: "Pilot", GroupIDs: []string{"pilot"}, WaitAfterMinutes: 0, MinVerified: 2, MinSuccessRate: 1},
+			{Name: "Early", GroupIDs: []string{"early"}, WaitAfterMinutes: 30, MinVerified: 2, MinSuccessRate: 1},
+			{Name: "Broad", GroupIDs: []string{"broad"}, WaitAfterMinutes: 60, MinVerified: 2, MinSuccessRate: 1},
+		},
+	})
 	return []Template{
 		{Key: "critical-security", Name: "Critical security", Description: "Daily critical/high security update review; manual approval, manual reboot.", Config: critical},
 		{Key: "weekly-workstations", Name: "Weekly workstations", Description: "Weekly workstation review window; manual approval, manual reboot.", Config: weekly},
 		{Key: "monthly-servers", Name: "Monthly servers", Description: "Monthly server maintenance review window; manual approval, manual reboot.", Config: monthly},
+		{Key: "staged-rollout", Name: "Staged rollout rings (pilot / early / broad)", Description: "Draft-only ordered Pilot/Early/Broad ring configuration. Replace placeholder groups with real endpoint groups and switch approval mode to automatic after verified lab scope is recorded; never activates automatically.", Config: staged},
 	}
 }

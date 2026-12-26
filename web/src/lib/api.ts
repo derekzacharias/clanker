@@ -2247,6 +2247,16 @@ export const api = {
     request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}/archive`, { method: "POST", body: "{}" }),
   policyOccurrences: (id: string) =>
     request<{ policy_id: string; items: PatchPolicyOccurrence[]; total: number }>(`/api/policies/${encodeURIComponent(id)}/occurrences`),
+  patchRollouts: () => request<{ items: PatchRolloutView[]; total: number; generated_at: string }>("/api/patch/rollouts"),
+  patchRollout: (id: string) => request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}`),
+  pausePatchRollout: (id: string, reason: string) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/pause`, { method: "POST", body: JSON.stringify({ reason }) }),
+  resumePatchRollout: (id: string, reason: string) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/resume`, { method: "POST", body: JSON.stringify({ reason }) }),
+  pausePatchRolloutUpdate: (id: string, catalogID: string, body: { revision: string; reason: string }) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/updates/${encodeURIComponent(catalogID)}/pause`, { method: "POST", body: JSON.stringify(body) }),
+  resumePatchRolloutUpdate: (id: string, catalogID: string, body: { revision: string; reason: string }) =>
+    request<PatchRolloutView>(`/api/patch/rollouts/${encodeURIComponent(id)}/updates/${encodeURIComponent(catalogID)}/resume`, { method: "POST", body: JSON.stringify(body) }),
   savePatchPolicy: (policy: PatchPolicy) =>
     request<{ policy: PatchPolicy }>("/api/patch/policy", { method: "PUT", body: JSON.stringify(policy) }),
   patchOperations: (params?: { asset?: string; campaign_id?: string; agent_id?: string; status?: string; q?: string; limit?: number; cursor?: string }) =>
@@ -3582,6 +3592,94 @@ export interface PatchPolicyConfig {
   stop_on_failure: boolean;
   reboot_policy: string;
   expires_at?: string;
+  rings?: PatchPolicyRingStage[];
+}
+
+export interface PatchPolicyRingStage {
+  name: string;
+  group_ids: string[];
+  wait_after_minutes: number;
+  min_verified: number;
+  min_success_rate: number;
+  require_no_failures?: boolean;
+  require_no_unknown?: boolean;
+}
+
+export interface PatchRolloutCounts {
+  verified: number; failed: number; pending_reboot: number; noop: number; inconclusive: number;
+  offline: number; unknown: number; denominator: number;
+}
+
+export interface PatchRolloutUpdateStage {
+  stage: number;
+  status: string;
+  campaign_id?: string;
+  operation_ids?: string[];
+  opened_at?: string;
+  promoted_at?: string;
+  wait_until?: string;
+  hold_reasons?: string[];
+  counts: PatchRolloutCounts;
+  success_rate?: number;
+  next_action?: string;
+}
+
+export interface PatchRolloutUpdate {
+  key: string;
+  catalog_id: string;
+  revision: string;
+  update_id: string;
+  current_stage: number;
+  completed: boolean;
+  paused: boolean;
+  pause_reason?: string;
+  paused_by?: string;
+  paused_at?: string;
+  resumed_by?: string;
+  resumed_at?: string;
+  states: PatchRolloutUpdateStage[];
+  hold_reasons?: string[];
+}
+
+export interface PatchRolloutStage {
+  stage: number;
+  name: string;
+  group_ids: string[];
+  assigned_endpoints: number;
+  update_count: number;
+  status: string;
+  campaign_ids?: string[];
+  criteria: PatchPolicyRingStage;
+  wait_until?: string;
+  hold_reasons?: string[];
+  next_action: string;
+  counts: PatchRolloutCounts;
+  success_rate?: number;
+}
+
+export interface PatchRolloutView {
+  id: string;
+  policy_id: string;
+  policy_name: string;
+  policy_revision: number;
+  approved_revision: number;
+  state: string;
+  reason?: string;
+  occurrence_at: string;
+  window_start: string;
+  window_end: string;
+  manifest_id: string;
+  manifest_digest: string;
+  frozen_at: string;
+  paused: boolean;
+  pause_reason?: string;
+  paused_by?: string;
+  paused_at?: string;
+  stages: PatchRolloutStage[];
+  updates: PatchRolloutUpdate[];
+  next_action: string;
+  selected_endpoints: number;
+  selected_updates: number;
 }
 
 export interface PatchPolicyTemplate {

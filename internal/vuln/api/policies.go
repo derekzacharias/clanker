@@ -421,6 +421,12 @@ func (s *Server) handlePolicyApprove(w http.ResponseWriter, r *http.Request) {
 		writePolicyError(w, patchpolicies.ErrExpired)
 		return
 	}
+	if len(p.Config.Rings) > 0 && p.Config.ApprovalMode != patchpolicies.ApprovalAuto {
+		writeJSON(w, http.StatusConflict, map[string]any{
+			"error": "staged rollout rings require automatic approval mode within server-verified lab scope; keep the policy as a draft or configure explicit ring policy approval", "code": "ring_requires_auto", "policy_id": p.ID, "approved": false,
+		})
+		return
+	}
 	autoReady, missing, blocker := s.policyAutoGate(p.Config)
 	if !autoReady {
 		writeJSON(w, http.StatusConflict, map[string]any{
@@ -801,8 +807,22 @@ func (s *Server) queuePolicyManifest(ctx context.Context, p patchpolicies.Policy
 
 func policyRequestForOccurrence(p patchpolicies.Policy, selectedIDs []string, occAt, windowStart, windowEnd time.Time) DeploymentPreviewRequest {
 	name := p.Name + " · " + occAt.UTC().Format("2006-01-02 15:04 UTC")
+	groups := append([]string(nil), p.Config.GroupIDs...)
+	if len(p.Config.Rings) > 0 {
+		seen := map[string]bool{}
+		groups = nil
+		for _, ring := range p.Config.Rings {
+			for _, g := range ring.GroupIDs {
+				if !seen[g] {
+					seen[g] = true
+					groups = append(groups, g)
+				}
+			}
+		}
+		sort.Strings(groups)
+	}
 	return DeploymentPreviewRequest{
-		UpdateIDs: selectedIDs, GroupIDs: append([]string(nil), p.Config.GroupIDs...),
+		UpdateIDs: selectedIDs, GroupIDs: groups,
 		ExcludeGroupIDs: append([]string(nil), p.Config.ExcludeGroupIDs...),
 		WindowStart:     windowStart.UTC().Format(time.RFC3339), WindowEnd: windowEnd.UTC().Format(time.RFC3339),
 		ScheduledFor: occAt.UTC().Format(time.RFC3339), RebootPolicy: p.Config.RebootPolicy,
@@ -960,6 +980,45 @@ func (s *Server) executePolicyOccurrence(ctx context.Context, p patchpolicies.Po
 		}
 	}
 	sort.Strings(offlineEndpointIDs)
+
+	// Staged rollout rings freeze endpoint/update assignment and open only the
+	// first ring; later stages are promoted by the rollout evaluator.
+	if len(p.Config.Rings) > 0 {
+		if p.Config.ApprovalMode != patchpolicies.ApprovalAuto {
+			return finish(patchpolicies.OccurrenceBlocked, "ring_requires_auto_policy", []string{"ring_requires_auto_policy"}, "patch.policy_occurrence_blocked", "staged rings require automatic policy approval within verified scope")
+		}
+		hard := []string{}
+		for _, b := range blockers {
+			if b == "no_eligible_targets" && len(offlineEndpointIDs) > 0 {
+				continue
+			}
+			hard = append(hard, b)
+		}
+		if len(hard) > 0 {
+			return finish(patchpolicies.OccurrenceBlocked, hard[0], hard, "patch.policy_occurrence_blocked", "automatic ring policy constrained by blockers")
+		}
+		ringState, ringBlockers, rerr := s.buildRolloutRingState(ctx, p, manifest, now)
+		if rerr != nil {
+			return finish(patchpolicies.OccurrenceBlocked, "ring_assignment_error", []string{"ring_assignment_error", rerr.Error()}, "patch.policy_occurrence_blocked", rerr.Error())
+		}
+		if len(ringBlockers) > 0 {
+			return finish(patchpolicies.OccurrenceBlocked, ringBlockers[0], ringBlockers, "patch.policy_occurrence_blocked", "rollout ring configuration/capacity validation failed")
+		}
+		manifestJSON, merr := json.Marshal(manifest)
+		reqJSON, rerr2 := json.Marshal(request)
+		if merr != nil || rerr2 != nil {
+			return finish(patchpolicies.OccurrenceBlocked, "preview_error", []string{"preview_error"}, "patch.policy_occurrence_blocked", "could not encode preview manifest")
+		}
+		previewRec.ManifestJSON = string(manifestJSON)
+		previewRec.RequestJSON = string(reqJSON)
+		if serr := s.patchops.SaveDeploymentPreview(ctx, *previewRec); serr != nil {
+			return finish(patchpolicies.OccurrenceBlocked, "preview_store_error", []string{"preview_store_error"}, "patch.policy_occurrence_blocked", serr.Error())
+		}
+		occ.PreviewID = manifest.ID
+		occ.RingState = ringState
+		return finish(patchpolicies.OccurrenceRingRunning, "ring_run_started", nil, "patch.policy_occurrence_ring_started",
+			fmt.Sprintf("manifest=%s digest=%s rings=%d updates=%d", manifest.ID, manifest.Digest, len(p.Config.Rings), len(ringState.Updates)))
+	}
 
 	// Manual approval mode creates a reviewable frozen preview only; nothing queues.
 	if p.Config.ApprovalMode == patchpolicies.ApprovalManual {
@@ -1165,6 +1224,9 @@ func (s *Server) evaluatePatchPolicies(ctx context.Context, now time.Time) error
 		if serr := s.patchPolicies.SetLastEvaluated(ctx, p.ID, now); serr != nil {
 			recordErr(serr)
 		}
+	}
+	if rerr := s.evaluateRolloutRings(ctx, now); rerr != nil {
+		recordErr(rerr)
 	}
 	return firstErr
 }

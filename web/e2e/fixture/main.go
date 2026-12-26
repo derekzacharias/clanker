@@ -895,6 +895,83 @@ func seedFixturePolicies(ctx context.Context, store *intel.Store) error {
 	if _, _, err := st.CreateOccurrence(ctx, occ, now.Add(-23*time.Hour)); err != nil {
 		return err
 	}
+	// Seed a staged rollout ring run with a held pilot stage for Deployments UI.
+	staged := tplByKey["staged-rollout"].Config
+	staged.ApprovalMode = patchpolicies.ApprovalAuto
+	staged.Rings = []patchpolicies.RingStage{
+		{Name: "Pilot", GroupIDs: []string{"all"}, WaitAfterMinutes: 0, MinVerified: 2, MinSuccessRate: 1},
+		{Name: "Early", GroupIDs: []string{"all"}, WaitAfterMinutes: 30, MinVerified: 2, MinSuccessRate: 1},
+		{Name: "Broad", GroupIDs: []string{"all"}, WaitAfterMinutes: 60, MinVerified: 2, MinSuccessRate: 1},
+	}
+	if _, err := st.Create(ctx, patchpolicies.PolicyInput{
+		Name: "Staged Rollout Rings", Description: "Seeded staged rollout run with held pilot verification",
+		TemplateKey: "staged-rollout", Config: staged, Actor: "admin",
+	}, now.Add(-40*time.Hour)); err != nil {
+		return err
+	}
+	policies, _ = st.List(ctx, true)
+	var ringPolicy patchpolicies.Policy
+	for _, p := range policies {
+		if p.Name == "Staged Rollout Rings" {
+			ringPolicy = p
+		}
+	}
+	if ringPolicy.ID == "" {
+		return fmt.Errorf("seeded ring policy missing")
+	}
+	if _, err := st.Approve(ctx, ringPolicy.ID, "admin", nil, now.Add(-39*time.Hour)); err != nil {
+		return err
+	}
+	ringOccAt := now.Add(-2 * time.Hour).Truncate(time.Hour)
+	rStart, rEnd := patchpolicies.OccurrenceWindow(ringPolicy.Config, ringOccAt)
+	ringStates := make([]patchpolicies.RingUpdateStageState, 3)
+	for i := range ringStates {
+		ringStates[i] = patchpolicies.RingUpdateStageState{Stage: i, Status: "pending"}
+	}
+	ringStates[0] = patchpolicies.RingUpdateStageState{
+		Stage: 0, Status: "held", CampaignID: "CAMP-FIXTURE-ACTIVE", OpenedAt: &ringOccAt,
+		HoldReasons: []string{"insufficient_verified", "success_rate_below_minimum", "unknown_present"},
+		NextAction:  "hold: insufficient_verified, success_rate_below_minimum, unknown_present",
+		Counts:      patchpolicies.RingCounts{Verified: 1, Unknown: 1, Denominator: 2},
+	}
+	half := 0.5
+	ringStates[0].SuccessRate = &half
+	ringUpdates := map[string]*patchpolicies.RingUpdateState{
+		"UPD-FIXTURE-RING|2.0-1": {
+			Key: "UPD-FIXTURE-RING|2.0-1", CatalogID: "UPD-FIXTURE-RING", Revision: "2.0-1", UpdateID: "fixture-ring-pkg",
+			CurrentStage: 0, States: ringStates,
+		},
+	}
+	ringState := &patchpolicies.RolloutRingState{
+		FrozenAt: ringOccAt.Add(time.Minute), ManifestID: "PVW-FIXTURE-RING-01",
+		ManifestDigest: "sha256:5a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef",
+		Rings:          staged.Rings,
+		Assignments:    map[string]int{"agt-fixture0000": 0, "agt-fixture0001": 0, "agt-fixture0002": 1, "agt-fixture0003": 2},
+		Updates:        ringUpdates, AssignmentsByStage: []int{2, 1, 1},
+	}
+	ringOcc := patchpolicies.Occurrence{
+		PolicyID: ringPolicy.ID, PolicyName: ringPolicy.Name, PolicyRevision: 1, ApprovedRevision: 1,
+		OccurrenceAt: ringOccAt, Attempt: 0, State: patchpolicies.OccurrenceRingRunning, Reason: "ring_active",
+		WindowStart: rStart, WindowEnd: rEnd, ManifestID: "PVW-FIXTURE-RING-01",
+		ManifestDigest:      "sha256:5a1b2c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef",
+		SelectedUpdateIDs:   []string{"UPD-FIXTURE-RING"},
+		SelectedEndpointIDs: []string{"AGT-FIXTURE0000", "AGT-FIXTURE0001", "AGT-FIXTURE0002", "AGT-FIXTURE0003"},
+		RingState:           ringState,
+	}
+	if _, _, err := st.CreateOccurrence(ctx, ringOcc, ringOccAt.Add(time.Minute)); err != nil {
+		return err
+	}
+	if pst, perr := patchops.New(store.DB()); perr == nil {
+		manifestJSON := fmt.Sprintf(`{"version":1,"id":"%s","digest":"%s","created_at":%q,"expires_at":%q,"requester":"admin","requester_role":"admin","scope":{},"schedule":{},"selected_updates":[],"selected_endpoints":[],"targets":[],"exclusions":[],"canaries":{},"batches":[],"summary":{},"notice":"fixture read-only manifest"}`,
+			ringOcc.ManifestID, ringOcc.ManifestDigest, ringOccAt.UTC().Format(time.RFC3339), rEnd.UTC().Format(time.RFC3339))
+		if err := pst.SaveDeploymentPreview(ctx, patchops.DeploymentPreviewRecord{
+			ID: ringOcc.ManifestID, Digest: ringOcc.ManifestDigest, ManifestJSON: manifestJSON, RequestJSON: "{}",
+			Requester: "admin", RequesterRole: "admin", CreatedAt: ringOccAt, ExpiresAt: rEnd,
+			State: patchops.PreviewStateReady, UpdatedAt: ringOccAt,
+		}); err != nil {
+			return err
+		}
+	}
 	draft := tplByKey["critical-security"]
 	if _, err := st.Create(ctx, patchpolicies.PolicyInput{
 		Name: "Critical Security Draft", Description: "Seeded draft template; nothing dispatches until approved",

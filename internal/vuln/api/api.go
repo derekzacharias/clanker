@@ -572,6 +572,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/policies/{id}/resume", s.handlePolicyResume)
 	s.mux.HandleFunc("POST /api/policies/{id}/archive", s.handlePolicyArchive)
 	s.mux.HandleFunc("GET /api/policies/{id}/occurrences", s.handlePolicyOccurrences)
+	s.mux.HandleFunc("GET /api/patch/rollouts", s.handleListRollouts)
+	s.mux.HandleFunc("GET /api/patch/rollouts/{id}", s.handleGetRollout)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/pause", s.handlePauseRollout)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/resume", s.handleResumeRollout)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/updates/{catalogID}/pause", s.handlePauseRolloutUpdate)
+	s.mux.HandleFunc("POST /api/patch/rollouts/{id}/updates/{catalogID}/resume", s.handleResumeRolloutUpdate)
 	// Immutable read-only deployment previews and independent manifest confirmation.
 	s.mux.HandleFunc("POST /api/patch/deployments/preview", s.handleDeploymentPreviewCreate)
 	s.mux.HandleFunc("GET /api/patch/deployments/previews/{id}", s.handleDeploymentPreviewGet)

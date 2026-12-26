@@ -63,30 +63,31 @@ type Revision struct {
 }
 
 type Occurrence struct {
-	ID                  string         `json:"id"`
-	PolicyID            string         `json:"policy_id"`
-	PolicyName          string         `json:"policy_name,omitempty"`
-	PolicyRevision      int            `json:"policy_revision"`
-	ApprovedRevision    int            `json:"approved_revision"`
-	OccurrenceAt        time.Time      `json:"occurrence_at"`
-	Attempt             int            `json:"attempt"`
-	State               string         `json:"state"`
-	Reason              string         `json:"reason,omitempty"`
-	Blockers            []string       `json:"blockers,omitempty"`
-	WindowStart         time.Time      `json:"window_start"`
-	WindowEnd           time.Time      `json:"window_end"`
-	ManifestID          string         `json:"manifest_id,omitempty"`
-	ManifestDigest      string         `json:"manifest_digest,omitempty"`
-	PreviewID           string         `json:"preview_id,omitempty"`
-	CampaignID          string         `json:"campaign_id,omitempty"`
-	OperationIDs        []string       `json:"operation_ids,omitempty"`
-	SelectedUpdateIDs   []string       `json:"selected_update_ids,omitempty"`
-	SelectedEndpointIDs []string       `json:"selected_endpoint_ids,omitempty"`
-	ExclusionsByReason  map[string]int `json:"exclusions_by_reason,omitempty"`
-	RetryUntil          *time.Time     `json:"retry_until,omitempty"`
-	RetryEndpointIDs    []string       `json:"retry_endpoint_ids,omitempty"`
-	CreatedAt           time.Time      `json:"created_at"`
-	UpdatedAt           time.Time      `json:"updated_at"`
+	ID                  string            `json:"id"`
+	PolicyID            string            `json:"policy_id"`
+	PolicyName          string            `json:"policy_name,omitempty"`
+	PolicyRevision      int               `json:"policy_revision"`
+	ApprovedRevision    int               `json:"approved_revision"`
+	OccurrenceAt        time.Time         `json:"occurrence_at"`
+	Attempt             int               `json:"attempt"`
+	State               string            `json:"state"`
+	Reason              string            `json:"reason,omitempty"`
+	Blockers            []string          `json:"blockers,omitempty"`
+	WindowStart         time.Time         `json:"window_start"`
+	WindowEnd           time.Time         `json:"window_end"`
+	ManifestID          string            `json:"manifest_id,omitempty"`
+	ManifestDigest      string            `json:"manifest_digest,omitempty"`
+	PreviewID           string            `json:"preview_id,omitempty"`
+	CampaignID          string            `json:"campaign_id,omitempty"`
+	OperationIDs        []string          `json:"operation_ids,omitempty"`
+	SelectedUpdateIDs   []string          `json:"selected_update_ids,omitempty"`
+	SelectedEndpointIDs []string          `json:"selected_endpoint_ids,omitempty"`
+	ExclusionsByReason  map[string]int    `json:"exclusions_by_reason,omitempty"`
+	RetryUntil          *time.Time        `json:"retry_until,omitempty"`
+	RetryEndpointIDs    []string          `json:"retry_endpoint_ids,omitempty"`
+	RingState           *RolloutRingState `json:"ring_state,omitempty"`
+	CreatedAt           time.Time         `json:"created_at"`
+	UpdatedAt           time.Time         `json:"updated_at"`
 }
 
 type Store struct {
@@ -154,6 +155,7 @@ func New(db *sql.DB) (*Store, error) {
 			exclusions_json TEXT NOT NULL DEFAULT '{}',
 			retry_until TEXT,
 			retry_endpoint_ids_json TEXT NOT NULL DEFAULT '[]',
+			ring_state_json TEXT NOT NULL DEFAULT '',
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			UNIQUE(policy_id, occurrence_at, attempt)
@@ -165,6 +167,9 @@ func New(db *sql.DB) (*Store, error) {
 		if _, err := db.Exec(stmt); err != nil {
 			return nil, err
 		}
+	}
+	if _, err := db.Exec(`ALTER TABLE patch_policy_occurrences ADD COLUMN ring_state_json TEXT NOT NULL DEFAULT ''`); err != nil && !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
+		return nil, err
 	}
 	return &Store{db: db}, nil
 }
@@ -604,7 +609,7 @@ func (s *Store) SetLastEvaluated(ctx context.Context, id string, now time.Time) 
 
 const occurrenceColumns = `id, policy_id, policy_name, policy_revision, approved_revision, occurrence_at, attempt, state, reason,
 	blockers_json, window_start, window_end, manifest_id, manifest_digest, preview_id, campaign_id,
-	operation_ids_json, selected_update_ids_json, selected_endpoint_ids_json, exclusions_json, retry_until, retry_endpoint_ids_json, created_at, updated_at`
+	operation_ids_json, selected_update_ids_json, selected_endpoint_ids_json, exclusions_json, retry_until, retry_endpoint_ids_json, ring_state_json, created_at, updated_at`
 
 func marshalList(v []string) string {
 	if v == nil {
@@ -625,11 +630,11 @@ func marshalMap(m map[string]int) string {
 func scanOccurrence(scanner interface{ Scan(...any) error }) (Occurrence, error) {
 	var o Occurrence
 	var occAt, winStart, winEnd, createdRaw, updatedRaw string
-	var blockersRaw, opsRaw, updatesRaw, endpointsRaw, excRaw, retryEndpointsRaw string
+	var blockersRaw, opsRaw, updatesRaw, endpointsRaw, excRaw, retryEndpointsRaw, ringRaw string
 	var retryRaw sql.NullString
 	if err := scanner.Scan(&o.ID, &o.PolicyID, &o.PolicyName, &o.PolicyRevision, &o.ApprovedRevision,
 		&occAt, &o.Attempt, &o.State, &o.Reason, &blockersRaw, &winStart, &winEnd, &o.ManifestID, &o.ManifestDigest,
-		&o.PreviewID, &o.CampaignID, &opsRaw, &updatesRaw, &endpointsRaw, &excRaw, &retryRaw, &retryEndpointsRaw, &createdRaw, &updatedRaw); err != nil {
+		&o.PreviewID, &o.CampaignID, &opsRaw, &updatesRaw, &endpointsRaw, &excRaw, &retryRaw, &retryEndpointsRaw, &ringRaw, &createdRaw, &updatedRaw); err != nil {
 		return Occurrence{}, err
 	}
 	o.OccurrenceAt = parseTime(occAt)
@@ -644,6 +649,12 @@ func scanOccurrence(scanner interface{ Scan(...any) error }) (Occurrence, error)
 	_ = json.Unmarshal([]byte(endpointsRaw), &o.SelectedEndpointIDs)
 	_ = json.Unmarshal([]byte(excRaw), &o.ExclusionsByReason)
 	_ = json.Unmarshal([]byte(retryEndpointsRaw), &o.RetryEndpointIDs)
+	if strings.TrimSpace(ringRaw) != "" {
+		var rs RolloutRingState
+		if err := json.Unmarshal([]byte(ringRaw), &rs); err == nil {
+			o.RingState = &rs
+		}
+	}
 	if o.Blockers == nil {
 		o.Blockers = []string{}
 	}
@@ -689,13 +700,13 @@ func (s *Store) CreateOccurrence(ctx context.Context, o Occurrence, now time.Tim
 	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO patch_policy_occurrences
 		(id, policy_id, policy_name, policy_revision, approved_revision, occurrence_at, attempt, state, reason,
 		 blockers_json, window_start, window_end, manifest_id, manifest_digest, preview_id, campaign_id,
-		 operation_ids_json, selected_update_ids_json, selected_endpoint_ids_json, exclusions_json, retry_until, retry_endpoint_ids_json, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		 operation_ids_json, selected_update_ids_json, selected_endpoint_ids_json, exclusions_json, retry_until, retry_endpoint_ids_json, ring_state_json, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		o.ID, o.PolicyID, o.PolicyName, o.PolicyRevision, o.ApprovedRevision, occAt, o.Attempt, o.State, o.Reason,
 		marshalList(o.Blockers), o.WindowStart.UTC().Format(time.RFC3339Nano), o.WindowEnd.UTC().Format(time.RFC3339Nano),
 		o.ManifestID, o.ManifestDigest, o.PreviewID, o.CampaignID, marshalList(o.OperationIDs),
 		marshalList(o.SelectedUpdateIDs), marshalList(o.SelectedEndpointIDs), marshalMap(o.ExclusionsByReason),
-		retry, marshalList(o.RetryEndpointIDs), o.CreatedAt.UTC().Format(time.RFC3339Nano), o.UpdatedAt.UTC().Format(time.RFC3339Nano))
+		retry, marshalList(o.RetryEndpointIDs), marshalRingState(o.RingState), o.CreatedAt.UTC().Format(time.RFC3339Nano), o.UpdatedAt.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return Occurrence{}, false, err
 	}
@@ -735,12 +746,12 @@ func (s *Store) UpdateOccurrence(ctx context.Context, o Occurrence, now time.Tim
 	_, err := s.db.ExecContext(ctx, `UPDATE patch_policy_occurrences SET
 		policy_name=?, policy_revision=?, approved_revision=?, state=?, reason=?, blockers_json=?,
 		manifest_id=?, manifest_digest=?, preview_id=?, campaign_id=?, operation_ids_json=?,
-		selected_update_ids_json=?, selected_endpoint_ids_json=?, exclusions_json=?, retry_until=?, retry_endpoint_ids_json=?, updated_at=?
+		selected_update_ids_json=?, selected_endpoint_ids_json=?, exclusions_json=?, retry_until=?, retry_endpoint_ids_json=?, ring_state_json=?, updated_at=?
 		WHERE id=?`,
 		o.PolicyName, o.PolicyRevision, o.ApprovedRevision, o.State, o.Reason, marshalList(o.Blockers),
 		o.ManifestID, o.ManifestDigest, o.PreviewID, o.CampaignID, marshalList(o.OperationIDs),
 		marshalList(o.SelectedUpdateIDs), marshalList(o.SelectedEndpointIDs), marshalMap(o.ExclusionsByReason),
-		retry, marshalList(o.RetryEndpointIDs), now.UTC().Format(time.RFC3339Nano), o.ID)
+		retry, marshalList(o.RetryEndpointIDs), marshalRingState(o.RingState), now.UTC().Format(time.RFC3339Nano), o.ID)
 	return err
 }
 
@@ -750,6 +761,38 @@ func (s *Store) ListOccurrences(ctx context.Context, policyID string, limit int)
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+occurrenceColumns+` FROM patch_policy_occurrences
 		WHERE policy_id=? ORDER BY occurrence_at DESC, attempt DESC LIMIT ?`, policyID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Occurrence{}
+	for rows.Next() {
+		o, err := scanOccurrence(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, o)
+	}
+	return out, rows.Err()
+}
+
+func marshalRingState(r *RolloutRingState) string {
+	if r == nil {
+		return ""
+	}
+	raw, _ := json.Marshal(r)
+	return string(raw)
+}
+
+// ListRingOccurrences returns policy occurrences carrying frozen rollout ring
+// state that have not terminally failed/skipped.
+func (s *Store) ListRingOccurrences(ctx context.Context, limit int) ([]Occurrence, error) {
+	if limit <= 0 || limit > 500 {
+		limit = 200
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+occurrenceColumns+` FROM patch_policy_occurrences
+		WHERE ring_state_json <> '' AND state NOT IN (?, ?, ?, ?) ORDER BY occurrence_at DESC LIMIT ?`,
+		OccurrenceSkipped, OccurrenceMissed, OccurrenceBlocked, OccurrenceHeld, limit)
 	if err != nil {
 		return nil, err
 	}

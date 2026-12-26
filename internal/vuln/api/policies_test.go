@@ -123,7 +123,7 @@ func TestPatchPolicyTemplatesLifecycleCalendarAndRoles(t *testing.T) {
 
 	var list policyListResponse
 	rec := policyRequest(t, srv.Handler(), "GET", "/api/policies", nil, admin, &list)
-	if rec.Code != http.StatusOK || len(list.Templates) != 3 || len(list.VerifiedPlatforms) != 0 {
+	if rec.Code != http.StatusOK || len(list.Templates) != 4 || len(list.VerifiedPlatforms) != 0 {
 		t.Fatalf("policy list = %d: templates=%d verified=%v", rec.Code, len(list.Templates), list.VerifiedPlatforms)
 	}
 	keys := map[string]bool{}
