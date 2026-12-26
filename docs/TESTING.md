@@ -46,7 +46,8 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `scan-selection.spec.ts` | Endpoint Scan target selector at **300 / 1,000 / 10,000 assets**: server pagination, filtering, sorting, cross-page quick selection, selection persistence, exact batch submission bodies, IP/severity/connectivity filters and an explicit target-load error state |
 | Performance harnesses (Go; opt-in workloads) | `TestReadModelScale` (100–10k endpoints / 100k findings read SLO), `TestScanBatchAndTargetsScale` (100–10k durable batch queue/status/targets), `TestAgentFleetSteadyState` (10k check-in/claim), microbenchmarks for assessment/batch/status, and the SQLite query-plan/read-pool/index tests. Results: [CLANKER_BENCHMARK_RESULTS.md](../CLANKER_BENCHMARK_RESULTS.md). |
 | `fix-verify.spec.ts` | Remediation summary cards/navigation; grouped plan review with guidance/preflight/dry-run/findings; Record external fix + queued rescan (never resolution); automatic verification receipt/proof; exceptions return to plan; direct legacy `/fix-verify` route; Team Queue moved to optional Administration (legacy `/remediation?tab=team` still renders optional surface) |
-| `reports.spec.ts` | list/report parity; JSON/SARIF/Markdown/HTML validity; **authenticated downloads**; unknown report; "not a statement that the environment is secure" |
+| `reports.spec.ts` | stored assessment list/report parity and all exports; patch coverage/urgent/attention/compliance reports; policy/OS/status filters; expandable details; persisted snapshot export confirmation; legacy assessment reports preserved |
+| `qualification.spec.ts` | automated timed usability walkthrough: urgent updates <15s with four KPI cards, specific missing update in 2 transitions, deployment preview in 3 steps, failed/attention target drilldown; logs machine-readable metrics |
 | `settings.spec.ts` | settings tabs and persistence via API; feed freshness honesty; agent section shows no fabricated commands; access tab; unknown tab fallback; patch automation policy defaults covered by Vitest |
 | `modes.spec.ts` | network: authorisation gate, authorised loopback scan with scope recorded and distro builds never confirmed, expired scope rejected; software: document path scan, SBOM correlation, unsupported document rejected |
 | `deployments.spec.ts` | Seeded 300-endpoint deployment history/older failure on page 2, grouped detail/attempts/receipts, truthful pause/cancel in-flight labels, pause before claim/resume fresh task, retry-only-failed independent window, mobile/themes/axe |
@@ -57,12 +58,14 @@ Helper (`e2e/helpers.ts`) attaches `console`, `pageerror`, `response` and
 | `auth.spec.ts` | token dialog on a fresh browser, rejected token is explained and cleared, correct token unlocks, API 401 without a token, token never rendered as text |
 
 Managed patch platform validation is documented in
-[docs/patch-management-platform-pilot.md](patch-management-platform-pilot.md):
+[docs/patch-management-platform-pilot.md](patch-management-platform-pilot.md)
+and the final supported-lab-scope release gate in
+[docs/patch-management-release-qualification-2026-12-26.md](patch-management-release-qualification-2026-12-26.md):
 the repeatable supervised lab runbook, required native evidence commands,
-BLOCKED platform matrix and evidence validator
-(`scripts/validate-patch-pilot-evidence.py`). Fake-runner tests are simulated
-logic evidence only; no live platform row is PASSED until executed on an
-authorized disposable/snapshot-backed host.
+supported/not-qualified platform matrix, release gate commands and evidence
+validator (`scripts/validate-patch-pilot-evidence.py`). Fake-runner tests are
+simulated logic evidence only; no live platform row is PASSED until executed on
+an authorized disposable/snapshot-backed host.
 
 Latest local results (2026-12-24, server `0.16.5`, agent `0.5.1`):
 

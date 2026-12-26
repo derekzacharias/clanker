@@ -3,6 +3,7 @@ package patchmetrics
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -151,5 +152,93 @@ func TestSnapshotStoreHistoryOnlyFromStoredRows(t *testing.T) {
 	one, err := QueryTrend(context.Background(), db, "single", PolicyKey, now, 30)
 	if err != nil || one.HistoryAvailable || len(one.Points) != 1 {
 		t.Fatalf("one-day trend = %+v err=%v", one, err)
+	}
+}
+
+func TestPolicySelectionRiskExceptionsAndOSLifecycle(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	ep := EndpointInput{ID: "ep1", Host: "h1", AgentID: "AGT-1", Type: "agent", Lifecycle: "active",
+		AssessmentStatus: "assessed", UpdatesReported: true, UpdatesStatus: "fresh_complete",
+		OS: "Windows 10 Pro 22H2", OSSupport: OSSupportStatus("Windows 10 Pro 22H2", "", now)}
+	high := ObservationInput{EndpointID: "ep1", Host: "h1", CatalogID: "C1", UpdateID: "high-pkg",
+		Provider: "apt", Platform: "debian", Category: "os", Severity: "high",
+		Classifications: []string{"Security Updates"}, CVEs: []string{"CVE-2026-1"},
+		State: "offered", SourceStatus: "fresh_complete", ObservedAt: now, EffectiveDisposition: "pending"}
+	low := ObservationInput{EndpointID: "ep1", Host: "h1", CatalogID: "C2", UpdateID: "low-pkg",
+		Provider: "apt", Platform: "debian", Category: "os", Severity: "low",
+		State: "offered", SourceStatus: "fresh_complete", ObservedAt: now, EffectiveDisposition: "pending"}
+	// Default policy selects only the high security update.
+	s := Compute(now, []EndpointInput{ep}, []ObservationInput{high, low}, nil)
+	if s.Compliance.RequiredUpdatePairs != 1 || s.Compliance.RequiredBySeverity["high"] != 1 {
+		t.Fatalf("default required = %+v", s.Compliance)
+	}
+	// A low-only policy selects the low non-CVE update instead.
+	lowPolicy := Policy{Key: "low-policy", Source: "patch_policy:POL-1@1", RequiredSeverities: []string{"low"}, Categories: []string{"os"}}
+	s = ComputeWithPolicy(now, lowPolicy, []EndpointInput{ep}, []ObservationInput{high, low}, nil)
+	if s.Compliance.RequiredUpdatePairs != 1 || s.Compliance.RequiredBySeverity["low"] != 1 || s.Policy.Key != "low-policy" {
+		t.Fatalf("low policy required = %+v policy=%+v", s.Compliance, s.Policy)
+	}
+	// Application category filtering excludes OS updates and includes app ones.
+	app := ObservationInput{EndpointID: "ep1", Host: "h1", CatalogID: "C3", UpdateID: "microsoft-edge",
+		Provider: "windows_app", Platform: "windows", Category: "app", Severity: "critical",
+		Classifications: []string{"Security Updates"}, State: "offered", SourceStatus: "fresh_complete",
+		ObservedAt: now, EffectiveDisposition: "pending"}
+	appPolicy := Policy{Key: "app-policy", Source: "patch_policy:POL-2@1", RequiredSeverities: []string{"critical", "high"}, RequireSecurityOrCVE: true, Categories: []string{"app"}}
+	s = ComputeWithPolicy(now, appPolicy, []EndpointInput{ep}, []ObservationInput{high, app}, nil)
+	if s.Compliance.RequiredUpdatePairs != 1 || len(s.UrgentDetails) != 1 || s.UrgentDetails[0].Provider != "windows_app" {
+		t.Fatalf("app policy = %+v urgent=%+v", s.Compliance, s.UrgentDetails)
+	}
+	// Risk acceptance is counted separately and never removes missing updates.
+	accepted := high
+	accepted.RiskAccepted = true
+	s = Compute(now, []EndpointInput{ep}, []ObservationInput{accepted}, nil)
+	if s.Compliance.NonCompliantEndpoints != 1 || s.Compliance.RiskAcceptedPairs != 1 || s.Compliance.RiskAcceptedEndpoints != 1 {
+		t.Fatalf("risk accepted compliance = %+v", s.Compliance)
+	}
+	// End-of-servicing OS lifecycle context is separate from fresh-complete zero.
+	if ep.OSSupport != "end_of_servicing" {
+		t.Fatalf("Windows 10 lifecycle = %q", ep.OSSupport)
+	}
+	if got := OSSupportStatus("Ubuntu", "24.04", now); got != "supported" {
+		t.Fatalf("Ubuntu 24.04 lifecycle = %q", got)
+	}
+	if got := OSSupportStatus("Ubuntu", "20.04", now); got != "end_of_servicing" {
+		t.Fatalf("Ubuntu 20.04 lifecycle = %q", got)
+	}
+	if got := OSSupportStatus("UnknownOS", "1", now); got != "unknown" {
+		t.Fatalf("unknown OS lifecycle = %q", got)
+	}
+}
+
+func TestReportSnapshotRetentionAndExactPayload(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "reports.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := EnsureSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for i := 0; i < 5; i++ {
+		if err := SaveReportSnapshot(context.Background(), db, ReportSnapshot{
+			ID: fmt.Sprintf("PRS-%d", i), Kind: "compliance", ScopeKey: "all", PolicyKey: PolicyKey,
+			FilterKey: "{}", GeneratedAt: now.Add(-time.Duration(i) * 24 * time.Hour),
+			RowCount: i, Digest: "sha256:x", Payload: []byte(fmt.Sprintf(`{"rows":[%d]}`, i)),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := GetReportSnapshot(context.Background(), db, "PRS-1")
+	if err != nil || string(got.Payload) != `{"rows":[1]}` || got.RowCount != 1 || !got.GeneratedAt.Equal(now.Add(-24*time.Hour)) {
+		t.Fatalf("snapshot = %+v err=%v", got, err)
+	}
+	// Cutoff removes old rows, then keep cap trims newest extras.
+	if _, err := PruneReportSnapshots(context.Background(), db, now.Add(-3*24*time.Hour), 2); err != nil {
+		t.Fatal(err)
+	}
+	items, err := ListReportSnapshots(context.Background(), db, "", 10)
+	if err != nil || len(items) != 2 || items[0].ID != "PRS-0" || items[1].ID != "PRS-1" {
+		t.Fatalf("retained = %+v err=%v", items, err)
 	}
 }

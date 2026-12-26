@@ -1047,6 +1047,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"operations": map[string]string{
 			"notify.webhook_url":  vals["notify.webhook_url"],
 			"notify.digest_hours": vals["notify.digest_hours"],
+			"notify.patch_digest": vals["notify.patch_digest"],
 			"feeds.refresh_hours": vals["feeds.refresh_hours"],
 			"feeds.last_refresh":  vals["feeds.last_refresh"],
 			"runbook.template":    vals["runbook.template"],
@@ -1099,6 +1100,7 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 		"notify.webhook_url":    true,
 		"notify.webhook_secret": true,
 		"notify.digest_hours":   true,
+		"notify.patch_digest":   true,
 		"feeds.refresh_hours":   true,
 		"runbook.template":      true,
 	}
@@ -1120,6 +1122,14 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 					writeError(w, http.StatusBadRequest, "invalid_setting", k+" must be an integer between 1 and 168")
 					return
 				}
+			}
+		}
+		if k == "notify.patch_digest" {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "", "on", "off", "1", "0", "true", "false", "yes", "no", "enabled", "disabled":
+			default:
+				writeError(w, http.StatusBadRequest, "invalid_setting", "notify.patch_digest must be on or off")
+				return
 			}
 		}
 	}

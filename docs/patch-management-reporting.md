@@ -1,38 +1,99 @@
-# Patch reporting: current evidence (Prompt 30, first slice)
+# Patch reporting: Prompt 30 completion
 
-**Status: PARTIAL; not release qualification.** This work was prepared on top of
-`feat/patch-management-prompts` at `97acd3c9f5baf58fd17bc014ea12cf5faeae39c3`.
+**Status: Completed (supported scope below).** This work was implemented on the
+`feat/finish-patch-management` line on top of `026fd94` and is part of the
+patch-focused release qualification.
 
-The Reports workspace now includes current patch coverage/compliance, critical,
-known-exploited and overdue update observations, and endpoints needing attention
-(pending reboots, failed or incomplete evidence, missed windows and stale inventory).
-The group control uses existing canonical endpoint groups. The existing assessment
-list, report detail URLs and exports remain intact. Deployment attempt and receipt
-history remain accessible through the existing deployment and verification workspaces.
+The Reports workspace now has six operational patch report families plus the
+shared compliance summary, all backed by server-side queries and shared patch
+metric definitions:
 
-Coverage uses the shared default security policy and eligible population from the
-patch dashboard; stale, unassessed, unreachable, unsupported and excluded endpoints
-are shown separately. This is not a custom-policy compliance attestation. Urgent and
-attention report items are the full current snapshot, paginated in the UI.
+- **Coverage and compliance summary** (`coverage`): shared default-policy
+  compliance metrics with explicit denominator, dispositions, risk exceptions,
+  freshness classes and real stored UTC-day compliance history. The summary
+  keeps the legacy metric/value export shape and includes the structured
+  compliance object in JSON `items`.
+- **Endpoint compliance detail** (`compliance`): one row per canonical endpoint
+  with OS lifecycle context (`supported`, `end_of_servicing`, `unsupported`,
+  `unknown`), coverage/report status, missing required update IDs/CVEs/severities,
+  earliest SLA deadline state, risk-accepted pair count, observed time and
+  drilldown endpoint link.
+- **Urgent updates** (`urgent`): critical, KEV and overdue candidate rows with
+  affected endpoint counts/IDs, operating systems, deadline state/date, vendor,
+  KB, revision, source statuses/freshness and risk-accepted endpoint count.
+- **Attention** (`attention`): failed/incomplete evidence, missed windows,
+  pending reboots and stale/unavailable inventory with OS, lifecycle, observed
+  time and endpoint drilldown.
+- **Deployment history and failures** (`deployments`): immutable attempt rows
+  joined to operation/campaign context, before/after versions/builds, health,
+  change outcome, result phase, restart/boot/overrun flags, task IDs, receipt
+  IDs, legacy markers and failure-first ordering with campaign links.
+- **Installed updates and verified changes** (`installed`): native `installed`
+  observations, latest stored Windows KB/CBS/hotfix evidence, and verified or
+  changed patch attempts with before/after state and receipt IDs.
+- **Independent verification receipts** (`receipts`): all immutable receipts
+  with attempt/action/task/sequence/boot/report IDs, outcome, evidence scope,
+  reason, severity join and actionable failure-first ordering.
 
-`GET /api/patch/reports/export?kind=coverage|urgent|attention&format=csv|json&group=...`
-recalculates the current snapshot when requested, so it includes all rows rather than
-the displayed page. Each attachment includes timestamp, scope and policy; JSON keeps
-structured data and CSV neutralises spreadsheet formulas, including existing patch
-operation CSV exports. The report reads do not approve or dispatch patch tasks.
+## Shared filters, policy scope and SLA
 
-Remaining Prompt 30 acceptance gates: custom policy update scope/SLA integration,
-complete immutable attempt and receipt report packs, installed update history,
-OS/status/severity/time filters and stable persisted snapshot export for changing
-sources, broader access-scope and historical/retention tests, and optional digests.
-Prompt 29 remains separately gated on the trusted application adapter and supervised
-Windows application trial. Prompt 31 is HOLD until all required work and evidence pass.
+The Reports panel and server API share filters for endpoint group, saved patch
+policy, OS, status, severity, UTC from/to dates and free-text search. Choosing a
+saved policy uses its versioned update rules and endpoint group scope/exclusions
+(explicit group filter and policy scope intersect); the default policy remains
+`default-required-security-v1`. Reports include observed-at timestamps and
+freshness/source state, separate ineligible/stale/unknown/excluded populations,
+and never report unknown evidence as compliant. Accepted risk exceptions are
+counted and displayed separately and never remove a required update from the
+compliance denominator/numerator. Endpoint rows distinguish an
+end-of-servicing or unsupported OS from a supported host with no applicable
+updates.
 
-## Verification so far
+Every viewed report is persisted as an immutable snapshot (`PRS-*`, SHA-256
+digest over snapshot id, kind, generation time, scope, policy, filters, columns
+and full rows). Subsequent pages and CSV/JSON exports pass that snapshot id, so
+source changes cannot drift the viewed evidence. Snapshots are retained for 90
+days and capped at the 500 newest rows; payload digests are verified on load.
+Coverage history comes only from real persisted UTC-day metric snapshots and
+reports `history_available` only when at least two stored days exist.
 
-- `go test -count=1 ./internal/vuln/... ./cmd/clanker-guard-agent`: passed in an isolated writable configuration directory (Go 1.27.5).
-- Targeted coverage, report export/authentication, reused-host identity isolation, permission-table and inventory CSV tests: passed. A new route initially failed the route-permission inventory; it now explicitly expects read permission and the full regression suite passes.
-- `npm run test`: 228 tests passed across 52 files; `npm run lint` and `npm run build` passed.
-- `bash scripts/check-docs-consistency.sh`: passed.
-- Added a Chromium/Playwright report download regression to the existing suite. Actual browser execution and broader release qualification are not yet claimed here.
-- Existing December 26 live OS evidence bundle validates structurally: 6 PASSED, 3 BLOCKED. No lab or production endpoint was touched by this change.
+Exports are authenticated read routes bounded to 100000 rows, audited as
+`patch.report_export` with the snapshot id, neutralise CSV formula prefixes,
+preserve structured JSON identifiers, carry snapshot/query/timezone metadata and
+do not cross group/policy scope (including revoked-agent work on a reused
+hostname and attempt-aware receipt scoping). Assessment reports, old report
+detail URLs and assessment exports remain unchanged.
+
+The existing opt-in signed webhook digest is extended with an optional
+`notify.patch_digest` setting (default on, configurable in Operations settings)
+that includes bounded patch alerts for overdue urgent updates, failed patch
+operations and stale/unknown update health. It sends identifiers and counts
+only (no package versions or evidence text), remains one message per configured
+interval, and tests use local mock receivers only.
+
+## Verification evidence
+
+- `go test -count=1 -timeout=8m ./internal/vuln/... ./cmd/clanker-guard-agent`: passed.
+- New API tests: policy update rules/exclusions/group scope, SLA overdue filter,
+  risk exceptions separate from compliance, OS end-of-servicing/unsupported
+  distinction, pagination and full snapshot export, snapshot digest verification
+  and retention, audit logging, receipt/deployment/installed report rows,
+  CSV formula neutralisation, auth/invalid filters and reused-hostname scope.
+- Targeted race: `go test -race ./internal/vuln/patchmetrics ./internal/vuln/updates ./internal/vuln/patchops ./internal/vuln/remediate` passed; API report/qualification/rollout selection race passed.
+- Web: `npm run lint`, `npm run build`, `npx vitest run --maxWorkers=2` (53 files / 231 tests) passed.
+- Browser: Playwright Chromium `e2e/reports.spec.ts` passed (11 tests, including
+  patch compliance filters/details/export confirmation and legacy assessment
+  reports) and `e2e/qualification.spec.ts` passed.
+- Docs consistency, `go vet`, `gosec`, cross-builds and existing installer/workflow
+  checks passed.
+
+## Known limits
+
+- Human representative usability study remains pending; the automated release
+  walkthrough is recorded in the release qualification document.
+- Optional digest delivery remains webhook-only (no email/Slack provider); no
+  messages are sent during tests because the receiver is mocked/disabled.
+- Coverage summary rows are aggregate current-snapshot metrics; shared row
+  filters are recorded in metadata and applied to endpoint/detail report kinds.
+- Report snapshots are operational evidence retained per the 90-day/500-row
+  policy; broader SIEM/report-builder work remains out of scope.

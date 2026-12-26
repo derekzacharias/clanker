@@ -2003,9 +2003,61 @@ export async function downloadSoftwareInventory(options: { format: "csv" | "cycl
   return downloadFile(`/api/software/export?${params.toString()}`, fallback);
 }
 
-export type PatchReportKind = "coverage" | "urgent" | "attention";
-export async function downloadPatchReport(params: { kind: PatchReportKind; format: "csv" | "json"; group?: string }): Promise<string> {
-  return downloadFile(`/api/patch/reports/export${qs(params)}`, `clanker-guard-patch-${params.kind}.${params.format}`);
+export type PatchReportKind = "coverage" | "compliance" | "urgent" | "attention" | "deployments" | "installed" | "receipts";
+
+export interface PatchReportColumn {
+  key: string;
+  label: string;
+}
+
+export interface PatchReportFilters {
+  group?: string;
+  policy?: string;
+  os?: string;
+  status?: string;
+  severity?: string;
+  from?: string;
+  to?: string;
+  q?: string;
+}
+
+export interface PatchReportPayload {
+  kind: PatchReportKind;
+  generated_at: string;
+  snapshot_id?: string;
+  digest?: string;
+  timezone: string;
+  scope: PatchDashboardResponse["scope"];
+  policy: PatchDashboardResponse["policy"] & { source?: string };
+  filters: PatchReportFilters;
+  columns: PatchReportColumn[];
+  rows: Record<string, string>[];
+  total: number;
+  page?: number;
+  page_size?: number;
+  summary?: Record<string, unknown>;
+  items?: unknown;
+  trend?: PatchDashboardResponse["trend"];
+}
+
+export interface PatchReportSnapshotMeta {
+  id: string;
+  kind: PatchReportKind;
+  scope_key: string;
+  policy_key: string;
+  filter_key: string;
+  generated_at: string;
+  created_by?: string;
+  row_count: number;
+  digest: string;
+}
+
+export async function downloadPatchReport(params: PatchReportFilters & {
+  kind: PatchReportKind;
+  format: "csv" | "json";
+  snapshot_id?: string;
+}): Promise<string> {
+  return downloadFile(`/api/patch/reports/export${qs(params as unknown as Record<string, string | number | boolean | undefined>)}`, `clanker-guard-patch-${params.kind}.${params.format}`);
 }
 
 export async function downloadFeedbackExport(): Promise<string> {
@@ -2249,6 +2301,10 @@ export const api = {
   patchStatus: () => request<PatchStatus>("/api/patch/status"),
   patchDashboard: (params?: Record<string, string | number | boolean | undefined>) =>
     request<PatchDashboardResponse>(`/api/patch/dashboard${qs(params ?? {})}`),
+  patchReport: (params: PatchReportFilters & { kind: PatchReportKind; page?: number; page_size?: number; snapshot_id?: string }) =>
+    request<PatchReportPayload>(`/api/patch/reports${qs(params as unknown as Record<string, string | number | boolean | undefined>)}`),
+  patchReportSnapshots: (params?: { kind?: PatchReportKind; from?: string; to?: string; limit?: number }) =>
+    request<{ items: PatchReportSnapshotMeta[]; total: number; limit: number; timezone: string }>(`/api/patch/reports/snapshots${qs(params ?? {})}`),
   patchPolicy: () => request<{ policy: PatchPolicy }>("/api/patch/policy"),
   policies: () => request<PatchPolicyListResponse>("/api/policies"),
   policy: (id: string) => request<PatchPolicyDetail>(`/api/policies/${encodeURIComponent(id)}`),

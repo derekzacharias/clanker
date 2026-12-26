@@ -17,6 +17,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/outbound"
+	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
 )
@@ -280,7 +281,17 @@ func (s *Server) notifyDigest(ctx context.Context) {
 	// Nothing late and nothing new means nothing to say.
 	newCritical := s.newCriticalSince(ctx, settings["notify.last_sent"])
 	quiet := s.silentAgents(ctx, time.Now().UTC())
-	if sum.Overdue == 0 && sum.AcceptancesDue == 0 && len(newCritical) == 0 && len(quiet) == 0 {
+	patchEnabled := true
+	switch strings.ToLower(strings.TrimSpace(settings["notify.patch_digest"])) {
+	case "0", "false", "off", "no", "disabled":
+		patchEnabled = false
+	}
+	var patchSummary map[string]any
+	var patchAlerts []map[string]any
+	if patchEnabled {
+		patchSummary, patchAlerts = s.patchDigestAlerts(ctx)
+	}
+	if sum.Overdue == 0 && sum.AcceptancesDue == 0 && len(newCritical) == 0 && len(quiet) == 0 && len(patchAlerts) == 0 {
 		return
 	}
 	// Events, not just totals: what changed since the last message is what makes someone
@@ -295,6 +306,9 @@ func (s *Server) notifyDigest(ctx context.Context) {
 	if due := s.acceptancesDue(ctx); len(due) > 0 {
 		events["acceptances_expiring"] = due
 	}
+	if len(patchAlerts) > 0 {
+		events["patch_alerts"] = patchAlerts
+	}
 	payload := map[string]any{
 		"source":          "clanker-guard",
 		"generated":       time.Now().UTC().Format(time.RFC3339),
@@ -305,6 +319,9 @@ func (s *Server) notifyDigest(ctx context.Context) {
 		"acceptances_due": sum.AcceptancesDue,
 		"events":          events,
 	}
+	if patchSummary != nil {
+		payload["patch"] = patchSummary
+	}
 	body, _ := json.Marshal(payload)
 	secret := s.revealSecret(webhookSecretSetting, settings[webhookSecretSetting])
 	if err := postWebhook(ctx, raw, body, secret); err != nil {
@@ -313,6 +330,100 @@ func (s *Server) notifyDigest(ctx context.Context) {
 	}
 	s.store.SetSetting(ctx, "notify.last_sent", time.Now().UTC().Format(time.RFC3339))
 	s.log.Info("notification sent", "overdue", sum.Overdue, "acceptances_due", sum.AcceptancesDue)
+}
+
+// patchDigestAlerts summarizes overdue urgent updates, high-impact patch
+// failures and stale/unknown update health for the existing opt-in webhook
+// digest. It sends identifiers and counts only; package versions and detailed
+// finding evidence are deliberately excluded. The operator can disable this
+// section with the notify.patch_digest setting without disabling the webhook.
+func (s *Server) patchDigestAlerts(ctx context.Context) (map[string]any, []map[string]any) {
+	if s.updates == nil {
+		return nil, nil
+	}
+	data, err := s.loadPatchSnapshotData(ctx, "", "")
+	if err != nil {
+		return nil, nil
+	}
+	snap := data.Snapshot
+	overdue := 0
+	for _, u := range snap.UrgentDetails {
+		if u.DeadlineStatus == "overdue" {
+			overdue++
+		}
+	}
+	failedAssets := []map[string]any{}
+	missedAssets := []map[string]any{}
+	if s.patchops != nil {
+		if atts, aerr := s.patchops.AttentionAssets(ctx); aerr == nil {
+			for _, att := range atts {
+				switch att.State {
+				case patchops.StateFailed:
+					if len(failedAssets) < 5 {
+						failedAssets = append(failedAssets, map[string]any{"asset": att.Asset, "state": att.State})
+					}
+				case patchops.StateMissedWindow:
+					if len(missedAssets) < 5 {
+						missedAssets = append(missedAssets, map[string]any{"asset": att.Asset, "state": att.State})
+					}
+				}
+			}
+		}
+	}
+	staleHealth := []map[string]any{}
+	for _, item := range snap.NeedsAttention.Items {
+		if len(staleHealth) >= 5 {
+			break
+		}
+		for _, reason := range item.Reasons {
+			if reason == "stale_inventory" || reason == "failure" {
+				staleHealth = append(staleHealth, map[string]any{"host": item.Host, "reason": reason})
+				break
+			}
+		}
+	}
+	alerts := []map[string]any{}
+	for _, u := range snap.UrgentDetails {
+		if len(alerts) >= 5 {
+			break
+		}
+		if u.DeadlineStatus != "overdue" && !u.KEV && !strings.EqualFold(u.Severity, "critical") {
+			continue
+		}
+		alerts = append(alerts, map[string]any{
+			"kind": "urgent_update", "update_id": firstNonEmpty(u.UpdateID, u.PackageName, u.CatalogID),
+			"severity": u.Severity, "deadline_status": u.DeadlineStatus,
+			"affected_endpoints": u.AffectedEndpoints, "reasons": u.Reasons,
+		})
+	}
+	for _, f := range failedAssets {
+		if len(alerts) >= 10 {
+			break
+		}
+		entry := map[string]any{"kind": "patch_failure"}
+		for k, v := range f {
+			entry[k] = v
+		}
+		alerts = append(alerts, entry)
+	}
+	for _, s := range staleHealth {
+		if len(alerts) >= 15 {
+			break
+		}
+		entry := map[string]any{"kind": "stale_health"}
+		for k, v := range s {
+			entry[k] = v
+		}
+		alerts = append(alerts, entry)
+	}
+	summary := map[string]any{
+		"urgent_updates": snap.UrgentUpdates, "overdue_updates": overdue,
+		"failed_operations": len(data.FailedOps), "missed_windows": len(data.MissedOps),
+		"stale_or_partial":        snap.Freshness.StaleOrPartial,
+		"unknown_or_not_assessed": snap.Freshness.UnknownOrNotAssessed,
+		"needs_attention":         snap.NeedsAttention.UniqueEndpoints,
+	}
+	return summary, alerts
 }
 
 // digestDue keeps the digest to one message per interval rather than one per tick.

@@ -443,18 +443,74 @@ paths:
         "200": { description: Existing queued/running refresh task returned }
         "409": { description: Agent lacks update-refresh capability or is revoked }
         "429": { description: Update refresh cadence/backoff cooldown with next_allowed_at }
+  /api/patch/reports:
+    get:
+      summary: Build or read a paginated persisted patch report snapshot (read permission)
+      description: >
+        Builds a current read-only snapshot of one fixed report kind with shared
+        group, required-update policy, OS, status, severity, from/to and search
+        filters. The complete snapshot is persisted with a PRS-* id, digest and
+        generated_at; subsequent page requests or exports pass snapshot_id so
+        later source changes cannot drift the viewed/downloaded evidence. Coverage
+        summary rows retain the shared default security policy definitions;
+        selecting a policy uses its update rules and endpoint group scope.
+        Snapshot payloads are retained for 90 days and capped at 500 newest rows.
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [coverage, compliance, urgent, attention, deployments, installed, receipts] }, description: "Defaults to coverage." }
+        - { name: group, in: query, schema: { type: string }, description: "Optional endpoint group (all endpoints when omitted)." }
+        - { name: policy, in: query, schema: { type: string }, description: "Optional saved patch policy id/name or default-required-security-v1." }
+        - { name: os, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string }, description: "RFC3339 or YYYY-MM-DD UTC lower event/observation bound." }
+        - { name: to, in: query, schema: { type: string }, description: "RFC3339 or YYYY-MM-DD UTC upper event/observation bound." }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+        - { name: snapshot_id, in: query, schema: { type: string }, description: "Load a stored snapshot instead of building a new one." }
+      responses:
+        "200": { description: "PatchReportPayload: kind, generated_at, snapshot_id, digest, timezone, scope, policy, filters, columns, rows, total, page, page_size, summary, optional trend/items." }
+        "400": { description: "Invalid report kind, pagination, time filter, group, policy or snapshot kind mismatch." }
+        "401": { description: Authentication required }
+        "404": { description: "Stored snapshot not found." }
+        "503": { description: Update domain unavailable }
+  /api/patch/reports/snapshots:
+    get:
+      summary: List persisted patch report snapshot metadata newest first (read permission)
+      parameters:
+        - { name: kind, in: query, schema: { type: string, enum: [coverage, compliance, urgent, attention, deployments, installed, receipts] } }
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200": { description: "items, total, limit, timezone=UTC, range; metadata only (no row payload)." }
+        "400": { description: "Invalid report kind, time filter or pagination." }
   /api/patch/reports/export:
     get:
-      summary: Export a current, read-only scoped patch report using dashboard metrics
-      description: A new snapshot is calculated for each download. Coverage follows the default dashboard security policy; unknown and excluded systems are not counted as compliant. Urgent and attention reports include all matching dashboard rows, not a visible page. CSV cells are neutralised for spreadsheet safety; JSON retains typed data.
+      summary: Export a persisted patch report snapshot as CSV or JSON (read permission)
+      description: >
+        Without snapshot_id a current snapshot is built and persisted first;
+        with snapshot_id the exact stored snapshot rows are exported regardless
+        of the current page. CSV cells are neutralised for spreadsheet safety;
+        JSON preserves structured rows and identifiers. Exports are audited as
+        patch.report_export with the snapshot id and bounded at 100000 rows.
       parameters:
-        - { name: kind, in: query, required: true, schema: { type: string, enum: [coverage, urgent, attention] } }
+        - { name: kind, in: query, required: true, schema: { type: string, enum: [coverage, compliance, urgent, attention, deployments, installed, receipts] } }
         - { name: format, in: query, required: true, schema: { type: string, enum: [csv, json] } }
-        - { name: group, in: query, schema: { type: string }, description: "Optional current endpoint group (all endpoints when omitted)." }
+        - { name: group, in: query, schema: { type: string } }
+        - { name: policy, in: query, schema: { type: string } }
+        - { name: os, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: from, in: query, schema: { type: string } }
+        - { name: to, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: snapshot_id, in: query, schema: { type: string }, description: "Exact persisted snapshot id to export." }
       responses:
-        "200": { description: "CSV or JSON attachment; includes generated_at, scope and policy. JSON total is exported row count." }
-        "400": { description: "Invalid report kind, format, group or export size." }
+        "200": { description: "CSV or JSON attachment with generated_at, scope, policy, snapshot_id, digest, timezone, columns and full rows." }
+        "400": { description: "Invalid report kind, format, filter, snapshot kind mismatch or export size." }
         "401": { description: Authentication required }
+        "404": { description: "Stored snapshot not found." }
         "503": { description: Update domain unavailable }
   /api/patch/dashboard:
     get:

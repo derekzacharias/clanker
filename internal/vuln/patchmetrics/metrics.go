@@ -40,11 +40,25 @@ const (
 	ScopeAll  = "all"
 )
 
+// Policy is the update-selection rule used by shared patch metrics and
+// reports. The default policy is critical/high security-or-CVE work; a named
+// patch policy can supply a narrower or broader rule while keeping the same
+// endpoint/compliance definitions.
 type Policy struct {
 	Key                  string   `json:"key"`
 	Description          string   `json:"description"`
+	Source               string   `json:"source,omitempty"` // default or patch_policy:<id>@revision
 	RequiredSeverities   []string `json:"required_severities"`
 	RequireSecurityOrCVE bool     `json:"require_security_or_cve"`
+	RequireKnownCVE      bool     `json:"require_known_cve,omitempty"`
+	KEVOnly              bool     `json:"kev_only,omitempty"`
+	Categories           []string `json:"categories,omitempty"`
+	Providers            []string `json:"providers,omitempty"`
+	Platforms            []string `json:"platforms,omitempty"`
+	Vendors              []string `json:"vendors,omitempty"`
+	Classifications      []string `json:"classifications,omitempty"`
+	ExcludeUpdateIDs     []string `json:"exclude_update_ids,omitempty"`
+	ExcludePackages      []string `json:"exclude_packages,omitempty"`
 }
 
 var DefaultPolicy = Policy{
@@ -52,6 +66,7 @@ var DefaultPolicy = Policy{
 	Description: "Required security updates are offered candidates with critical or high severity and either a Security Updates classification or a CVE identifier. " +
 		"Pending, approved, held and declined update dispositions all count as missing until verified installed; accepted CVE risk exceptions do not remove required updates. " +
 		"Compliance = fresh eligible endpoints with zero required missing updates / all fresh eligible endpoints.",
+	Source:               "default",
 	RequiredSeverities:   []string{"critical", "high"},
 	RequireSecurityOrCVE: true,
 }
@@ -77,6 +92,8 @@ type EndpointInput struct {
 	AgentID            string
 	Type               string
 	Lifecycle          string
+	OS                 string
+	OSVersion          string
 	AssessmentStatus   string
 	UpdatesReported    bool
 	UpdatesStatus      string
@@ -85,22 +102,34 @@ type EndpointInput struct {
 	IdentityConflict   bool
 	WindowMissed       bool
 	PatchFailed        bool
+	OSSupport          string // supported | end_of_servicing | unsupported | unknown
+	LastSeen           *time.Time
 }
 
 type ObservationInput struct {
 	EndpointID           string
 	Host                 string
+	EndpointOS           string
+	Provider             string
+	Platform             string
+	Category             string
 	CatalogID            string
 	UpdateID             string
+	Revision             string
 	PackageName          string
+	KB                   string
+	Vendor               string
 	TargetVersion        string
+	InstalledVersion     string
 	Title                string
 	Severity             string
 	Classifications      []string
 	CVEs                 []string
 	State                string
 	SourceStatus         string
+	Freshness            string
 	KEV                  bool
+	RiskAccepted         bool
 	Deadline             *time.Time
 	ObservedAt           time.Time
 	EffectiveDisposition string
@@ -140,30 +169,52 @@ type ComplianceMetrics struct {
 	RequiredUpdatesCount     int              `json:"required_updates_count"`
 	RequiredUpdatePairs      int              `json:"required_update_pairs"`
 	RequiredByDisposition    map[string]int   `json:"required_by_disposition"`
+	RequiredBySeverity       map[string]int   `json:"required_by_severity,omitempty"`
 	PendingApprovalRequired  int              `json:"pending_approval_required"`
 	PendingApprovalEndpoints int              `json:"pending_approval_endpoints"`
+	RiskAcceptedPairs        int              `json:"risk_accepted_pairs,omitempty"`
+	RiskAcceptedEndpoints    int              `json:"risk_accepted_endpoints,omitempty"`
 }
 
 type UrgentUpdate struct {
-	CatalogID         string     `json:"catalog_id"`
-	UpdateID          string     `json:"update_id,omitempty"`
-	PackageName       string     `json:"package_name,omitempty"`
-	TargetVersion     string     `json:"target_version,omitempty"`
-	Title             string     `json:"title,omitempty"`
-	Severity          string     `json:"severity,omitempty"`
-	CVEs              []string   `json:"cves,omitempty"`
-	KEV               bool       `json:"kev"`
-	AffectedEndpoints int        `json:"affected_endpoints"`
-	Reasons           []string   `json:"reasons"`
-	DeadlineStatus    string     `json:"deadline_status"`
-	EarliestDeadline  *time.Time `json:"earliest_deadline,omitempty"`
-	Overdue           bool       `json:"overdue"`
+	CatalogID             string     `json:"catalog_id"`
+	UpdateID              string     `json:"update_id,omitempty"`
+	Revision              string     `json:"revision,omitempty"`
+	PackageName           string     `json:"package_name,omitempty"`
+	KB                    string     `json:"kb,omitempty"`
+	Vendor                string     `json:"vendor,omitempty"`
+	Provider              string     `json:"provider,omitempty"`
+	Platform              string     `json:"platform,omitempty"`
+	TargetVersion         string     `json:"target_version,omitempty"`
+	Title                 string     `json:"title,omitempty"`
+	Severity              string     `json:"severity,omitempty"`
+	CVEs                  []string   `json:"cves,omitempty"`
+	KEV                   bool       `json:"kev"`
+	AffectedEndpoints     int        `json:"affected_endpoints"`
+	AffectedEndpointIDs   []string   `json:"affected_endpoint_ids,omitempty"`
+	OperatingSystems      []string   `json:"operating_systems,omitempty"`
+	Reasons               []string   `json:"reasons"`
+	DeadlineStatus        string     `json:"deadline_status"`
+	EarliestDeadline      *time.Time `json:"earliest_deadline,omitempty"`
+	Overdue               bool       `json:"overdue"`
+	ObservedAt            *time.Time `json:"observed_at,omitempty"`
+	Freshness             string     `json:"freshness,omitempty"`
+	RiskAcceptedEndpoints int        `json:"risk_accepted_endpoints,omitempty"`
+	SourceStatuses        []string   `json:"source_statuses,omitempty"`
 }
 
 type AttentionItem struct {
-	EndpointID string   `json:"endpoint_id"`
-	Host       string   `json:"host"`
-	Reasons    []string `json:"reasons"`
+	EndpointID       string     `json:"endpoint_id"`
+	Host             string     `json:"host"`
+	OS               string     `json:"os,omitempty"`
+	OSVersion        string     `json:"os_version,omitempty"`
+	OSSupport        string     `json:"os_support,omitempty"`
+	Lifecycle        string     `json:"lifecycle,omitempty"`
+	UpdatesStatus    string     `json:"updates_status,omitempty"`
+	AssessmentStatus string     `json:"assessment_status,omitempty"`
+	Reasons          []string   `json:"reasons"`
+	ObservedAt       *time.Time `json:"observed_at,omitempty"`
+	LastSeen         *time.Time `json:"last_seen,omitempty"`
 }
 
 type AttentionSummary struct {
@@ -214,21 +265,140 @@ type Snapshot struct {
 }
 
 func RequiredCandidate(severity string, classifications, cves []string) bool {
-	sev := strings.ToLower(strings.TrimSpace(severity))
-	if sev != "critical" && sev != "high" {
+	return RequiredCandidateForPolicy(DefaultPolicy, ObservationInput{Severity: severity, Classifications: classifications, CVEs: cves})
+}
+
+// MatchesCandidate reports whether one observed offered candidate falls inside
+// the policy's required update scope. Endpoint eligibility and source
+// freshness are checked separately by Compute called with this policy.
+func RequiredCandidateForPolicy(policy Policy, obs ObservationInput) bool {
+	return normalizePolicy(policy).matchesCandidate(obs)
+}
+
+func (p Policy) IsDefault() bool {
+	return p.Key == PolicyKey && (p.Source == "" || p.Source == "default") &&
+		len(p.Categories) == 0 && len(p.Providers) == 0 && len(p.Platforms) == 0 &&
+		len(p.Vendors) == 0 && len(p.Classifications) == 0 && len(p.ExcludeUpdateIDs) == 0 &&
+		len(p.ExcludePackages) == 0 && !p.RequireKnownCVE && !p.KEVOnly
+}
+
+func containsFold(list []string, want string) bool {
+	want = strings.ToLower(strings.TrimSpace(want))
+	if want == "" {
 		return false
 	}
-	for _, c := range classifications {
-		if strings.Contains(strings.ToLower(c), "security") {
-			return true
-		}
-	}
-	for _, cve := range cves {
-		if strings.TrimSpace(cve) != "" {
+	for _, raw := range list {
+		if strings.ToLower(strings.TrimSpace(raw)) == want {
 			return true
 		}
 	}
 	return false
+}
+
+func containsSubstringFold(list []string, want string) bool {
+	want = strings.ToLower(strings.TrimSpace(want))
+	if want == "" {
+		return false
+	}
+	for _, raw := range list {
+		if strings.Contains(strings.ToLower(strings.TrimSpace(raw)), want) {
+			return true
+		}
+	}
+	return false
+}
+
+func ObservationCategory(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "windows_app", "edge_enterprise", "winapps", "application", "winget":
+		return "app"
+	default:
+		return "os"
+	}
+}
+
+func normalizePolicy(p Policy) Policy {
+	p.Key = strings.TrimSpace(p.Key)
+	if p.Key == "" {
+		p.Key = PolicyKey
+	}
+	if strings.TrimSpace(p.Source) == "" && p.Key == PolicyKey {
+		p.Source = "default"
+	}
+	p.RequiredSeverities = append([]string(nil), p.RequiredSeverities...)
+	p.Categories = append([]string(nil), p.Categories...)
+	p.Providers = append([]string(nil), p.Providers...)
+	p.Platforms = append([]string(nil), p.Platforms...)
+	p.Vendors = append([]string(nil), p.Vendors...)
+	p.Classifications = append([]string(nil), p.Classifications...)
+	p.ExcludeUpdateIDs = append([]string(nil), p.ExcludeUpdateIDs...)
+	p.ExcludePackages = append([]string(nil), p.ExcludePackages...)
+	return p
+}
+
+func (p Policy) matchesCandidate(obs ObservationInput) bool {
+	sev := strings.ToLower(strings.TrimSpace(obs.Severity))
+	if len(p.RequiredSeverities) > 0 && !containsFold(p.RequiredSeverities, sev) {
+		return false
+	}
+	if p.RequireSecurityOrCVE {
+		hasSecurity := containsSubstringFold(obs.Classifications, "security")
+		hasCVE := false
+		for _, cve := range obs.CVEs {
+			if strings.TrimSpace(cve) != "" {
+				hasCVE = true
+				break
+			}
+		}
+		if !hasSecurity && !hasCVE {
+			return false
+		}
+	}
+	if p.RequireKnownCVE {
+		hasCVE := false
+		for _, cve := range obs.CVEs {
+			if strings.TrimSpace(cve) != "" {
+				hasCVE = true
+				break
+			}
+		}
+		if !hasCVE {
+			return false
+		}
+	}
+	if p.KEVOnly && !obs.KEV {
+		return false
+	}
+	category := strings.ToLower(strings.TrimSpace(obs.Category))
+	if category == "" {
+		category = ObservationCategory(obs.Provider)
+	}
+	if len(p.Categories) > 0 && !containsFold(p.Categories, category) {
+		return false
+	}
+	if len(p.Providers) > 0 && !containsFold(p.Providers, obs.Provider) {
+		return false
+	}
+	if len(p.Platforms) > 0 && !containsFold(p.Platforms, obs.Platform) {
+		return false
+	}
+	if len(p.Vendors) > 0 && !containsSubstringFold(p.Vendors, obs.Vendor) {
+		return false
+	}
+	if len(p.Classifications) > 0 && !containsSubstringFold(p.Classifications, strings.Join(obs.Classifications, " ")) {
+		return false
+	}
+	for _, ex := range p.ExcludeUpdateIDs {
+		if strings.EqualFold(strings.TrimSpace(ex), strings.TrimSpace(obs.UpdateID)) {
+			return false
+		}
+	}
+	for _, ex := range p.ExcludePackages {
+		if strings.EqualFold(strings.TrimSpace(ex), strings.TrimSpace(obs.PackageName)) {
+			return false
+		}
+	}
+	return true
 }
 
 func Percent(num, den int) *float64 {
@@ -274,18 +444,49 @@ func EndpointAttentionReasons(ep EndpointInput) []string {
 	return reasons
 }
 
+// EndpointCoverageStatus classifies one canonical endpoint for the coverage
+// denominator. It is shared by the dashboard metrics and report rows so both
+// use the same mutually-exclusive population definitions.
+func EndpointCoverageStatus(ep EndpointInput) string {
+	activeEnrolled := ep.Lifecycle == "active" && ep.AgentID != "" && ep.Type == "agent" && !ep.IdentityConflict
+	if !activeEnrolled {
+		return "excluded"
+	}
+	if ep.UpdatesReported && ep.UpdatesStatus == "fresh_complete" {
+		return "eligible"
+	}
+	switch {
+	case ep.UpdatesReported && (ep.UpdatesStatus == "stale" || ep.UpdatesStatus == "partial"):
+		return "stale_or_partial"
+	case ep.UpdatesReported && (ep.UpdatesStatus == "unreachable" || ep.UpdatesStatus == "unsupported"):
+		return "unreachable_or_unsupported"
+	case ep.AssessmentStatus == "unassessed" && !ep.UpdatesReported:
+		return "not_assessed"
+	default:
+		return "unknown_evidence"
+	}
+}
+
 // Compute calculates the shared patch metrics from canonical endpoints,
-// detailed update observations and recent deployments.
+// detailed update observations and recent deployments using the default
+// critical/high security policy.
 func Compute(now time.Time, endpoints []EndpointInput, observations []ObservationInput, recent []RecentDeployment) Snapshot {
+	return ComputeWithPolicy(now, DefaultPolicy, endpoints, observations, recent)
+}
+
+// ComputeWithPolicy calculates the shared patch metrics using an explicit
+// update-selection policy. The endpoint identity, coverage, attention and
+// deployment definitions stay identical across policies.
+func ComputeWithPolicy(now time.Time, inputPolicy Policy, endpoints []EndpointInput, observations []ObservationInput, recent []RecentDeployment) Snapshot {
 	now = now.UTC()
-	policy := DefaultPolicy
-	policy.RequiredSeverities = append([]string(nil), DefaultPolicy.RequiredSeverities...)
+	policy := normalizePolicy(inputPolicy)
 	s := Snapshot{
 		GeneratedAt: now, Scope: DefaultScope(), Policy: policy,
 		UrgentDetails: []UrgentUpdate{}, RecentDeployments: append([]RecentDeployment{}, recent...),
 		NeedsAttention: AttentionSummary{ByReason: map[string]int{}, Items: []AttentionItem{}},
 	}
 	s.Compliance.RequiredByDisposition = map[string]int{}
+	s.Compliance.RequiredBySeverity = map[string]int{}
 	epByID := map[string]EndpointInput{}
 	for _, ep := range endpoints {
 		epByID[ep.ID] = ep
@@ -296,23 +497,21 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 	var latestObserved *time.Time
 	// Coverage classification is mutually exclusive for active enrolled endpoints.
 	for _, ep := range endpoints {
-		activeEnrolled := ep.Lifecycle == "active" && ep.AgentID != "" && ep.Type == "agent" && !ep.IdentityConflict
-		if !activeEnrolled {
+		status := EndpointCoverageStatus(ep)
+		if status == "excluded" {
 			coverage.ExcludedEndpoints++
 			continue
 		}
 		coverage.ActiveEnrolledEndpoints++
-		if ep.UpdatesReported && ep.UpdatesStatus == "fresh_complete" {
+		switch status {
+		case "eligible":
 			coverage.EligibleDenominator++
 			eligible[ep.ID] = true
-			continue
-		}
-		switch {
-		case ep.UpdatesReported && (ep.UpdatesStatus == "stale" || ep.UpdatesStatus == "partial"):
+		case "stale_or_partial":
 			coverage.StaleOrPartial++
-		case ep.UpdatesReported && (ep.UpdatesStatus == "unreachable" || ep.UpdatesStatus == "unsupported"):
+		case "unreachable_or_unsupported":
 			coverage.UnreachableOrUnsupported++
-		case ep.AssessmentStatus == "unassessed" && !ep.UpdatesReported:
+		case "not_assessed":
 			coverage.NotAssessed++
 		default:
 			coverage.UnknownEvidence++
@@ -325,13 +524,29 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 	deadlineByCatalog := map[string]map[string]time.Time{}
 	kevByCatalog := map[string]bool{}
 	cvesByCatalog := map[string]map[string]bool{}
+	affectedByCatalog := map[string]map[string]bool{}
+	affectedOSByCatalog := map[string]map[string]bool{}
+	riskByCatalog := map[string]map[string]bool{}
+	statusByCatalog := map[string]map[string]bool{}
+	freshnessByCatalog := map[string]map[string]bool{}
+	observedByCatalog := map[string]time.Time{}
+	observedByEndpoint := map[string]time.Time{}
+	customPolicy := !policy.IsDefault()
 	for _, obs := range observations {
-		if !obs.ObservedAt.IsZero() && (latestObserved == nil || obs.ObservedAt.After(*latestObserved)) {
+		if !obs.ObservedAt.IsZero() {
 			t := obs.ObservedAt.UTC()
-			latestObserved = &t
+			if latestObserved == nil || t.After(*latestObserved) {
+				tcopy := t
+				latestObserved = &tcopy
+			}
+			if obs.EndpointID != "" {
+				if prev, ok := observedByEndpoint[obs.EndpointID]; !ok || t.After(prev) {
+					observedByEndpoint[obs.EndpointID] = t
+				}
+			}
 		}
 		if obs.State == "offered" && eligible[obs.EndpointID] && obs.SourceStatus == "fresh_complete" &&
-			RequiredCandidate(obs.Severity, obs.Classifications, obs.CVEs) {
+			policy.matchesCandidate(obs) {
 			if requiredPairs[obs.EndpointID] == nil {
 				requiredPairs[obs.EndpointID] = map[string]ObservationInput{}
 			}
@@ -340,7 +555,10 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 		if obs.State != "offered" || obs.CatalogID == "" {
 			continue
 		}
-		// Urgent groups use all offered observations from canonical endpoints
+		if customPolicy && !policy.matchesCandidate(obs) {
+			continue
+		}
+		// Urgent groups use offered observations from canonical endpoints
 		// (active, scan-only or unknown records) because an affected system
 		// remains affected even when its evidence freshness is stale.
 		if obs.EndpointID != "" {
@@ -351,7 +569,9 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 		u := urgentGroups[obs.CatalogID]
 		if u == nil {
 			u = &UrgentUpdate{
-				CatalogID: obs.CatalogID, UpdateID: obs.UpdateID, PackageName: obs.PackageName,
+				CatalogID: obs.CatalogID, UpdateID: obs.UpdateID, Revision: obs.Revision,
+				PackageName: obs.PackageName, KB: obs.KB, Vendor: obs.Vendor,
+				Provider: obs.Provider, Platform: obs.Platform,
 				TargetVersion: obs.TargetVersion, Title: obs.Title, Severity: obs.Severity,
 				CVEs: append([]string(nil), obs.CVEs...),
 			}
@@ -362,6 +582,21 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 		}
 		if obs.Severity != "" {
 			u.Severity = obs.Severity
+		}
+		if obs.Revision != "" && u.Revision == "" {
+			u.Revision = obs.Revision
+		}
+		if obs.Vendor != "" && u.Vendor == "" {
+			u.Vendor = obs.Vendor
+		}
+		if obs.Provider != "" && u.Provider == "" {
+			u.Provider = obs.Provider
+		}
+		if obs.Platform != "" && u.Platform == "" {
+			u.Platform = obs.Platform
+		}
+		if obs.KB != "" && u.KB == "" {
+			u.KB = obs.KB
 		}
 		if obs.KEV {
 			u.KEV = true
@@ -375,6 +610,52 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 				cvesByCatalog[obs.CatalogID] = map[string]bool{}
 			}
 			cvesByCatalog[obs.CatalogID][cve] = true
+		}
+		key := obs.EndpointID
+		if key == "" {
+			key = strings.ToLower(obs.Host)
+		}
+		if key != "" {
+			if affectedByCatalog[obs.CatalogID] == nil {
+				affectedByCatalog[obs.CatalogID] = map[string]bool{}
+			}
+			affectedByCatalog[obs.CatalogID][key] = true
+			if obs.RiskAccepted {
+				if riskByCatalog[obs.CatalogID] == nil {
+					riskByCatalog[obs.CatalogID] = map[string]bool{}
+				}
+				riskByCatalog[obs.CatalogID][key] = true
+			}
+			osLabel := strings.TrimSpace(obs.EndpointOS)
+			if osLabel == "" {
+				if rec, ok := epByID[obs.EndpointID]; ok {
+					osLabel = strings.TrimSpace(rec.OS + " " + rec.OSVersion)
+				}
+			}
+			if osLabel != "" {
+				if affectedOSByCatalog[obs.CatalogID] == nil {
+					affectedOSByCatalog[obs.CatalogID] = map[string]bool{}
+				}
+				affectedOSByCatalog[obs.CatalogID][osLabel] = true
+			}
+		}
+		if obs.ObservedAt.IsZero() == false {
+			t := obs.ObservedAt.UTC()
+			if prev, ok := observedByCatalog[obs.CatalogID]; !ok || t.After(prev) {
+				observedByCatalog[obs.CatalogID] = t
+			}
+		}
+		if obs.SourceStatus != "" {
+			if statusByCatalog[obs.CatalogID] == nil {
+				statusByCatalog[obs.CatalogID] = map[string]bool{}
+			}
+			statusByCatalog[obs.CatalogID][obs.SourceStatus] = true
+		}
+		if obs.Freshness != "" {
+			if freshnessByCatalog[obs.CatalogID] == nil {
+				freshnessByCatalog[obs.CatalogID] = map[string]bool{}
+			}
+			freshnessByCatalog[obs.CatalogID][obs.Freshness] = true
 		}
 		if obs.Deadline != nil {
 			dl := obs.Deadline.UTC()
@@ -390,6 +671,7 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 	// Finalize compliance per eligible endpoint.
 	requiredCatalogSet := map[string]bool{}
 	pendingEndpoints := map[string]bool{}
+	riskAcceptedEndpoints := map[string]bool{}
 	for epID := range eligible {
 		pairs := requiredPairs[epID]
 		if len(pairs) == 0 {
@@ -404,12 +686,22 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 			}
 			s.Compliance.RequiredByDisposition[disp]++
 			s.Compliance.RequiredUpdatePairs++
+			sev := strings.ToLower(strings.TrimSpace(obs.Severity))
+			if sev == "" {
+				sev = "unknown"
+			}
+			s.Compliance.RequiredBySeverity[sev]++
+			if obs.RiskAccepted {
+				s.Compliance.RiskAcceptedPairs++
+				riskAcceptedEndpoints[epID] = true
+			}
 			if disp == "pending" {
 				s.Compliance.PendingApprovalRequired++
 				pendingEndpoints[epID] = true
 			}
 		}
 	}
+	s.Compliance.RiskAcceptedEndpoints = len(riskAcceptedEndpoints)
 	s.Compliance.RequiredUpdatesCount = len(requiredCatalogSet)
 	s.Compliance.PendingApprovalEndpoints = len(pendingEndpoints)
 	s.Compliance.Denominator = len(eligible)
@@ -462,8 +754,50 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 			u.DeadlineStatus = "unknown"
 		}
 		u.AffectedEndpoints = countAffectedEndpoints(observations, catalogID)
+		if customPolicy {
+			// For a policy-scoped report count only endpoints whose offered
+			// observation satisfies that policy.
+			u.AffectedEndpoints = len(affectedByCatalog[catalogID])
+			// Restrict CVEs to matching candidates too.
+			cvesPolicy := map[string]bool{}
+			for _, obs := range observations {
+				if obs.CatalogID != catalogID || obs.State != "offered" || !policy.matchesCandidate(obs) {
+					continue
+				}
+				for _, cve := range obs.CVEs {
+					if cve != "" {
+						cvesPolicy[cve] = true
+					}
+				}
+			}
+			cvesByCatalog[catalogID] = cvesPolicy
+		}
 		if u.AffectedEndpoints == 0 {
 			u.AffectedEndpoints = 1
+		}
+		for id := range affectedByCatalog[catalogID] {
+			u.AffectedEndpointIDs = append(u.AffectedEndpointIDs, id)
+		}
+		sort.Strings(u.AffectedEndpointIDs)
+		for osLabel := range affectedOSByCatalog[catalogID] {
+			u.OperatingSystems = append(u.OperatingSystems, osLabel)
+		}
+		sort.Strings(u.OperatingSystems)
+		for status := range statusByCatalog[catalogID] {
+			u.SourceStatuses = append(u.SourceStatuses, status)
+		}
+		sort.Strings(u.SourceStatuses)
+		u.RiskAcceptedEndpoints = len(riskByCatalog[catalogID])
+		if t, ok := observedByCatalog[catalogID]; ok && !t.IsZero() {
+			tt := t.UTC()
+			u.ObservedAt = &tt
+		}
+		if set := freshnessByCatalog[catalogID]; len(set) == 1 {
+			for f := range set {
+				u.Freshness = f
+			}
+		} else if len(set) > 1 {
+			u.Freshness = "mixed"
 		}
 		urgentEndpoints[strings.ToLower(u.CatalogID)] = true
 		var cves []string
@@ -555,7 +889,19 @@ func Compute(now time.Time, endpoints []EndpointInput, observations []Observatio
 		for _, r := range reasons {
 			s.NeedsAttention.ByReason[r]++
 		}
-		s.NeedsAttention.Items = append(s.NeedsAttention.Items, AttentionItem{EndpointID: ep.ID, Host: ep.Host, Reasons: reasons})
+		item := AttentionItem{
+			EndpointID: ep.ID, Host: ep.Host, OS: ep.OS, OSVersion: ep.OSVersion,
+			OSSupport: ep.OSSupport, Lifecycle: ep.Lifecycle, UpdatesStatus: ep.UpdatesStatus,
+			AssessmentStatus: ep.AssessmentStatus, Reasons: reasons, LastSeen: ep.LastSeen,
+		}
+		if t, ok := observedByEndpoint[ep.ID]; ok && !t.IsZero() {
+			tt := t.UTC()
+			item.ObservedAt = &tt
+		} else if ep.LastSeen != nil && !ep.LastSeen.IsZero() {
+			t := ep.LastSeen.UTC()
+			item.ObservedAt = &t
+		}
+		s.NeedsAttention.Items = append(s.NeedsAttention.Items, item)
 	}
 	sort.SliceStable(s.NeedsAttention.Items, func(i, j int) bool {
 		a, b := s.NeedsAttention.Items[i], s.NeedsAttention.Items[j]
