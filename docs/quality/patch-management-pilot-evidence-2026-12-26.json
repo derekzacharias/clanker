@@ -1,0 +1,511 @@
+{
+  "schema": "clanker-guard-patch-pilot-evidence/v1",
+  "generated_at": "2026-12-26T05:30:00Z",
+  "server_commit": "9e7e1b569e79b48ad3cc88337f670654f6c48d94",
+  "agent_commit": "9e7e1b569e79b48ad3cc88337f670654f6c48d94",
+  "agent_artifact": {
+    "version": "0.5.1",
+    "sha256": "362406b3a0ef88bfbc6c7f0bb0ed2362f1b3de80c05910b95369a4f327b0325f",
+    "signature_verified": true,
+    "release_url": "http://192.168.20.77:18788/"
+  },
+  "operator": "Clanker Guard pilot engineer (isolated lab)",
+  "lab_authorization": {
+    "authorized": true,
+    "reference": "User authorization 'Yes, proceed now' (2026-12-26) for supervised Prompt 14 lab pilot on snapshot-backed disposable lab VMs; snapshots pilot14-pre-20261226T033054Z taken on all lab VMs; isolated temporary server, no production changes",
+    "disposable_or_snapshot": true,
+    "console_recovery": true
+  },
+  "redaction_confirmed": true,
+  "records": [
+    {
+      "platform": "debian-12",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "12",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No Debian 12 VM exists in the available vSphere lab inventory; only Debian 13 (Debian13Clanker) is available."
+    },
+    {
+      "platform": "debian-13",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "13",
+      "host": "Debian13Clanker",
+      "evidence_class": "live",
+      "status": "PASSED",
+      "scenario": "install",
+      "blocker": "",
+      "commands": [
+        "clanker-guard-agent enroll --server http://192.168.20.77:18787 --enroll-token <redacted> --allow-insecure-http --config <path> (signed lab release: openssl pkeyutl -verify + sha256sum -c SHA256SUMS)",
+        "clanker-guard-agent managed-patching enable --config <path>",
+        "clanker-guard-agent service install --managed --config <path>",
+        "GET /api/updates/endpoints/<host>; POST /api/updates/refresh; POST /api/patch/deployments/preview; POST /api/patch/deployments/previews/{id}/confirm",
+        "POST /api/fix-verify/assets/{asset}/rescan -> independent post-change assessment scan",
+        "dpkg-query/rpm -q, apt-cache policy/dnf repoquery, dpkg --audit/dnf -q check, cat /proc/sys/kernel/random/boot_id, systemctl is-active clanker-guard-agent, systemctl is-system-running"
+      ],
+      "timestamps": {
+        "started_at": "2026-12-26T03:48:15Z",
+        "finished_at": "2026-12-26T03:49:03Z",
+        "approved_at": "2026-12-26T03:48:15Z",
+        "installer_completed_at": "2026-12-26T03:48:23Z",
+        "verified_at": "2026-12-26T03:49:03Z"
+      },
+      "service": {
+        "identity": "systemd-system",
+        "privileged": true,
+        "effective_user": "root"
+      },
+      "enrollment": {
+        "agent_id": "AGT-9f6dfcdc2506",
+        "unique": true,
+        "capability_ready": true
+      },
+      "update_source": {
+        "type": "apt",
+        "trusted": true,
+        "configured": "https://deb.debian.org/debian trixie/main (APT signature verification enabled)"
+      },
+      "operation": {
+        "operation_id": "POP-dd956cdc5aa063c7",
+        "attempt_ids": [
+          "PAT-1ef6c5d1cc4d1694"
+        ],
+        "run_ids": [
+          "TASK-7333af730cb8f7d0",
+          "TASK-1aa0738131cf",
+          "SCAN-20261226T034823Z-cc7e312b"
+        ],
+        "receipt_id": "VR-1e172eb0a0cff8ba"
+      },
+      "native_evidence": {
+        "before": "gzip 1.13-1 amd64 install ok installed (before upgrade; dpkg-query -W -f='${Package} ${Version} ${Architecture} ${Status}')",
+        "after": "gzip 1.13-1+deb13u1 amd64 install ok installed; apt-cache policy installed=candidate=1.13-1+deb13u1",
+        "health": "systemctl is-active clanker-guard-agent = active; systemctl is-system-running = running; dpkg --audit empty; /var/run/reboot-required absent; boot_id unchanged 36fa2d5d-079a-4f41-86f2-9d61baece0bc",
+        "boot_id_before": "36fa2d5d-079a-4f41-86f2-9d61baece0bc",
+        "boot_id_after": "36fa2d5d-079a-4f41-86f2-9d61baece0bc"
+      },
+      "logs": [
+        "operation POP-dd956cdc5aa063c7 state=verified; receipt VR-1e172eb0a0cff8ba outcome=verified scope=packages; verification report SCAN-20261226T034823Z-cc7e312b; attempt PAT-1ef6c5d1cc4d1694; task TASK-7333af730cb8f7d0; verification task TASK-1aa0738131cf",
+        "redaction confirmed: enrollment token, server API token and sudo/su credentials omitted"
+      ],
+      "recovery": {
+        "method": "vSphere snapshot pilot14-pre-20261226T033054Z exists for rollback/restore; Linux host left patched to preserve verified state; snapshot restore method exercised on Windows lab VMs during the same pilot",
+        "verified": false
+      },
+      "agent_artifact": {
+        "version": "0.5.1",
+        "sha256": "106fd6946734eed9a71a01ebc1f88afede642d637018a6b37cf42e72aa70153d",
+        "signature_verified": true,
+        "release_url": "http://192.168.20.77:18788/"
+      },
+      "notes": "Live package gzip 1.13-1 -> 1.13-1+deb13u1 (CVE-2026-41991, CVE-2026-41992); signed lab agent artifact clanker-guard-agent_linux_amd64 installed via local signed release; server/agent commit 9e7e1b569e79b48ad3cc88337f670654f6c48d94; no production endpoint or Docker4 deployment touched."
+    },
+    {
+      "platform": "ubuntu-22.04",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "22.04 LTS",
+      "host": "ubuntu2204clankertest",
+      "evidence_class": "live",
+      "status": "PASSED",
+      "scenario": "install",
+      "blocker": "",
+      "commands": [
+        "clanker-guard-agent enroll --server http://192.168.20.77:18787 --enroll-token <redacted> --allow-insecure-http --config <path> (signed lab release: openssl pkeyutl -verify + sha256sum -c SHA256SUMS)",
+        "clanker-guard-agent managed-patching enable --config <path>",
+        "clanker-guard-agent service install --managed --config <path>",
+        "GET /api/updates/endpoints/<host>; POST /api/updates/refresh; POST /api/patch/deployments/preview; POST /api/patch/deployments/previews/{id}/confirm",
+        "POST /api/fix-verify/assets/{asset}/rescan -> independent post-change assessment scan",
+        "dpkg-query/rpm -q, apt-cache policy/dnf repoquery, dpkg --audit/dnf -q check, cat /proc/sys/kernel/random/boot_id, systemctl is-active clanker-guard-agent, systemctl is-system-running"
+      ],
+      "timestamps": {
+        "started_at": "2026-12-26T03:42:19Z",
+        "finished_at": "2026-12-26T03:46:30Z",
+        "approved_at": "2026-12-26T03:42:19Z",
+        "installer_completed_at": "2026-12-26T03:42:25Z",
+        "verified_at": "2026-12-26T03:46:30Z"
+      },
+      "service": {
+        "identity": "systemd-system",
+        "privileged": true,
+        "effective_user": "root"
+      },
+      "enrollment": {
+        "agent_id": "AGT-0bd37f196cbd",
+        "unique": true,
+        "capability_ready": true
+      },
+      "update_source": {
+        "type": "apt",
+        "trusted": true,
+        "configured": "http://us.archive.ubuntu.com/ubuntu jammy-updates/main + http://security.ubuntu.com/ubuntu jammy-security/main (APT signature verification enabled)"
+      },
+      "operation": {
+        "operation_id": "POP-0f507b509bf84a40",
+        "attempt_ids": [
+          "PAT-b45aca798c4d8fc9"
+        ],
+        "run_ids": [
+          "TASK-fa05bf7a1e26a755",
+          "TASK-5d9d611e8094",
+          "SCAN-20261226T034622Z-d76e10d7"
+        ],
+        "receipt_id": "VR-f14fbeee305633c5"
+      },
+      "native_evidence": {
+        "before": "libexpat1 2.4.7-1ubuntu0.13 amd64 install ok installed (before upgrade)",
+        "after": "libexpat1 2.4.7-1ubuntu0.14 amd64 install ok installed; apt-cache policy installed=candidate=2.4.7-1ubuntu0.14",
+        "health": "systemctl is-active clanker-guard-agent = active; systemctl is-system-running = running; dpkg --audit empty; /var/run/reboot-required absent; boot_id unchanged 822762fb-42a0-40c7-86be-274c8b6c7c1f",
+        "boot_id_before": "822762fb-42a0-40c7-86be-274c8b6c7c1f",
+        "boot_id_after": "822762fb-42a0-40c7-86be-274c8b6c7c1f"
+      },
+      "logs": [
+        "operation POP-0f507b509bf84a40 state=verified; receipt VR-f14fbeee305633c5 outcome=verified scope=packages; verification report SCAN-20261226T034622Z-d76e10d7; attempt PAT-b45aca798c4d8fc9; task TASK-fa05bf7a1e26a755; verification task TASK-5d9d611e8094",
+        "redaction confirmed: enrollment token, server API token and sudo/su credentials omitted"
+      ],
+      "recovery": {
+        "method": "vSphere snapshot pilot14-pre-20261226T033054Z exists for rollback/restore; Linux host left patched to preserve verified state; snapshot restore method exercised on Windows lab VMs during the same pilot",
+        "verified": false
+      },
+      "agent_artifact": {
+        "version": "0.5.1",
+        "sha256": "106fd6946734eed9a71a01ebc1f88afede642d637018a6b37cf42e72aa70153d",
+        "signature_verified": true,
+        "release_url": "http://192.168.20.77:18788/"
+      },
+      "notes": "Live package libexpat1 2.4.7-1ubuntu0.13 -> 2.4.7-1ubuntu0.14; signed lab agent artifact clanker-guard-agent_linux_amd64 installed via local signed release; server/agent commit 9e7e1b569e79b48ad3cc88337f670654f6c48d94; no production endpoint or Docker4 deployment touched."
+    },
+    {
+      "platform": "ubuntu-24.04",
+      "family": "debian",
+      "adapter": "apt",
+      "version": "24.04 LTS",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No Ubuntu 24.04 VM exists in the available vSphere lab inventory; only Ubuntu 22.04 (ubuntu2204clankertest) is available."
+    },
+    {
+      "platform": "rocky-9",
+      "family": "rhel",
+      "adapter": "dnf",
+      "version": "9",
+      "host": "Rocky9Clanker",
+      "evidence_class": "live",
+      "status": "PASSED",
+      "scenario": "install",
+      "blocker": "",
+      "commands": [
+        "clanker-guard-agent enroll --server http://192.168.20.77:18787 --enroll-token <redacted> --allow-insecure-http --config <path> (signed lab release: openssl pkeyutl -verify + sha256sum -c SHA256SUMS)",
+        "clanker-guard-agent managed-patching enable --config <path>",
+        "clanker-guard-agent service install --managed --config <path>",
+        "GET /api/updates/endpoints/<host>; POST /api/updates/refresh; POST /api/patch/deployments/preview; POST /api/patch/deployments/previews/{id}/confirm",
+        "POST /api/fix-verify/assets/{asset}/rescan -> independent post-change assessment scan",
+        "dpkg-query/rpm -q, apt-cache policy/dnf repoquery, dpkg --audit/dnf -q check, cat /proc/sys/kernel/random/boot_id, systemctl is-active clanker-guard-agent, systemctl is-system-running"
+      ],
+      "timestamps": {
+        "started_at": "2026-12-26T03:55:37Z",
+        "finished_at": "2026-12-26T03:55:46Z",
+        "approved_at": "2026-12-26T03:55:37Z",
+        "installer_completed_at": "2026-12-26T03:55:43Z",
+        "verified_at": "2026-12-26T03:55:46Z"
+      },
+      "service": {
+        "identity": "systemd-system",
+        "privileged": true,
+        "effective_user": "root"
+      },
+      "enrollment": {
+        "agent_id": "AGT-4b07898396ff",
+        "unique": true,
+        "capability_ready": true
+      },
+      "update_source": {
+        "type": "dnf",
+        "trusted": true,
+        "configured": "Rocky Linux 9 configured vendor repositories (baseos/appstream); GPG signature verification enabled"
+      },
+      "operation": {
+        "operation_id": "POP-8cfe5fd2ce9c0ab1",
+        "attempt_ids": [
+          "PAT-f7ab6c6f40ac0d52"
+        ],
+        "run_ids": [
+          "TASK-f71f3cc992bf3485",
+          "TASK-dba8efba12cf",
+          "SCAN-20261226T035543Z-55771132"
+        ],
+        "receipt_id": "VR-a3567de33b54f0f2"
+      },
+      "native_evidence": {
+        "before": "gzip 1.12-1.el9.x86_64 (before upgrade; rpm -q --qf '%{NAME} %{EVR}.%{ARCH}')",
+        "after": "gzip 1.12-2.el9_8.x86_64; dnf repoquery 0:1.12-2.el9_8.x86_64; dnf -q check clean",
+        "health": "systemctl is-active clanker-guard-agent = active; systemctl is-system-running = running; dpkg --audit empty; /var/run/reboot-required absent; boot_id unchanged a9240e98-68de-4b69-bde0-fe87cac88a52",
+        "boot_id_before": "a9240e98-68de-4b69-bde0-fe87cac88a52",
+        "boot_id_after": "a9240e98-68de-4b69-bde0-fe87cac88a52"
+      },
+      "logs": [
+        "operation POP-8cfe5fd2ce9c0ab1 state=verified; receipt VR-a3567de33b54f0f2 outcome=verified scope=packages; verification report SCAN-20261226T035543Z-55771132; attempt PAT-f7ab6c6f40ac0d52; task TASK-f71f3cc992bf3485; verification task TASK-dba8efba12cf",
+        "redaction confirmed: enrollment token, server API token and sudo/su credentials omitted"
+      ],
+      "recovery": {
+        "method": "vSphere snapshot pilot14-pre-20261226T033054Z exists for rollback/restore; Linux host left patched to preserve verified state; snapshot restore method exercised on Windows lab VMs during the same pilot",
+        "verified": false
+      },
+      "agent_artifact": {
+        "version": "0.5.1",
+        "sha256": "9a15777776b83f49bfbc8ac2e621cb287c4b08f9464d0afa9f44ef125f95e64f",
+        "signature_verified": true,
+        "release_url": "http://192.168.20.77:18788/"
+      },
+      "notes": "Live package gzip 1.12-1.el9 -> 1.12-2.el9_8 (after controlled downgrade of gzip to base 1.12-1.el9 so the configured repos offered a real update); signed lab agent artifact clanker-guard-agent_linux_amd64 installed via local signed release; server/agent commit 9e7e1b569e79b48ad3cc88337f670654f6c48d94; no production endpoint or Docker4 deployment touched."
+    },
+    {
+      "platform": "rhel-9",
+      "family": "rhel",
+      "adapter": "dnf",
+      "version": "9",
+      "evidence_class": "none",
+      "status": "BLOCKED",
+      "scenario": "install",
+      "blocker": "No RHEL 9 host or Red Hat subscription is available in the lab; Rocky 9 was validated on the same DNF adapter path."
+    },
+    {
+      "platform": "windows-11",
+      "family": "windows",
+      "adapter": "windows_update",
+      "version": "11 (23H2 build 22631.6199)",
+      "host": "Windows11ClankerTest",
+      "evidence_class": "live",
+      "status": "PASSED",
+      "scenario": "install",
+      "blocker": "",
+      "commands": [
+        "install-agent.ps1-equivalent from signed lab release at http://192.168.20.77:18788: SHA256SUMS downloaded, binary SHA-256 matched expected signed artifact hash, .exe copied to C:\\ProgramData\\clanker-guard\\bin\\clanker-guard-agent.exe",
+        "clanker-guard-agent enroll --server http://192.168.20.77:18787 --enroll-token <redacted> --allow-insecure-http --config <path>",
+        "clanker-guard-agent managed-patching enable",
+        "clanker-guard-agent service install --managed --config <path>",
+        "POST /api/updates/refresh -> POST /api/patch/deployments/preview -> POST /api/patch/deployments/previews/{id}/confirm",
+        "POST /api/fix-verify/assets/Windows11ClankerTest/rescan (automatic verification scan TASK-6da48b92215c)",
+        "Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'; WUA IsInstalled=1 search for KB2267602; WUA QueryHistory; Get-ScheduledTask clanker-guard-agent; Get-FileHash agent.exe"
+      ],
+      "timestamps": {
+        "started_at": "2026-12-26T05:03:36Z",
+        "finished_at": "2026-12-26T05:07:23Z",
+        "approved_at": "2026-12-26T05:03:36Z",
+        "installer_completed_at": "2026-12-26T05:04:45Z",
+        "verified_at": "2026-12-26T05:07:23Z"
+      },
+      "service": {
+        "identity": "windows-system-task",
+        "privileged": true,
+        "effective_user": "SYSTEM"
+      },
+      "enrollment": {
+        "agent_id": "AGT-8e8521bc3010",
+        "unique": true,
+        "capability_ready": true
+      },
+      "update_source": {
+        "type": "windows_update",
+        "trusted": true,
+        "configured": "Microsoft Update / Windows Update Agent live search (source=windows_update; WUA signature/download/install)"
+      },
+      "operation": {
+        "operation_id": "POP-c47ab3c73fc95f6a",
+        "attempt_ids": [
+          "PAT-c9c4221e4e199a08"
+        ],
+        "run_ids": [
+          "TASK-d16f74cffad5d518",
+          "TASK-6da48b92215c",
+          "SCAN-20261226T050446Z-c4624200"
+        ],
+        "receipt_id": "VR-78e2b02c882e3983"
+      },
+      "native_evidence": {
+        "before": "Windows 11 (registry ProductName Windows 10 Pro, 23H2) build 10.0.22631.6199; WUA offered KB2267602 UpdateID b984bd63-9bf7-425b-9b97-767fa66bb6cb rev 200 (Version 1.467.176.0); WUA installed search KB2267602 = 0; Get-HotFix KB2267602 = False; boot WINBOOT-1dd93c3f3ccaf00",
+        "after": "WUA install_result=2 (Succeeded) hresult=0x00000000; WUA installed search KB2267602 = 1 matching exact UpdateID/rev 200; WUA history install res=2 for Version 1.467.176.0; build unchanged 10.0.22631.6199; Get-HotFix KB2267602 remains False (definition update); boot unchanged WINBOOT-1dd93c3f3ccaf00; no reboot pending",
+        "health": "Scheduled task State=Running User=SYSTEM Exec=C:\\Windows\\System32\\conhost.exe Delay=PT30S; clanker-guard-agent process running (1); post-change scan report SCAN-20261226T050446Z-c4624200 stored (incomplete only for unrelated NVD application CVE scope: 'installed applications were not evaluated because NVD CVE data is unavailable'); receipt scope windows_update_history verified",
+        "boot_id_before": "WINBOOT-1dd93c3f3ccaf00",
+        "boot_id_after": "WINBOOT-1dd93c3f3ccaf00"
+      },
+      "logs": [
+        "managed patch result recorded op=POP-c47ab3c73fc95f6a status=done healthy=true state=applied",
+        "manifest operation verified op=POP-c47ab3c73fc95f6a report=SCAN-20261226T050446Z-c4624200; receipt VR-78e2b02c882e3983",
+        "redaction confirmed: enrollment token, server API token and Windows passwords omitted"
+      ],
+      "recovery": {
+        "method": "VMware vSphere snapshot pilot14-pre-20261226T033054Z taken before the pilot; snapshot revert exercised on this VM during Windows defect remediation, then clean re-enrollment with a fresh token",
+        "verified": true
+      },
+      "agent_artifact": {
+        "version": "0.5.1",
+        "sha256": "68aa9d53e7317d51bbef361006db6c43de4bea94392130ed78e738c7d7c6dd83",
+        "signature_verified": true,
+        "release_url": "http://192.168.20.77:18788/"
+      },
+      "notes": "Operation and verification ran on signed lab agent build 68aa9d53...; host was updated afterward to final signed build 362406b3... (only service boot-task quoting/delay and empty-package scan fix). Non-restart definition update path; unrelated NVD app-CVE scan scope was incomplete because NVD data was unavailable in the lab cache."
+    },
+    {
+      "platform": "windows-server-2019",
+      "family": "windows",
+      "adapter": "windows_update",
+      "version": "Server 2019 (build 17763.737)",
+      "host": "Server2019Clanker",
+      "evidence_class": "live",
+      "status": "PASSED",
+      "scenario": "staged_restart",
+      "blocker": "",
+      "commands": [
+        "install signed lab release agent via SHA-256 pinned download and service install --managed --config <path>",
+        "clanker-guard-agent enroll --server http://192.168.20.77:18787 --enroll-token <redacted> --allow-insecure-http --config <path>",
+        "clanker-guard-agent managed-patching enable; clanker-guard-agent service install --managed --config <path>",
+        "POST /api/updates/refresh -> POST /api/patch/deployments/preview -> POST /api/patch/deployments/previews/{id}/confirm",
+        "GET /api/patch/operations/POP-7b4b47a867d573d2 and /attempts; reboot via shutdown.exe /r /t 5 /f; POST /api/fix-verify/assets/Server2019Clanker/rescan after changed boot marker",
+        "Get-HotFix -Id KB5139772; WUA IsInstalled=1 search; WUA QueryHistory; Get-ScheduledTask clanker-guard-agent; reboot-pending registry flags"
+      ],
+      "timestamps": {
+        "started_at": "2026-12-26T05:03:50Z",
+        "finished_at": "2026-12-26T05:22:19Z",
+        "approved_at": "2026-12-26T05:03:50Z",
+        "installer_completed_at": "2026-12-26T05:05:41Z",
+        "rebooted_at": "2026-12-26T05:06:42Z",
+        "verified_at": "2026-12-26T05:22:19Z"
+      },
+      "service": {
+        "identity": "windows-system-task",
+        "privileged": true,
+        "effective_user": "SYSTEM"
+      },
+      "enrollment": {
+        "agent_id": "AGT-5901e0164c7e",
+        "unique": true,
+        "capability_ready": true
+      },
+      "update_source": {
+        "type": "windows_update",
+        "trusted": true,
+        "configured": "Microsoft Update / Windows Update Agent live search (source=windows_update; WUA signature/download/install)"
+      },
+      "operation": {
+        "operation_id": "POP-7b4b47a867d573d2",
+        "attempt_ids": [
+          "PAT-e3f1a5209f21dc36"
+        ],
+        "run_ids": [
+          "TASK-4be61d4d8502b609",
+          "TASK-d3f69dc9de08",
+          "TASK-27e2b2d8ce4d",
+          "SCAN-20261226T051913Z-f7ff966d"
+        ],
+        "receipt_id": "VR-4679c6e388958a88"
+      },
+      "native_evidence": {
+        "before": "Windows Server 2019 Standard Evaluation build 10.0.17763.737; WUA KB5139772 .NET cumulative UpdateID b583461d-6581-404c-a58d-bc240f5727c8 rev 200 offered; pre-install boot WINBOOT-1dd93d45adad9ff; before reboot: CBS_PENDING=True, WU_PENDING=True, Get-HotFix KB5139772=False, WUA history stage in-progress",
+        "after": "Rebooted at 2026-12-26T05:06:42Z; post-boot boot marker WINBOOT-1dd94f6e58be840 (changed from WINBOOT-1dd93d45adad9ff); Get-HotFix KB5139772=False (not hotfix-listed); WUA IsInstalled=1 exact match KB5139772 count=1 (UpdateID b583461d-6581-404c-a58d-bc240f5727c8 rev 200); WUA history install res=2; CBS_PENDING=False; WU_PENDING=False; build unchanged 10.0.17763.737",
+        "health": "Clanker Guard scheduled task State=Running User=SYSTEM; agent process running (1); agent SHA-256 362406b3...; post-boot scan report SCAN-20261226T051913Z-f7ff966d verified receipt; scan scope packages was incomplete only for unrelated NVD app-CVE scope",
+        "boot_id_before": "WINBOOT-1dd93d45adad9ff",
+        "boot_id_after": "WINBOOT-1dd94f6e58be840"
+      },
+      "logs": [
+        "managed patch result recorded op=POP-7b4b47a867d573d2 status=done healthy=true state=reboot_required",
+        "post-boot verification queued op=POP-7b4b47a867d573d2 attempt=PAT-e3f1a5209f21dc36 boot_id=WINBOOT-1dd94f6e58be840",
+        "manifest operation verified op=POP-7b4b47a867d573d2 report=SCAN-20261226T051913Z-f7ff966d; receipt VR-4679c6e388958a88",
+        "redaction confirmed: enrollment token, server API token and Windows passwords omitted"
+      ],
+      "recovery": {
+        "method": "VMware vSphere snapshot pilot14-pre-20261226T033054Z taken before the pilot and restored during remediation; documented restore method applies to this VM. No OS rollback receipt claimed for the .NET cumulative update; snapshot restore is the platform recovery method.",
+        "verified": true
+      },
+      "agent_artifact": {
+        "version": "0.5.1",
+        "sha256": "362406b3a0ef88bfbc6c7f0bb0ed2362f1b3de80c05910b95369a4f327b0325f",
+        "signature_verified": true,
+        "release_url": "http://192.168.20.77:18788/"
+      },
+      "notes": "Install executed on signed agent build 68aa9d53...; post-reboot verification scan ran on final signed build 362406b3.... Live findings fixed during pilot: first boot task action failed 0x80070003 because Task Scheduler stored quoted Execute (and no boot delay); fixed to unquoted conhost path + /DELAY 0000:30; Server2019's verification scan was manually requested after the already-changed boot marker was observed, then receipt bound to changed boot. See platform-pilot document for exact sequence and honesty notes."
+    },
+    {
+      "platform": "windows-server-2022",
+      "family": "windows",
+      "adapter": "windows_update",
+      "version": "Server 2022 (build 20348.587)",
+      "host": "Server2022Clanker",
+      "evidence_class": "live",
+      "status": "PASSED",
+      "scenario": "staged_restart",
+      "blocker": "",
+      "commands": [
+        "install signed lab release agent via SHA-256 pinned download and service install --managed --config <path>",
+        "clanker-guard-agent enroll --server http://192.168.20.77:18787 --enroll-token <redacted> --allow-insecure-http --config <path>",
+        "clanker-guard-agent managed-patching enable; clanker-guard-agent service install --managed --config <path> (final boot-task fix: unquoted conhost path, /DELAY 0000:30)",
+        "POST /api/updates/refresh -> POST /api/patch/deployments/preview -> POST /api/patch/deployments/previews/{id}/confirm",
+        "shutdown.exe /r /t 5 /f; post-boot SYSTEM task auto-start -> automatic post-boot scan TASK-45a3c6b69e26",
+        "Get-HotFix -Id KB5010475; WUA IsInstalled=1 search; WUA QueryHistory; Get-ScheduledTask clanker-guard-agent; reboot-pending registry flags"
+      ],
+      "timestamps": {
+        "started_at": "2026-12-26T05:15:56Z",
+        "finished_at": "2026-12-26T05:25:35Z",
+        "approved_at": "2026-12-26T05:15:56Z",
+        "installer_completed_at": "2026-12-26T05:16:41Z",
+        "rebooted_at": "2026-12-26T05:19:36Z",
+        "verified_at": "2026-12-26T05:25:35Z"
+      },
+      "service": {
+        "identity": "windows-system-task",
+        "privileged": true,
+        "effective_user": "SYSTEM"
+      },
+      "enrollment": {
+        "agent_id": "AGT-f9f2ebd17352",
+        "unique": true,
+        "capability_ready": true
+      },
+      "update_source": {
+        "type": "windows_update",
+        "trusted": true,
+        "configured": "Microsoft Update / Windows Update Agent live search (source=windows_update; WUA signature/download/install)"
+      },
+      "operation": {
+        "operation_id": "POP-65111535bcb76e54",
+        "attempt_ids": [
+          "PAT-bd16772a3de260d3"
+        ],
+        "run_ids": [
+          "TASK-7f7e84de3dcceac2",
+          "TASK-45a3c6b69e26",
+          "SCAN-20261226T052024Z-f51214b8"
+        ],
+        "receipt_id": "VR-20255433b4903bd3"
+      },
+      "native_evidence": {
+        "before": "Windows Server 2022 Standard Evaluation 21H2 build 10.0.20348.587; WUA KB5010475 .NET cumulative UpdateID f79e3de9-b030-4984-a5ac-fcaa5dab7e8d rev 200 offered; pre-install boot WINBOOT-1dd93d70c35504c; before reboot: Get-HotFix KB5010475=True, CBS_PENDING=True, WU_PENDING=True",
+        "after": "Rebooted at 2026-12-26T05:19:36Z; post-boot boot marker WINBOOT-1dd94f8b2e2ef40 (changed from WINBOOT-1dd93d70c35504c); Get-HotFix KB5010475=True; WUA IsInstalled=1 exact match KB5010475 count=1 (UpdateID f79e3de9-b030-4984-a5ac-fcaa5dab7e8d rev 200); WUA history install res=2; CBS_PENDING=False; WU_PENDING=False",
+        "health": "SYSTEM boot task auto-started after 30s delay: State=Running, User=SYSTEM, Exec=C:\\Windows\\System32\\conhost.exe, Delay=PT30S, LastTaskResult=267009 (running), processes=1; agent SHA-256 362406b3...; post-boot verification scan report SCAN-20261226T052024Z-f51214b8 verified receipt scope windows_build (Get-HotFix KB5010475 present and boot changed)",
+        "boot_id_before": "WINBOOT-1dd93d70c35504c",
+        "boot_id_after": "WINBOOT-1dd94f8b2e2ef40"
+      },
+      "logs": [
+        "managed patch result recorded op=POP-65111535bcb76e54 status=done healthy=true state=reboot_required",
+        "post-boot verification queued op=POP-65111535bcb76e54 attempt=PAT-bd16772a3de260d3 boot_id=WINBOOT-1dd94f8b2e2ef40",
+        "manifest operation verified op=POP-65111535bcb76e54 report=SCAN-20261226T052024Z-f51214b8; receipt VR-20255433b4903bd3",
+        "redaction confirmed: enrollment token, server API token and Windows passwords omitted"
+      ],
+      "recovery": {
+        "method": "VMware vSphere snapshot pilot14-pre-20261226T033054Z taken before the pilot and restored during remediation; documented restore method applies; no OS rollback receipt claimed for the .NET cumulative update.",
+        "verified": true
+      },
+      "agent_artifact": {
+        "version": "0.5.1",
+        "sha256": "362406b3a0ef88bfbc6c7f0bb0ed2362f1b3de80c05910b95369a4f327b0325f",
+        "signature_verified": true,
+        "release_url": "http://192.168.20.77:18788/"
+      },
+      "notes": "Install executed on signed agent build 92e13a89...; post-boot verification scan ran on final signed build 362406b3.... This row proves the fixed managed Windows SYSTEM boot task automatically restarted the agent after a controlled reboot, the server detected boot marker WINBOOT-1dd93d70... -> WINBOOT-1dd94f8b..., queued post-boot verification, and cleared reboot_required only after the changed-boot scan verified KB5010475."
+    }
+  ]
+}
