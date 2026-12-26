@@ -33,7 +33,8 @@ const PAGES: { path: string; name: string }[] = [
 ];
 
 for (const p of PAGES) {
-  test(`axe: ${p.name} has no serious or critical violations`, async ({ page }) => {
+  test(`axe: ${p.name} has no serious or critical violations`, async ({ page, browserName }) => {
+    test.skip(browserName === "firefox", "axe-core crashes the Firefox content process on large pages; Chromium and WebKit cover axe");
     await page.goto(p.path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     const results = await new AxeBuilder({ page })
@@ -53,7 +54,8 @@ for (const p of PAGES) {
   });
 }
 
-test("axe: finding detail panel meets the same bar", async ({ page }) => {
+test("axe: finding detail panel meets the same bar", async ({ page, browserName }) => {
+  test.skip(browserName === "firefox", "axe-core crashes the Firefox content process on large pages; Chromium and WebKit cover axe");
   await page.goto("/vulnerabilities");
   await page.locator("tbody tr button").first().click();
   await expect(page.getByRole("dialog")).toBeVisible();

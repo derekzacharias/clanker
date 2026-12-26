@@ -36,6 +36,10 @@ export default defineConfig({
     storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [] }] },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
+    // Skip CSS color/entrance transitions so theme switches settle before axe
+    // samples computed contrast (especially WebKit, which starts offscreen
+    // transitions lazily). Reduced-motion CSS collapses transition durations.
+    reducedMotion: "reduce",
     // Traces/screenshots retain failures without Firefox's video recorder adding
     // memory pressure that has crashed the renderer during axe scans on CI.
     video: "off",

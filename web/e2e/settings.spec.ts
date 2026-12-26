@@ -81,14 +81,21 @@ test.describe("settings", () => {
       // The command must enroll the endpoint with this server and make it report,
       // not merely install a binary.
       await expect(page.getByText(/--enroll-token/).first()).toBeVisible();
-      // Copying is a real action here, not a decorative button.
-      await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      // Copying is a real action here, not a decorative button. Only Chromium
+      // exposes Playwright's clipboard-read/write permissions, so assert the
+      // visible copy outcome elsewhere without reading the clipboard back.
+      const browserName = page.context().browser()?.browserType().name();
+      if (browserName === "chromium") {
+        await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+      }
       const copy = page.getByRole("button", { name: "Copy Linux install command" });
       await copy.click();
       await expect(copy).toHaveText("Copied");
-      const copied = await page.evaluate(() => navigator.clipboard.readText());
-      expect(copied).toContain("install-agent.sh");
-      expect(copied).toContain("--enroll-token");
+      if (browserName === "chromium") {
+        const copied = await page.evaluate(() => navigator.clipboard.readText());
+        expect(copied).toContain("install-agent.sh");
+        expect(copied).toContain("--enroll-token");
+      }
     } else {
       await expect(page.getByText(/No agent artifacts have been published yet/i)).toBeVisible();
       await expect(page.getByText(/curl -fsSL https:\/\/github.com/)).toHaveCount(0);
