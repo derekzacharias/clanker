@@ -1357,6 +1357,195 @@ func (s *Server) finishManagedVerification(ctx context.Context, op patchops.Oper
 	}
 }
 
+// verifyManifestOperationsFromReport settles update-centric manifest-bound
+// operations when the independent post-change assessment task proves the target
+// is installed (and, where a restart is required, proves a changed boot).
+func (s *Server) verifyManifestOperationsFromReport(ctx context.Context, rep model.Report) {
+	if s.patchops == nil || s.remediate == nil {
+		return
+	}
+	taskID := strings.TrimSpace(rep.Metadata.TaskID)
+	if taskID == "" || rep.Metadata.TaskAttempt <= 0 {
+		return
+	}
+	ops, err := s.patchops.ManifestOperationsPendingVerification(ctx, taskID)
+	if err != nil {
+		return
+	}
+	host := strings.TrimSpace(rep.Metadata.Host)
+	if len(ops) == 0 && host != "" {
+		// A fresh complete post-change assessment may arrive after a lost or
+		// superseded verification task; it can still settle the pending
+		// operation when it was collected after the installer completed.
+		if fallback, ferr := s.patchops.ManifestOperationsPendingVerificationForAsset(ctx, host); ferr == nil {
+			reportStart := time.Time{}
+			if rep.Metadata.StartedAt != (time.Time{}) {
+				reportStart = rep.Metadata.StartedAt.UTC()
+			} else if rep.Metadata.FinishedAt != nil {
+				reportStart = rep.Metadata.FinishedAt.UTC()
+			}
+			for _, op := range fallback {
+				if op.Result == nil || op.Result.CompletedAt.IsZero() || reportStart.IsZero() || reportStart.Before(op.Result.CompletedAt.Add(-5*time.Second)) {
+					continue
+				}
+				ops = append(ops, op)
+			}
+		}
+	}
+	for _, op := range ops {
+		if host == "" || !strings.EqualFold(host, op.Asset) {
+			continue
+		}
+		// Only the exact verification task or a report collected after installer
+		// completion may settle the operation.
+		if op.ScanTaskID != taskID && (op.Result == nil || op.Result.CompletedAt.IsZero() ||
+			rep.Metadata.StartedAt.IsZero() || rep.Metadata.StartedAt.Before(op.Result.CompletedAt.Add(-5*time.Second))) {
+			continue
+		}
+		bootID := strings.TrimSpace(rep.Metadata.BootID)
+		if op.RestartRequired || op.State == patchops.StateRebootRequired {
+			beforeBoot := ""
+			if op.Result != nil {
+				beforeBoot = strings.TrimSpace(op.Result.BootID)
+			}
+			if beforeBoot == "" {
+				if att, aerr := s.patchops.GetAttempt(ctx, op.AttemptID); aerr == nil {
+					beforeBoot = strings.TrimSpace(att.BootMarker)
+				}
+			}
+			if bootID == "" || beforeBoot == "" || strings.EqualFold(bootID, beforeBoot) {
+				continue
+			}
+		}
+		verified, scope, reason := manifestTargetVerifiedInReport(op, rep)
+		if !verified {
+			continue
+		}
+		now := s.opts.Now().UTC()
+		finished := now
+		if rep.Metadata.FinishedAt != nil && !rep.Metadata.FinishedAt.IsZero() {
+			finished = rep.Metadata.FinishedAt.UTC()
+		}
+		receipt := remediate.VerificationReceipt{
+			ActionID: op.ActionID, AttemptID: op.AttemptID,
+			VerificationTaskID: taskID, VerificationTaskAttempt: rep.Metadata.TaskAttempt,
+			VerificationSequence: rep.Metadata.Sequence, BootID: bootID,
+			Asset: op.Asset, Product: endpointFirstNonEmpty(op.PackageName, op.KB, op.ActionLabel),
+			ActionLabel: op.ActionLabel, Outcome: remediate.OutcomeVerified, Reason: reason,
+			EvidenceScope: scope, VerificationReportID: rep.ReportID,
+			VerificationReportEnded: finished.Format(time.RFC3339), VerifiedAt: now,
+			Source: "report", Actor: "managed-verification",
+		}
+		if err := s.remediate.RecordManifestReceipt(ctx, receipt); err != nil {
+			s.log.Warn("record manifest verification receipt", "operation", op.ID, "err", err)
+			continue
+		}
+		if err := s.patchops.MarkManifestVerified(ctx, op.ID, rep.ReportID); err != nil {
+			s.log.Warn("mark manifest operation verified", "operation", op.ID, "err", err)
+			continue
+		}
+		s.log.Info("manifest operation verified", "operation", op.ID, "report", rep.ReportID)
+	}
+}
+
+func manifestTargetVerifiedInReport(op patchops.Operation, rep model.Report) (bool, string, string) {
+	switch op.Manager {
+	case "apt", "dnf":
+		target := strings.TrimSpace(op.TargetVersion)
+		if target == "" {
+			return false, "", ""
+		}
+		for _, pkg := range rep.Inventory.Packages {
+			if !strings.EqualFold(strings.TrimSpace(pkg.Name), strings.TrimSpace(op.PackageName)) {
+				continue
+			}
+			if strings.TrimSpace(pkg.Version) == target {
+				return true, "packages", fmt.Sprintf("Independent post-change assessment %s reports %s installed at %s.", rep.ReportID, op.PackageName, target)
+			}
+		}
+	case "windows_update", "wusa":
+		if rep.Inventory.Windows == nil {
+			return false, "", ""
+		}
+		targetBuild := strings.TrimSpace(op.TargetBuild)
+		win := rep.Inventory.Windows
+		buildMatches := targetBuild != "" && (strings.EqualFold(strings.TrimSpace(win.Build), targetBuild) ||
+			strings.EqualFold(strings.TrimSpace(win.Build), strings.TrimPrefix(targetBuild, "10.0.")) ||
+			strings.EqualFold(strings.TrimSpace(win.Build), "10.0."+targetBuild))
+		kbInstalled := false
+		if op.KB != "" {
+			for _, kb := range win.InstalledUpdates {
+				if strings.EqualFold(strings.TrimSpace(kb), strings.TrimSpace(op.KB)) {
+					kbInstalled = true
+					break
+				}
+			}
+		}
+		if buildMatches || (op.KB != "" && kbInstalled) {
+			return true, "windows_build", fmt.Sprintf("Independent post-change assessment %s reports Windows build %s and KB state for %s.", rep.ReportID, win.Build, op.KB)
+		}
+		if op.KB != "" && windowsHistoryShowsInstall(win, op.KB, op) {
+			return true, "windows_update_history", fmt.Sprintf("Independent post-change assessment %s reports a successful Windows Update install for %s.", rep.ReportID, op.KB)
+		}
+	}
+	return false, "", ""
+}
+
+// windowsHistoryShowsInstall verifies a KB whose latest successful Windows
+// Update history event is an install that occurred around this operation.
+// Definition updates (for example Defender KB2267602) are not listed by
+// Get-HotFix and do not change the OS build, so WUA history plus WUA's own
+// installed-update search are the authoritative native evidence.
+func windowsHistoryShowsInstall(win *model.WindowsState, kb string, op patchops.Operation) bool {
+	if win == nil || len(win.UpdateHistory) == 0 {
+		return false
+	}
+	kb = strings.ToUpper(strings.TrimSpace(kb))
+	type historyEvent struct {
+		date time.Time
+		op   string
+	}
+	var events []historyEvent
+	for _, h := range win.UpdateHistory {
+		operation := strings.ToLower(strings.TrimSpace(h.Operation))
+		result := strings.ToLower(strings.TrimSpace(h.Result))
+		if (operation != "install" && operation != "uninstall") ||
+			(result != "succeeded" && result != "succeeded_with_errors") {
+			continue
+		}
+		matched := false
+		for _, entryKB := range h.KBs {
+			if strings.EqualFold(strings.TrimSpace(entryKB), kb) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			continue
+		}
+		at, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(h.Date))
+		if err != nil {
+			continue
+		}
+		events = append(events, historyEvent{date: at.UTC(), op: operation})
+	}
+	if len(events) == 0 {
+		return false
+	}
+	sort.SliceStable(events, func(i, j int) bool { return events[i].date.Before(events[j].date) })
+	latest := events[len(events)-1]
+	if latest.op != "install" {
+		return false
+	}
+	if op.Result != nil && !op.Result.CompletedAt.IsZero() {
+		cutoff := op.Result.CompletedAt.UTC().Add(-10 * time.Minute)
+		if latest.date.Before(cutoff) {
+			return false
+		}
+	}
+	return true
+}
+
 // verifyRollbacksFromReport settles rollback operations whose dedicated
 // post-reversal verification scan produced a complete, target-matching report.
 // The original operation and attempt are never modified.

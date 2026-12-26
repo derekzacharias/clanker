@@ -180,7 +180,7 @@ func TestWindowsManagedTaskIsProtectedMachineLevel(t *testing.T) {
 	if len(create) != 1 {
 		t.Fatalf("managed task creates = %v", f.calls)
 	}
-	for _, want := range []string{"/SC ONSTART", "/RU SYSTEM", "/RL HIGHEST", "--service-identity=" + patchwire.ServiceWindowsSystemTask} {
+	for _, want := range []string{"/SC ONSTART", "/RU SYSTEM", "/RL HIGHEST", "/DELAY 0000:30", "--service-identity=" + patchwire.ServiceWindowsSystemTask} {
 		if !strings.Contains(create[0], want) {
 			t.Fatalf("managed task create missing %q: %s", want, create[0])
 		}

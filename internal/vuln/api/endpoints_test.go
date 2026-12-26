@@ -461,6 +461,12 @@ func TestCanonicalEndpointsReconcileIdentityFilteringAndPagination(t *testing.T)
 		dupNew.Links.Assessment != "" || dupOld.Links.Assessment != "" {
 		t.Fatalf("duplicate host records: old=%+v new=%+v", dupOld, dupNew)
 	}
+	// A revoked historical endpoint keeps the hostname collision visible and
+	// the legacy host route ambiguous, but must not block deployment to the
+	// new active agent selected by its unique agent ID.
+	if !dupOld.HostnameCollisionActive || dupNew.HostnameCollisionActive {
+		t.Fatalf("active collision flags: old=%v new=%v", dupOld.HostnameCollisionActive, dupNew.HostnameCollisionActive)
+	}
 	rec = endpointGet(t, srv, "/api/endpoints/dup-host", &map[string]any{})
 	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "ambiguous_endpoint_host") {
 		t.Fatalf("ambiguous host detail = %d: %s", rec.Code, rec.Body.String())

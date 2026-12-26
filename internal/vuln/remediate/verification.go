@@ -694,6 +694,23 @@ func (s *Store) insertReceiptTx(ctx context.Context, q queryer, r VerificationRe
 	return err
 }
 
+// RecordManifestReceipt stores the independent verification proof for an
+// update-centric manifest operation that has no remediation action row.
+func (s *Store) RecordManifestReceipt(ctx context.Context, r VerificationReceipt) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if r.Source == "" {
+		r.Source = "report"
+	}
+	if r.CreatedAt.IsZero() {
+		r.CreatedAt = r.VerifiedAt
+	}
+	if r.ID == "" {
+		r.ID = receiptID(r)
+	}
+	return s.insertReceiptTx(ctx, s.db, r)
+}
+
 // MarkVerified resolves an item after a later assessment no longer reports it.
 // This is the only path to "resolved" from a state that is waiting for
 // verification, and it records a verification receipt.

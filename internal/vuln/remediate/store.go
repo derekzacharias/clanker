@@ -182,6 +182,8 @@ INSERT OR IGNORE INTO fix_plan_meta(k, v) VALUES ('version', 0);
 // migrations; creating them in schema above made an upgrade fail on databases
 // that predate action_id/action_key or the plan metadata columns.
 const postMigrationSchema = `
+CREATE INDEX IF NOT EXISTS idx_rem_asset_lower ON remediation_items(lower(asset));
+CREATE INDEX IF NOT EXISTS idx_rem_logical ON remediation_items(lower(asset), lower(vulnerability_id), lower(product), lower(ecosystem));
 CREATE INDEX IF NOT EXISTS idx_rem_action ON remediation_items(action_id, state);
 CREATE INDEX IF NOT EXISTS idx_rem_action_key ON remediation_items(action_key, state);
 CREATE INDEX IF NOT EXISTS idx_remediation_actions_attempt ON remediation_actions(attempt_id);

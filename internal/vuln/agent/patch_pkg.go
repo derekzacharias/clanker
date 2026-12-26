@@ -12,9 +12,10 @@ import (
 const minPatchDiskFreeBytes uint64 = 256 << 20
 
 var (
-	aptLineRe = regexp.MustCompile(`^(Inst|Remv|Purg|Conf)\s+(\S+)(?:\s+\[([^\]]*)\])?(?:\s+\(([^)]*)\))?`)
-	dnfVerbRe = regexp.MustCompile(`(?i)^(installing|install|upgrading|upgrade|downgrading|downgrade|removing|remove|erasing|erase|reinstalling|reinstall|obsoleting|replaced)\s+(.+)$`)
-	dnfPkgRe  = regexp.MustCompile(`(?i)^([A-Za-z0-9._+@-]+)\.(x86_64|aarch64|noarch|i686|ppc64le|s390x|arm64|amd64)\s+(\S+)`)
+	aptLineRe     = regexp.MustCompile(`^(Inst|Remv|Purg|Conf)\s+(\S+)(?:\s+\[([^\]]*)\])?(?:\s+\(([^)]*)\))?`)
+	dnfVerbRe     = regexp.MustCompile(`(?i)^(installing|install|upgrading|upgrade|downgrading|downgrade|removing|remove|erasing|erase|reinstalling|reinstall|obsoleting|replaced)\s+(.+)$`)
+	dnfPkgRe      = regexp.MustCompile(`(?i)^([A-Za-z0-9._+@-]+)\.(x86_64|aarch64|noarch|i686|ppc64le|s390x|arm64|amd64)\s+(\S+)`)
+	dnfSpacePkgRe = regexp.MustCompile(`(?i)^([A-Za-z0-9._+@-]+)\s+(x86_64|aarch64|noarch|i686|ppc64le|s390x|arm64|amd64)\s+(\S+)`)
 )
 
 type aptSimulation struct {
@@ -165,11 +166,22 @@ func parseDNFSimulation(output, stderr, pkg, target string, rollback bool) (dnfS
 		if m := dnfPkgRe.FindStringSubmatch(line); m != nil {
 			pkgName, arch, vers := m[1], m[2], m[3]
 			if strings.EqualFold(pkgName, pkg) && strings.HasPrefix(vers, target) {
-				if strings.HasPrefix(vers, target) {
-					res.targetSeen = true
-					continue
-				}
+				res.targetSeen = true
+				continue
 			}
+			res.changes = append(res.changes, fmt.Sprintf("%s.%s %s", pkgName, arch, vers))
+			continue
+		}
+		// DNF transaction tables print package, architecture and version as
+		// space-separated columns (e.g. "gzip x86_64 1.12-2.el9_8 baseos 156 k").
+		if m := dnfSpacePkgRe.FindStringSubmatch(line); m != nil {
+			pkgName, arch, vers := m[1], m[2], m[3]
+			if strings.EqualFold(pkgName, pkg) && strings.HasPrefix(vers, target) {
+				res.targetSeen = true
+				continue
+			}
+			// Ignore header/other lines that happen to look like package rows
+			// unless they carry a version-like token; real changes are caught.
 			res.changes = append(res.changes, fmt.Sprintf("%s.%s %s", pkgName, arch, vers))
 			continue
 		}
@@ -192,14 +204,14 @@ func parseDNFSimulation(output, stderr, pkg, target string, rollback bool) (dnfS
 			res.changes = append(res.changes, verb+" "+spec)
 		}
 	}
-	if !strings.Contains(combined, identity) {
-		return res, fmt.Errorf("configured vendor repositories do not offer %s", identity)
+	if !res.targetSeen {
+		if !strings.Contains(combined, identity) {
+			return res, fmt.Errorf("configured vendor repositories do not offer %s", identity)
+		}
+		return res, fmt.Errorf("dnf dry run did not schedule an upgrade of %s", identity)
 	}
 	if len(res.changes) > 0 {
 		return res, fmt.Errorf("dnf dry run changes packages outside the approved scope: %s", strings.Join(res.changes, ", "))
-	}
-	if !res.targetSeen && !strings.Contains(combined, identity) {
-		return res, fmt.Errorf("configured vendor repositories do not offer %s", identity)
 	}
 	return res, nil
 }

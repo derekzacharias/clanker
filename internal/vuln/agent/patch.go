@@ -28,6 +28,7 @@ type CommandRunner func(ctx context.Context, cmd Command) (stdout, stderr string
 
 func execRunner(ctx context.Context, cmd Command) (string, string, error) {
 	c := exec.CommandContext(ctx, cmd.Name, cmd.Args...) // #nosec G204 -- fixed platform adapters pass allow-listed executables (apt-get, dnf, rpm, dpkg-query, id, powershell.exe, wusa.exe) and regex-validated package/version/KB identities; no shell interpolation
+	configureCommand(c)
 	if len(cmd.Env) > 0 {
 		c.Env = append(os.Environ(), cmd.Env...)
 	}
@@ -780,7 +781,7 @@ function Invoke-WuaOperation {
       if (Test-UpdateMatch $u $WantID $WantRev $KB) {
         $matches += [pscustomobject]@{
           Update=$u; UID=[string]$u.Identity.UpdateID; Rev=[int]$u.Identity.RevisionNumber;
-          KBs=(Get-UpdateKBList $u); Hidden=[bool]$u.IsHidden; Superseded=[bool]$u.IsSuperseded;
+          KBs=@(Get-UpdateKBList $u); Hidden=[bool]$u.IsHidden; Superseded=[bool]$u.IsSuperseded;
           Uninstallable=[bool]$u.IsUninstallable
         }
       }
@@ -805,7 +806,7 @@ function Invoke-WuaOperation {
       $out.stage='eligibility'; $out.status='ambiguous'; $out.message='multiple offered Windows Update entries match the approved identity; supply exact UpdateID and RevisionNumber'; return $out
     }
     $sel = $matches[0]
-    $out.update_id=$sel.UID; $out.revision=$sel.Rev; $out.kbs=$sel.KBs
+    $out.update_id=$sel.UID; $out.revision=$sel.Rev; $out.kbs=@($sel.KBs)
     $out.hidden=$sel.Hidden; $out.superseded=$sel.Superseded; $out.uninstallable=$sel.Uninstallable
     if ($Action -eq 'install') {
       $out.stage='eligibility'
@@ -871,6 +872,12 @@ function Invoke-WuaOperation {
         $out.status='install_error'; $out.message='installer reported success with an error HRESULT'; return $out
       }
       $out.stage='installed'; $out.status='installed'; $out.message='update installed'
+      try {
+        $installedCheck = $searcher.Search("IsInstalled=1 and Type='Software'")
+        foreach ($u in $installedCheck.Updates) {
+          if (Test-UpdateMatch $u $WantID $WantRev $KB) { $out.installed=$true; break }
+        }
+      } catch { }
       return $out
     }
     $out.stage='eligibility'
@@ -926,27 +933,55 @@ $result | ConvertTo-Json -Compress -Depth 6`
 var windowsBuildRe = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+(?:\.[0-9]+)?$`)
 var windowsUpdateIDRe = regexp.MustCompile(`^\{?[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}?$`)
 
+// flexibleStringList decodes PowerShell ConvertTo-Json output where a
+// single-element array can collapse into a scalar string. WUA updates with one
+// KB are common; rejecting that shape as unreadable would report a successful
+// install as a protocol failure.
+type flexibleStringList []string
+
+func (f *flexibleStringList) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		*f = nil
+		return nil
+	}
+	if strings.HasPrefix(trimmed, "\"") {
+		var one string
+		if err := json.Unmarshal(data, &one); err != nil {
+			return err
+		}
+		*f = flexibleStringList{one}
+		return nil
+	}
+	var many []string
+	if err := json.Unmarshal(data, &many); err != nil {
+		return err
+	}
+	*f = flexibleStringList(many)
+	return nil
+}
+
 type wuaOutcome struct {
-	Action                string   `json:"action"`
-	Stage                 string   `json:"stage"`
-	Status                string   `json:"status"`
-	Message               string   `json:"message"`
-	UpdateID              string   `json:"update_id"`
-	Revision              int      `json:"revision"`
-	KBs                   []string `json:"kbs"`
-	CandidateCount        int      `json:"candidate_count"`
-	Hidden                bool     `json:"hidden"`
-	Superseded            bool     `json:"superseded"`
-	AlreadyInstalled      bool     `json:"already_installed"`
-	Uninstallable         bool     `json:"uninstallable"`
-	DownloadResult        int      `json:"download_result"`
-	DownloadHResult       string   `json:"download_hresult"`
-	UpdateDownloadResult  int      `json:"update_download_result"`
-	UpdateDownloadHResult string   `json:"update_download_hresult"`
-	InstallResult         int      `json:"install_result"`
-	InstallHResult        string   `json:"install_hresult"`
-	RebootRequired        bool     `json:"reboot_required"`
-	Installed             bool     `json:"installed"`
+	Action                string             `json:"action"`
+	Stage                 string             `json:"stage"`
+	Status                string             `json:"status"`
+	Message               string             `json:"message"`
+	UpdateID              string             `json:"update_id"`
+	Revision              int                `json:"revision"`
+	KBs                   flexibleStringList `json:"kbs"`
+	CandidateCount        int                `json:"candidate_count"`
+	Hidden                bool               `json:"hidden"`
+	Superseded            bool               `json:"superseded"`
+	AlreadyInstalled      bool               `json:"already_installed"`
+	Uninstallable         bool               `json:"uninstallable"`
+	DownloadResult        int                `json:"download_result"`
+	DownloadHResult       string             `json:"download_hresult"`
+	UpdateDownloadResult  int                `json:"update_download_result"`
+	UpdateDownloadHResult string             `json:"update_download_hresult"`
+	InstallResult         int                `json:"install_result"`
+	InstallHResult        string             `json:"install_hresult"`
+	RebootRequired        bool               `json:"reboot_required"`
+	Installed             bool               `json:"installed"`
 }
 
 func windowsBuildLine(s string) string {
@@ -1131,11 +1166,14 @@ func runWindows(ctx context.Context, run CommandRunner, op patchwire.Operation, 
 		res.AfterBuild = afterBuild
 		rebootNeeded := wua.RebootRequired || pending
 		res.RestartPending = rebootNeeded
-		targetSatisfied := (targetBuild != "" && compareBuilds(afterBuild, targetBuild) >= 0) || (kb != "" && afterKB)
+		targetSatisfied := (targetBuild != "" && compareBuilds(afterBuild, targetBuild) >= 0) ||
+			(kb != "" && afterKB) || (wua.Installed && (kb != "" || updateID != ""))
 		if targetSatisfied {
 			res.Status, res.Healthy = "done", true
 			if rebootNeeded {
 				res.Note = "update installed and observed; restart required to finish"
+			} else if wua.Installed && !afterKB && (targetBuild == "" || compareBuilds(afterBuild, targetBuild) < 0) {
+				res.Note = "update installed and observed in Windows Update (not listed in Get-HotFix)"
 			} else {
 				res.Note = "update installed and verified"
 			}

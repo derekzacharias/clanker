@@ -959,7 +959,11 @@ func (c *WindowsStateCollector) CollectUpdateSnapshots(ctx context.Context, opts
 		updates[i].Product = base.Product
 		updates[i].Platform = "windows"
 		updates[i].Architecture = base.Architecture
-		updates[i].Build = base.Build
+		// Live WUA update objects do not expose a target build. Never copy the
+		// installed build into the target build field: doing so makes the planner
+		// believe the update is already installed and reject a real offered
+		// cumulative update. Offline catalogs and explicit build metadata remain
+		// untouched.
 	}
 	base.ObservedUpdates = updates
 	for _, u := range updates {

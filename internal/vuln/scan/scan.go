@@ -179,13 +179,17 @@ func runLocal(ctx context.Context, opts Options) (Result, error) {
 		}
 		opts.report(Stage{Name: "discovery", Percent: 12, Detail: "merged offline WSUSSCN2 catalog"})
 	}
-	if len(inv.Packages) == 0 {
+	if len(inv.Packages) == 0 && inv.Windows == nil {
 		return Result{}, fmt.Errorf("inventory returned no packages; refusing to report a clean scan")
 	}
 	if opts.Vendor == "" {
 		opts.Vendor = inv.Asset.DistroID
 	}
-	opts.report(Stage{Name: "discovery", Percent: 20, Detail: fmt.Sprintf("%d packages collected", len(inv.Packages))})
+	detail := fmt.Sprintf("%d packages collected", len(inv.Packages))
+	if inv.Windows != nil {
+		detail += "; Windows servicing state collected"
+	}
+	opts.report(Stage{Name: "discovery", Percent: 20, Detail: detail})
 
 	return finish(ctx, store, opts, started, inv, nil, "local", nil, nil, nil, inv.CollectionErrors)
 }
@@ -1187,14 +1191,6 @@ const msrcMaxAge = 24 * time.Hour
 // reason a patched-looking endpoint reported zero findings: the update list was collected, the
 // advisories were absent, and nothing said the two facts were unrelated. A scan now imports them
 // when they are missing or a day old, bounded, and records what happened either way.
-func hostBootID() string {
-	b, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
 func ensureWindowsAdvisories(ctx context.Context, store *intel.Store, opts Options, in *pipelineInput) []string {
 	if opts.Offline {
 		// An offline refresh is an optional skip, not missing required work: the

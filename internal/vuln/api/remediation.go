@@ -139,6 +139,7 @@ func (s *Server) deriveReport(ctx context.Context, rep model.Report, snapshotSou
 	// verification receipts; advance campaigns once a report settles them.
 	if s.patchops != nil {
 		s.verifyRollbacksFromReport(ctx, rep)
+		s.verifyManifestOperationsFromReport(ctx, rep)
 		if _, perr := s.patchops.SyncActionStates(ctx); perr != nil {
 			s.log.Warn("sync managed patch operation states", "report", rep.ReportID, "err", perr)
 		}

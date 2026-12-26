@@ -2599,6 +2599,104 @@ func (s *Store) RollbacksPendingVerification(ctx context.Context, taskID string)
 	return out, rows.Err()
 }
 
+// ManifestOperationsPendingVerification returns update-centric manifest-bound
+// operations awaiting the scan bound to scan_task_id.
+func (s *Store) ManifestOperationsPendingVerification(ctx context.Context, taskID string) ([]Operation, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations
+		WHERE state = ? AND scan_task_id = ? ORDER BY created_at, id`, StateVerificationPending, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		if !operationHasDeploymentManifest(op.PlanJSON) {
+			continue
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
+}
+
+// ManifestOperationsPendingVerificationForAsset lists verification-pending
+// update-centric manifest operations for an asset, allowing a fresh post-change
+// assessment to settle a task whose original verification scan was lost.
+func (s *Store) ManifestOperationsPendingVerificationForAsset(ctx context.Context, asset string) ([]Operation, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations
+		WHERE state = ? AND lower(asset) = lower(?) ORDER BY created_at, id`, StateVerificationPending, strings.TrimSpace(asset))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Operation
+	for rows.Next() {
+		op, serr := scanOperation(rows)
+		if serr != nil {
+			return nil, serr
+		}
+		if !operationHasDeploymentManifest(op.PlanJSON) {
+			continue
+		}
+		out = append(out, op)
+	}
+	return out, rows.Err()
+}
+
+// MarkManifestVerified settles an update-centric manifest operation from its
+// independent post-change assessment.
+func (s *Store) MarkManifestVerified(ctx context.Context, id, reportID string) error {
+	id = strings.TrimSpace(id)
+	reportID = strings.TrimSpace(reportID)
+	if id == "" || reportID == "" {
+		return errors.New("operation and verification report are required")
+	}
+	nowS := s.now().UTC().Format(time.RFC3339)
+	note := "verified by independent assessment " + reportID
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	op, err := s.getOperationQ(ctx, tx, id)
+	if err != nil {
+		return err
+	}
+	if !operationHasDeploymentManifest(op.PlanJSON) {
+		return ErrTaskStale
+	}
+	if op.State == StateVerified {
+		return nil
+	}
+	if op.State != StateVerificationPending && op.State != StateRebootRequired && op.State != StateApplied {
+		return ErrTaskStale
+	}
+	res, err := tx.ExecContext(ctx, `UPDATE patch_operations SET state = ?, note = ?, updated_at = ?
+		WHERE id = ? AND state IN (?,?,?)`, StateVerified, note, nowS, id, StateVerificationPending, StateRebootRequired, StateApplied)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return nil
+	}
+	if op.AttemptID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE patch_attempts SET state = ?, note = ?, updated_at = ?
+			WHERE id = ? AND operation_id = ?`, StateVerified, note, nowS, op.AttemptID, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
 // MarkRollbackVerified settles a rollback operation with its own disqualifying
 // scan proof while leaving the original operation/attempt history immutable.
 func (s *Store) MarkRollbackVerified(ctx context.Context, id, reportID string) error {

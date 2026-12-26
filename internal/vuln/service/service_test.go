@@ -168,7 +168,7 @@ func TestScheduledTaskOnWindows(t *testing.T) {
 	for _, c := range f.calls {
 		joined += strings.Join(c, " ") + "\n"
 	}
-	wantHeadless := fmt.Sprintf(`"%s" --headless`, windowsHeadlessConhost())
+	wantHeadless := fmt.Sprintf(`%s --headless`, windowsTaskExecutable(windowsHeadlessConhost()))
 	for _, want := range []string{"schtasks /Create", "/SC ONLOGON", wantHeadless, "watch --config"} {
 		if !strings.Contains(joined, want) {
 			t.Fatalf("missing %q in:\n%s", want, joined)

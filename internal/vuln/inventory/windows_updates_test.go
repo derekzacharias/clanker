@@ -90,6 +90,15 @@ func TestParseWindowsUpdateRawFixtureStatesIdentityAndMultipleKBs(t *testing.T) 
 		if c.UpdateID == "11111111-2222-3333-4444-555555555555" && c.RevisionNumber == 2 && len(c.KBs) != 2 {
 			t.Fatalf("candidate KBs = %+v", c.KBs)
 		}
+		// Live WUA updates have no target build metadata. The installed build
+		// must never be copied into TargetBuild or the planner rejects a real
+		// offered cumulative update as already installed.
+		if c.TargetBuild != "" {
+			t.Fatalf("live WUA candidate invented target build %q: %+v", c.TargetBuild, c)
+		}
+		if c.KB == "KB5068861" && c.Build != ws.Build {
+			t.Fatalf("candidate installed-build context = %q, want %q", c.Build, ws.Build)
+		}
 	}
 	if !sawHidden || !sawSuperseded || !sawNoKBFeature {
 		t.Fatalf("states missing: hidden=%v superseded=%v noKBFeature=%v", sawHidden, sawSuperseded, sawNoKBFeature)

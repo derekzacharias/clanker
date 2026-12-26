@@ -416,6 +416,11 @@ func sourceHosts(manager string) []string {
 		if matches, _ := filepath.Glob("/etc/yum.repos.d/*.repo"); len(matches) > 0 {
 			files = append(files, matches...)
 		}
+	case "windows_update":
+		// Trusted native Windows Update endpoints (Microsoft Update). The
+		// capability probe only tests TCP reachability; WUA itself still owns
+		// update discovery and signature verification.
+		return []string{"download.windowsupdate.com:443", "update.microsoft.com:443"}
 	default:
 		return nil
 	}

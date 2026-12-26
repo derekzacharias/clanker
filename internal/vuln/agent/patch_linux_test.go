@@ -521,6 +521,48 @@ func TestRPMExactOfferedEpochArchitectureAndUnhealthy(t *testing.T) {
 	}
 }
 
+func TestRPMDNFTableRowsAcceptExactCandidateAndRejectScope(t *testing.T) {
+	base := func() patchwire.Operation {
+		return withTestAuthorization(patchwire.Operation{
+			ID: "POP-RPM-TABLE", Manager: "dnf", PackageName: "gzip",
+			TargetVersion: "1.12-2.el9_8", PackageArchitecture: "x86_64",
+		})
+	}
+	t.Run("space separated transaction row", func(t *testing.T) {
+		f := &linuxFake{
+			installed: "1.12-1.el9", arch: "x86_64", nextRpm: "1.12-2.el9_8",
+			dnfSim: "Dependencies resolved.\nUpgrading:\n gzip        x86_64       1.12-2.el9_8       baseos       156 k\n\nTransaction Summary\nUpgrade  1 Package\n",
+		}
+		res := RunPatchOperation(context.Background(), base(), PatchOptions{Runner: f.run})
+		if res.Status != "done" || !res.Healthy || res.AfterVersion != "1.12-2.el9_8" || !res.Changed {
+			t.Fatalf("space-separated dnf simulation result = %+v", res)
+		}
+	})
+	t.Run("space separated unexpected dependency", func(t *testing.T) {
+		f := &linuxFake{
+			installed: "1.12-1.el9", arch: "x86_64",
+			dnfSim: "Upgrading:\n gzip        x86_64       1.12-2.el9_8       baseos       156 k\n libfoo      x86_64       2.0-1.el9          baseos       20 k\n",
+		}
+		res := RunPatchOperation(context.Background(), base(), PatchOptions{Runner: f.run})
+		if res.Status != "failed" || res.Stage != "simulate" || !strings.Contains(res.Note, "outside the approved scope") {
+			t.Fatalf("unexpected dependency result = %+v", res)
+		}
+		if f.hasMutatingDNF() {
+			t.Fatalf("rejected space-separated simulation ran mutating dnf: %+v", f.dnfCalls)
+		}
+	})
+	t.Run("space separated missing target", func(t *testing.T) {
+		f := &linuxFake{
+			installed: "1.12-1.el9", arch: "x86_64",
+			dnfSim: "Upgrading:\n libfoo      x86_64       2.0-1.el9          baseos       20 k\n",
+		}
+		res := RunPatchOperation(context.Background(), base(), PatchOptions{Runner: f.run})
+		if res.Status != "failed" || res.Stage != "simulate" || !strings.Contains(res.Note, "do not offer") {
+			t.Fatalf("missing target result = %+v", res)
+		}
+	})
+}
+
 func TestRPMRejectsExcludedDependencyRemovalDowngradeAndErrors(t *testing.T) {
 	cases := []struct {
 		name string

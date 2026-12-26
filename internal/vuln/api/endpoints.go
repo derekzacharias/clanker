@@ -91,6 +91,7 @@ type EndpointRecord struct {
 	ReportedHostname           string                        `json:"reported_hostname,omitempty"`
 	HostnameMismatch           bool                          `json:"hostname_mismatch,omitempty"`
 	HostnameCollision          bool                          `json:"hostname_collision,omitempty"`
+	HostnameCollisionActive    bool                          `json:"hostname_collision_active,omitempty"`
 	HostnameCollisionWith      []string                      `json:"hostname_collision_with,omitempty"`
 	HostnameStatus             string                        `json:"hostname_status"`
 	Lifecycle                  string                        `json:"lifecycle"`
@@ -947,7 +948,9 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 	}
 	// Hostname collisions are reported on every participant, never merged.
 	hostGroups := map[string][]string{}
+	lifecycleByID := map[string]string{}
 	for _, rec := range records {
+		lifecycleByID[rec.ID] = rec.Lifecycle
 		h := strings.ToLower(strings.TrimSpace(rec.Host))
 		if h == "" {
 			continue
@@ -980,6 +983,9 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 			for _, id := range group {
 				if id != records[i].ID {
 					records[i].HostnameCollisionWith = append(records[i].HostnameCollisionWith, id)
+					if lifecycleByID[id] == endpointLifecycleActive {
+						records[i].HostnameCollisionActive = true
+					}
 				}
 			}
 			sort.Strings(records[i].HostnameCollisionWith)

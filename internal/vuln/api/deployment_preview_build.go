@@ -692,8 +692,8 @@ func deploymentEndpointBlock(rec EndpointRecord, ag *fleet.Agent, hasAgent bool)
 	if rec.IdentityConflict {
 		return "endpoint_identity_conflict", endpointFirstNonEmpty(rec.IdentityConflictReason, "canonical endpoint identity is conflicted")
 	}
-	if rec.HostnameCollision {
-		return "endpoint_identity_conflict", "hostname collides with another canonical endpoint; resolve identity before deployment"
+	if rec.HostnameCollision && rec.HostnameCollisionActive {
+		return "endpoint_identity_conflict", "hostname collides with another active canonical endpoint; resolve identity before deployment"
 	}
 	if rec.Type != endpointTypeAgent || strings.TrimSpace(rec.AgentID) == "" {
 		return "no_enrolled_agent", "deployment preview requires an active enrolled agent endpoint"

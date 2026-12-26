@@ -653,12 +653,22 @@ func windowsHeadlessConhost() string {
 	return "conhost.exe"
 }
 
+// windowsTaskExecutable quotes an executable path only when it contains
+// whitespace. Task Scheduler stores an unquoted no-space path cleanly; embedding
+// quotes made the boot-trigger action fail with 0x80070003 on Server 2019.
+func windowsTaskExecutable(path string) string {
+	if strings.ContainsAny(path, " \t") {
+		return `"` + path + `"`
+	}
+	return path
+}
+
 func (m *Manager) installScheduledTask(ctx context.Context) (Status, error) {
 	// A logon task, not a Windows service: no binary in C:\Windows, and it stops when the
 	// user logs out for good (which is when the endpoint is unreachable anyway).
 	// conhost --headless keeps the watcher out of a visible Windows Terminal window.
-	taskCommand := fmt.Sprintf(`"%s" --headless "%s" watch --config "%s" --lock-wait=%s`,
-		windowsHeadlessConhost(), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait)
+	taskCommand := fmt.Sprintf(`%s --headless "%s" watch --config "%s" --lock-wait=%s`,
+		windowsTaskExecutable(windowsHeadlessConhost()), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait)
 	if _, err := m.Run(ctx, "schtasks", "/Create", "/F", "/SC", "ONLOGON", "/TN", Name,
 		"/TR", taskCommand); err != nil {
 		// Task creation is refused on some managed machines ("Access is denied"). A per-user
@@ -736,10 +746,13 @@ func (m *Manager) installScheduledTaskManaged(ctx context.Context) (Status, erro
 	if err := m.protectManagedWindowsPaths(ctx); err != nil {
 		return Status{Platform: m.goos}, err
 	}
-	taskCommand := fmt.Sprintf(`"%s" --headless "%s" watch --config "%s" --lock-wait=%s --service-identity=%s`,
-		windowsHeadlessConhost(), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait, patchwire.ServiceWindowsSystemTask)
+	taskCommand := fmt.Sprintf(`%s --headless "%s" watch --config "%s" --lock-wait=%s --service-identity=%s`,
+		windowsTaskExecutable(windowsHeadlessConhost()), m.ExePath, m.ConfigPath, agent.WatcherRestartLockWait, patchwire.ServiceWindowsSystemTask)
+	// Delay the boot trigger slightly so disk/system services are ready, and
+	// emit the command path without quotes (Task Scheduler otherwise stores a
+	// quoted executable and failed with 0x80070003 at boot on Server 2019).
 	if _, err := m.Run(ctx, "schtasks", "/Create", "/F", "/SC", "ONSTART", "/TN", Name,
-		"/RU", "SYSTEM", "/RL", "HIGHEST", "/TR", taskCommand); err != nil {
+		"/RU", "SYSTEM", "/RL", "HIGHEST", "/DELAY", "0000:30", "/TR", taskCommand); err != nil {
 		return Status{Platform: m.goos}, fmt.Errorf("install protected managed patch task: %w", err)
 	}
 	_, _ = m.Run(ctx, "schtasks", "/End", "/TN", Name)
