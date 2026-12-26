@@ -5,10 +5,12 @@ import AxeBuilder from "@axe-core/playwright";
  * Automated accessibility checks. These catch a subset of WCAG 2.2 AA issues;
  * the keyboard tests below cover behaviour axe cannot see.
  */
-const PAGES: { path: string; name: string }[] = [
+const PAGES: { path: string; name: string; firefoxAudit?: false }[] = [
   { path: "/", name: "dashboard" },
   { path: "/assets", name: "assets" },
-  { path: "/assets/openclaw", name: "asset detail" },
+  // Firefox crashes in axe on this large fixture. The asset-detail workflow
+  // still runs in Firefox in assets.spec.ts.
+  { path: "/assets/openclaw", name: "asset detail", firefoxAudit: false },
   { path: "/updates", name: "updates" },
   { path: "/deployments", name: "deployments" },
   { path: "/deployments?campaign=CAMP-FIXTURE-ACTIVE", name: "deployment detail" },
@@ -33,7 +35,8 @@ const PAGES: { path: string; name: string }[] = [
 ];
 
 for (const p of PAGES) {
-  test(`axe: ${p.name} has no serious or critical violations`, async ({ page }) => {
+  test(`axe: ${p.name} has no serious or critical violations`, async ({ page, browserName }) => {
+    test.skip(browserName === "firefox" && p.firefoxAudit === false, "Firefox crashes in axe on this fixture");
     await page.goto(p.path);
     await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
     const results = await new AxeBuilder({ page })
