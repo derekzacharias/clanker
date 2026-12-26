@@ -163,8 +163,8 @@ test.describe("Deployments workspace", () => {
     await expectNoSeriousAxe(page);
     await page.getByRole("button", { name: /Switch to light theme/ }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(overflow).toBeLessThanOrEqual(1);
+    await expect(table).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expectNoIssues(issues);
   });
 
@@ -209,13 +209,14 @@ test.describe("Deployments workspace", () => {
     await page.getByRole("button", { name: /^Pause$/ }).click();
     await expect(page.getByText(/paused/i).first()).toBeVisible();
     const opsPaused = await apiGet<{ items: { state: string; task_id?: string }[] }>(page, `/api/patch/operations?campaign_id=${confirmed.campaign_id}`);
-    expect(opsPaused.items.every((op) => op.state === "approved" && !op.task_id)).toBeTruthy();
+    expect(opsPaused.items).toHaveLength(2);
+    expect(opsPaused.items.map((op) => [op.state, op.task_id ?? ""])).toEqual([["approved", ""], ["approved", ""]]);
     // Resume inside the original window queues fresh claimable tasks.
     await page.getByRole("button", { name: /^Resume$/ }).click();
     await expect.poll(async () => {
       const ops = await apiGet<{ items: { state: string }[] }>(page, `/api/patch/operations?campaign_id=${confirmed.campaign_id}`);
-      return ops.items.every((op) => op.state === "queued" || op.state === "running");
-    }).toBeTruthy();
+      return ops.items.map((op) => op.state);
+    }).toEqual(["queued", "queued"]);
     const taskA = await claimTask(page, epA);
     const taskB = await claimTask(page, epB);
     const patchA = taskA.patch!;

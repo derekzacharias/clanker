@@ -28,6 +28,7 @@ export default defineConfig({
   reporter: [["list"], ["html", { outputFolder: "./.e2e/report", open: "never" }]],
   use: {
     baseURL: BASE_URL,
+
     // The browser no longer persists the admin token in localStorage. The E2E
     // token-mode server authenticates the seeded suite through a request header
     // (the same X-Guard-Token automation path); auth.spec clears this header to
@@ -36,9 +37,9 @@ export default defineConfig({
     storageState: { cookies: [], origins: [{ origin: BASE_URL, localStorage: [] }] },
     trace: "retain-on-failure",
     screenshot: "only-on-failure",
-    // Skip CSS color/entrance transitions so theme switches settle before axe
-    // samples computed contrast (especially WebKit, which starts offscreen
-    // transitions lazily). Reduced-motion CSS collapses transition durations.
+    // Audit settled theme colors instead of intermediate transition frames.
+    // Reduced-motion CSS disables transitions so axe samples final contrast
+    // (WebKit otherwise starts offscreen transitions lazily).
     reducedMotion: "reduce",
     // Traces/screenshots retain failures without Firefox's video recorder adding
     // memory pressure that has crashed the renderer during axe scans on CI.

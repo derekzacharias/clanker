@@ -73,8 +73,23 @@ test.describe("settings", () => {
     expect(/ago|stale|fresh|No intelligence/i.test(body)).toBeTruthy();
   });
 
-  test("agent install section never shows fabricated release commands", async ({ page }) => {
+  test("agent install section never shows fabricated release commands", async ({ page, browserName }) => {
     const api = await apiGet<Agents>(page, "/api/agents");
+    if (api.install.published && browserName !== "chromium") {
+      // Capture the app's Clipboard API call without browser-specific OS permissions.
+      await page.addInitScript(() => {
+        let copied = "";
+        Object.defineProperty(navigator, "clipboard", {
+          configurable: true,
+          value: {
+            writeText: async (value: string) => {
+              copied = value;
+            },
+            readText: async () => copied,
+          },
+        });
+      });
+    }
     await page.goto("/fleet");
     if (api.install.published) {
       await expect(page.getByText(/curl -fsSL/).first()).toBeVisible();
@@ -82,9 +97,8 @@ test.describe("settings", () => {
       // not merely install a binary.
       await expect(page.getByText(/--enroll-token/).first()).toBeVisible();
       // Copying is a real action here, not a decorative button. Only Chromium
-      // exposes Playwright's clipboard-read/write permissions, so assert the
-      // visible copy outcome elsewhere without reading the clipboard back.
-      const browserName = page.context().browser()?.browserType().name();
+      // exposes Playwright's clipboard permissions; other engines capture the
+      // Clipboard API call through the init-script stub above.
       if (browserName === "chromium") {
         await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
       }
