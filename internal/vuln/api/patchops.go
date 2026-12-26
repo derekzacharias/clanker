@@ -20,6 +20,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
+	"github.com/bgdnvk/clanker/internal/vuln/report"
 	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
@@ -839,7 +840,7 @@ func patchOperationCSV(ops []patchops.Operation) ([]byte, error) {
 			}
 		}
 		row := []string{op.ID, op.AttemptID, strconv.Itoa(op.AttemptNo), op.ActionID, op.ActionLabel, op.Asset, op.AgentID, op.Platform, op.Kind, op.Manager, op.PackageName, op.InstalledVersion, op.TargetVersion, op.TargetBuild, op.KB, op.State, changeOutcome, op.ApprovedBy, fmtTime(op.ApprovedAt), fmtTime(op.WindowStart), fmtTime(op.WindowEnd), op.CampaignID, op.TaskID, op.ScanTaskID, op.RequestedAt.UTC().Format(time.RFC3339), op.UpdatedAt.UTC().Format(time.RFC3339)}
-		if err := w.Write(row); err != nil {
+		if err := w.Write(report.NeutraliseCSVCells(row)); err != nil {
 			return nil, err
 		}
 	}

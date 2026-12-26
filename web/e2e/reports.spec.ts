@@ -11,6 +11,33 @@ type Report = {
 };
 
 test.describe("reports", () => {
+  test("patch report coverage matches the dashboard and downloads scoped JSON", async ({ page }) => {
+    const issues = trackIssues(page);
+    const dash = await apiGet<{ compliance: { denominator: number; total_endpoints: number } }>(page, "/api/patch/dashboard");
+    await page.goto("/reports", { waitUntil: "domcontentloaded" });
+    const panel = page.getByRole("heading", { name: "Patch reports" });
+    await expect(panel).toBeVisible();
+    const coverage = page.getByRole("table", { name: "Patch coverage and compliance" });
+    await expect(coverage.getByRole("row", { name: `Eligible endpoints ${dash.compliance.denominator}` })).toBeVisible();
+    await expect(coverage.getByRole("row", { name: `Total endpoints ${dash.compliance.total_endpoints}` })).toBeVisible();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.getByRole("button", { name: "Export patch JSON" }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe("clanker-guard-patch-coverage.json");
+    const stream = await download.createReadStream();
+    let body = "";
+    for await (const chunk of stream) body += chunk.toString();
+    const parsed = JSON.parse(body) as { kind: string; items: { denominator: number; total_endpoints: number } };
+    expect(parsed.kind).toBe("coverage");
+    expect(parsed.items.denominator).toBe(dash.compliance.denominator);
+    expect(parsed.items.total_endpoints).toBe(dash.compliance.total_endpoints);
+    await page.getByLabel("Report", { exact: true }).selectOption("attention");
+    await expect(page.getByRole("button", { name: "Export patch CSV" })).toBeEnabled();
+    await expect(page).toHaveURL(/\/reports$/);
+    expectNoIssues(issues);
+  });
+
   test("list matches the API and opens the selected report", async ({ page }) => {
     const issues = trackIssues(page);
     const api = await apiGet<{ items: Run[] }>(page, "/api/reports");

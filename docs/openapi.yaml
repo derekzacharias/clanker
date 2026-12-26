@@ -443,6 +443,19 @@ paths:
         "200": { description: Existing queued/running refresh task returned }
         "409": { description: Agent lacks update-refresh capability or is revoked }
         "429": { description: Update refresh cadence/backoff cooldown with next_allowed_at }
+  /api/patch/reports/export:
+    get:
+      summary: Export a current, read-only scoped patch report using dashboard metrics
+      description: A new snapshot is calculated for each download. Coverage follows the default dashboard security policy; unknown and excluded systems are not counted as compliant. Urgent and attention reports include all matching dashboard rows, not a visible page. CSV cells are neutralised for spreadsheet safety; JSON retains typed data.
+      parameters:
+        - { name: kind, in: query, required: true, schema: { type: string, enum: [coverage, urgent, attention] } }
+        - { name: format, in: query, required: true, schema: { type: string, enum: [csv, json] } }
+        - { name: group, in: query, schema: { type: string }, description: "Optional current endpoint group (all endpoints when omitted)." }
+      responses:
+        "200": { description: "CSV or JSON attachment; includes generated_at, scope and policy. JSON total is exported row count." }
+        "400": { description: "Invalid report kind, format, group or export size." }
+        "401": { description: Authentication required }
+        "503": { description: Update domain unavailable }
   /api/patch/dashboard:
     get:
       summary: Shared operational patch dashboard metrics, 30-day stored compliance trend, prioritized actions, recent deployments and freshness/attention summary (read permission)

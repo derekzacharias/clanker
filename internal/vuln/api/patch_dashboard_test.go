@@ -238,6 +238,16 @@ func TestPatchDashboard300EndpointsSharedMetricsDrilldownsAndHistory(t *testing.
 		dash.Compliance.Percent == nil || *dash.Compliance.Percent != 91.3 || dash.EndpointsNeedingUpdates != 24 {
 		t.Fatalf("compliance = %+v needs=%d", dash.Compliance, dash.EndpointsNeedingUpdates)
 	}
+	// The report export shares the complete dashboard population, including
+	// unassessed and stale records. It must never derive compliance from the
+	// first page of endpoint data.
+	var exported struct {
+		Items patchmetrics.ComplianceMetrics `json:"items"`
+	}
+	export := endpointTestHTTP(t, srv.Handler(), "GET", "/api/patch/reports/export?kind=coverage&format=json", "", admin, &exported)
+	if export.Code != http.StatusOK || exported.Items.Denominator != dash.Compliance.Denominator || exported.Items.Coverage != dash.Compliance.Coverage || exported.Items.RequiredUpdatePairs != dash.Compliance.RequiredUpdatePairs {
+		t.Fatalf("report coverage differs from dashboard: %d %+v", export.Code, exported.Items)
+	}
 	cov := dash.Compliance.Coverage
 	if cov.TotalEndpoints != 300 || cov.ActiveEnrolledEndpoints != 290 || cov.EligibleDenominator != 276 ||
 		cov.NotAssessed != 10 || cov.StaleOrPartial != 4 || cov.UnreachableOrUnsupported != 0 ||

@@ -81,19 +81,31 @@ func buildPatchOperationMaps(ctx context.Context, store *patchops.Store) (failed
 		return failed, missed
 	}
 	for _, att := range atts {
-		for _, key := range []string{strings.ToLower(att.Asset), strings.ToLower(att.AgentID)} {
-			if key == "" {
-				continue
-			}
-			switch att.State {
-			case patchops.StateFailed:
-				failed[key] = true
-			case patchops.StateMissedWindow:
-				missed[key] = true
-			}
+		key := patchMetricIdentity(att.AgentID, att.Asset)
+		if key == "" {
+			continue
+		}
+		switch att.State {
+		case patchops.StateFailed:
+			failed[key] = true
+		case patchops.StateMissedWindow:
+			missed[key] = true
 		}
 	}
+
 	return failed, missed
+}
+
+// Explicit agent identity takes precedence over a reused hostname. Legacy
+// host-only work is not silently attributed to another enrolled agent.
+func patchMetricIdentity(agentID, host string) string {
+	if a := strings.ToLower(strings.TrimSpace(agentID)); a != "" {
+		return "agent:" + a
+	}
+	if h := strings.ToLower(strings.TrimSpace(host)); h != "" {
+		return "host:" + h
+	}
+	return ""
 }
 
 func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
@@ -102,6 +114,10 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
+	isReport := r.URL.Path == "/api/patch/reports/export"
+	if isReport && !validatePatchReportExport(w, q.Get("kind"), q.Get("format")) {
+		return
+	}
 	groupSpec := strings.TrimSpace(q.Get("group"))
 	if strings.EqualFold(groupSpec, "all") {
 		groupSpec = ""
@@ -116,6 +132,7 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 		s.writeDatasetError(w, err)
 		return
 	}
+	identityRecords := records // resolve explicit agent identity before filtering scope
 	scope := patchmetrics.DefaultScope()
 	scopeKey := scope.Type
 	allowed := map[string]bool{}
@@ -172,7 +189,7 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 	byAgent := map[string]EndpointRecord{}
 	byID := map[string]EndpointRecord{}
 	byHost := map[string][]EndpointRecord{}
-	for _, rec := range records {
+	for _, rec := range identityRecords {
 		byID[rec.ID] = rec
 		if rec.AgentID != "" {
 			byAgent[strings.ToLower(rec.AgentID)] = rec
@@ -186,15 +203,14 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 	epInputs := make([]patchmetrics.EndpointInput, 0, len(records))
 	for i := range records {
 		rec := &records[i]
-		hostKey := strings.ToLower(strings.TrimSpace(rec.Host))
-		agentKey := strings.ToLower(strings.TrimSpace(rec.AgentID))
+		identity := patchMetricIdentity(rec.AgentID, rec.Host)
 		epInputs = append(epInputs, patchmetrics.EndpointInput{
 			ID: rec.ID, Host: rec.Host, AgentID: rec.AgentID, Type: rec.Type, Lifecycle: rec.Lifecycle,
 			AssessmentStatus: rec.AssessmentStatus, UpdatesReported: rec.Updates.Reported,
 			UpdatesStatus: rec.Updates.Status, RebootPendingKnown: rec.RebootPendingKnown,
 			RebootPending: rec.RebootPending, IdentityConflict: rec.IdentityConflict,
-			WindowMissed: missedOps[hostKey] || (agentKey != "" && missedOps[agentKey]),
-			PatchFailed:  failedOps[hostKey] || (agentKey != "" && failedOps[agentKey]),
+			WindowMissed: missedOps[identity],
+			PatchFailed:  failedOps[identity],
 		})
 	}
 	obsInputs := make([]patchmetrics.ObservationInput, 0, len(observations))
@@ -214,7 +230,7 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		hostLower := strings.ToLower(strings.TrimSpace(obs.Host))
-		if recID == "" && hostLower != "" {
+		if recID == "" && obs.AgentID == "" && !strings.HasPrefix(obs.EndpointID, "agent:") && hostLower != "" {
 			if matches := byHost[hostLower]; len(matches) == 1 {
 				found := matches[0]
 				rec = &found
@@ -300,15 +316,13 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 			memberKeys := map[string]bool{}
 			for i := range records {
 				rec := &records[i]
-				for _, key := range []string{rec.ID, rec.AgentID, rec.Host} {
-					if strings.TrimSpace(key) != "" {
-						memberKeys[strings.ToLower(strings.TrimSpace(key))] = true
-					}
+				if key := patchMetricIdentity(rec.AgentID, rec.Host); key != "" {
+					memberKeys[key] = true
 				}
 			}
 			for _, op := range ops {
 				if selectedGroup != nil {
-					if !memberKeys[strings.ToLower(strings.TrimSpace(op.Asset))] && !memberKeys[strings.ToLower(strings.TrimSpace(op.AgentID))] {
+					if !memberKeys[patchMetricIdentity(op.AgentID, op.Asset)] {
 						continue
 					}
 					if len(recent) >= 10 {
@@ -344,6 +358,10 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 	sort.SliceStable(recent, func(i, j int) bool { return recent[i].UpdatedAt.After(recent[j].UpdatedAt) })
 	snapshot := patchmetrics.Compute(now, epInputs, obsInputs, recent)
 	snapshot.Scope = scope
+	if isReport {
+		writePatchReportExport(w, snapshot, q.Get("kind"), q.Get("format"))
+		return
+	}
 	if err := patchmetrics.RecordSnapshot(ctx, s.store.DB(), scopeKey, snapshot.Policy.Key, now, snapshot); err != nil {
 		s.log.Warn("record patch metric snapshot failed", "err", err)
 	}
