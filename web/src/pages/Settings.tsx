@@ -705,6 +705,7 @@ function GeneralOperations() {
   const [secretSet, setSecretSet] = useState(false);
   const [clearSecret, setClearSecret] = useState(false);
   const [digestHours, setDigestHours] = useState(24);
+  const [patchDigest, setPatchDigest] = useState(true);
   const [refreshHours, setRefreshHours] = useState(24);
   const [runbookTemplate, setRunbookTemplate] = useState("");
   const [saving, setSaving] = useState(false);
@@ -718,6 +719,7 @@ function GeneralOperations() {
     setWebhook(ops["notify.webhook_url"] ?? "");
     setSecretSet(Boolean(vals.webhook_secret_set));
     setDigestHours(Number(ops["notify.digest_hours"] ?? "24") || 24);
+    setPatchDigest(!["0", "false", "off", "no", "disabled"].includes((ops["notify.patch_digest"] ?? "on").toLowerCase()));
     setRefreshHours(Number(ops["feeds.refresh_hours"] ?? "24") || 24);
     setRunbookTemplate(ops["runbook.template"] ?? "");
     setLoaded(true);
@@ -729,6 +731,7 @@ function GeneralOperations() {
       const operations: Record<string, string> = {
         "notify.webhook_url": webhook.trim(),
         "notify.digest_hours": String(digestHours),
+        "notify.patch_digest": patchDigest ? "on" : "off",
         "feeds.refresh_hours": String(refreshHours),
         "runbook.template": runbookTemplate,
       };
@@ -814,6 +817,17 @@ function GeneralOperations() {
           </Field>
           <Field label="Digest interval (hours)" htmlFor="ops-digest">
             <Input id="ops-digest" type="number" min={1} max={168} value={digestHours} onChange={(e) => setDigestHours(Number(e.target.value))} />
+          </Field>
+          <Field label="Patch report alerts" htmlFor="ops-patch-digest" hint="Include overdue urgent updates, high-impact patch failures and stale update health in the signed webhook digest. Identifiers and counts only; no package versions or evidence detail.">
+            <label className="flex min-h-10 items-center gap-2 text-sm">
+              <input
+                id="ops-patch-digest"
+                type="checkbox"
+                checked={patchDigest}
+                onChange={(e) => setPatchDigest(e.target.checked)}
+              />
+              Include patch alerts in the digest
+            </label>
           </Field>
           <Field label="Intelligence refresh (hours)" htmlFor="ops-feeds" hint="KEV and EPSS. Priority and SLAs depend on them staying current.">
             <Input id="ops-feeds" type="number" min={1} max={168} value={refreshHours} onChange={(e) => setRefreshHours(Number(e.target.value))} />

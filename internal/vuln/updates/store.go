@@ -1491,12 +1491,27 @@ func aggregateSourceStatus(sources []model.UpdateSourceState) string {
 	if len(sources) == 0 {
 		return model.UpdateSourceUnknown
 	}
+	hasFreshComplete := false
+	for _, src := range sources {
+		if src.Status == model.UpdateSourceFreshComplete {
+			hasFreshComplete = true
+			break
+		}
+	}
 	priority := []string{model.UpdateSourceUnreachable, model.UpdateSourceUnknown, model.UpdateSourcePartial, model.UpdateSourceUnsupported, model.UpdateSourceStale, model.UpdateSourceFreshComplete}
 	for _, want := range priority {
 		for _, src := range sources {
-			if src.Status == want {
-				return want
+			if src.Status != want {
+				continue
 			}
+			// An optional application adapter reporting "not installed /
+			// unsupported target" must not poison the freshness of a healthy
+			// OS update source on the same endpoint (for example a Windows
+			// Server without Microsoft Edge still has fresh WUA evidence).
+			if hasFreshComplete && src.Provider == "windows_app" && want == model.UpdateSourceUnsupported {
+				continue
+			}
+			return want
 		}
 	}
 	return sources[0].Status

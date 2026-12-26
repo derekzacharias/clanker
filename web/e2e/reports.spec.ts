@@ -20,10 +20,15 @@ test.describe("reports", () => {
     const coverage = page.getByRole("table", { name: "Patch coverage and compliance" });
     await expect(coverage.getByRole("row", { name: `Eligible endpoints ${dash.compliance.denominator}` })).toBeVisible();
     await expect(coverage.getByRole("row", { name: `Total endpoints ${dash.compliance.total_endpoints}` })).toBeVisible();
+    await page.getByRole("button", { name: "Export patch JSON" }).click();
+    const exportDialog = page.getByRole("dialog", { name: "Confirm patch report export" });
+    await expect(exportDialog).toBeVisible();
+    await expect(exportDialog.getByText(/Rows in snapshot:/)).toBeVisible();
     const [download] = await Promise.all([
       page.waitForEvent("download"),
-      page.getByRole("button", { name: "Export patch JSON" }).click(),
+      exportDialog.getByRole("button", { name: /Download JSON/ }).click(),
     ]);
+    await expect(exportDialog).toHaveCount(0);
     expect(download.suggestedFilename()).toBe("clanker-guard-patch-coverage.json");
     const stream = await download.createReadStream();
     let body = "";
@@ -35,6 +40,53 @@ test.describe("reports", () => {
     await page.getByLabel("Report", { exact: true }).selectOption("attention");
     await expect(page.getByRole("button", { name: "Export patch CSV" })).toBeEnabled();
     await expect(page).toHaveURL(/\/reports$/);
+    expectNoIssues(issues);
+  });
+
+  test("patch compliance report filters, expands details and exports the persisted snapshot", async ({ page }) => {
+    const issues = trackIssues(page);
+    await page.goto("/reports", { waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("heading", { name: "Patch reports" })).toBeVisible();
+    await page.getByLabel("Report", { exact: true }).selectOption("compliance");
+    const table = page.getByRole("table", { name: "Patch report rows: Endpoint compliance detail" });
+    await expect(table).toBeVisible();
+    const row = table.locator("tbody tr", { hasText: "fixture-endpoint-000" }).first();
+    await expect(row).toBeVisible();
+    await expect(row).toContainText(/non.compliant/i);
+    await table.getByRole("button", { name: "Details for AGT-FIXTURE0000" }).click();
+    await expect(table.getByText("fixture-agent-pkg").first()).toBeVisible();
+    await expect(table.getByText(/Missing update IDs/)).toBeVisible();
+
+    // Shared filters apply server-side and reset the persisted snapshot.
+    await page.getByLabel("OS", { exact: true }).fill("Ubuntu");
+    await page.getByLabel("Status", { exact: true }).fill("non_compliant");
+    await expect(page.locator(".mono", { hasText: /^PRS-/ }).first()).toBeVisible();
+    await expect(table.locator("tbody tr", { hasText: "fixture-endpoint-001" })).toHaveCount(0);
+
+    // Policy selector changes required-update scope and is shown in report metadata.
+    await page.getByLabel("Required update policy").selectOption({ index: 3 });
+    await expect(page.getByText(/Policy scope: Weekly Workstations/)).toBeVisible();
+
+    await page.getByLabel("Status", { exact: true }).fill("");
+    await page.getByLabel("OS", { exact: true }).fill("");
+    await expect(table.locator("tbody tr", { hasText: "fixture-endpoint-000" }).first()).toBeVisible();
+    const csvRow = table.locator("tbody tr", { hasText: "fixture-endpoint-000" }).first();
+    await expect(csvRow).toBeVisible();
+    await page.getByRole("button", { name: "Export patch CSV" }).click();
+    const dialog = page.getByRole("dialog", { name: "Confirm patch report export" });
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      dialog.getByRole("button", { name: /Download CSV/ }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe("clanker-guard-patch-compliance.csv");
+    const stream = await download.createReadStream();
+    let body = "";
+    for await (const chunk of stream) body += chunk.toString();
+    expect(body.split("\n")[0]).toContain("snapshot_id");
+    expect(body).toContain("fixture-endpoint-000");
+
+    // The existing assessment report list remains below the patch reports panel.
+    await expect(page.getByRole("table", { name: "Stored assessment reports" })).toBeVisible();
     expectNoIssues(issues);
   });
 

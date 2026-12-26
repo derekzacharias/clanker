@@ -57,6 +57,9 @@ func EnsureSchema(db *sql.DB) error {
 	if _, err := db.Exec(snapshotSchema); err != nil {
 		return fmt.Errorf("initialise patch metric snapshots: %w", err)
 	}
+	if err := ensureReportSnapshotSchema(db); err != nil {
+		return err
+	}
 	return nil
 }
 
