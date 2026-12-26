@@ -803,6 +803,12 @@ func (m *Manager) protectManagedWindowsPaths(ctx context.Context) error {
 			return fmt.Errorf("protect patch journal %s: %w", journal, err)
 		}
 	}
+	if cacheDir := agent.WindowsAppInstallerCacheDir(); cacheDir != "" {
+		if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+			return fmt.Errorf("create protected application installer cache %s: %w", cacheDir, err)
+		}
+		paths = append(paths, cacheDir)
+	}
 	for _, path := range paths {
 		grantSystem, grantAdmins := "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"
 		if info, err := os.Stat(path); err == nil && info.IsDir() {

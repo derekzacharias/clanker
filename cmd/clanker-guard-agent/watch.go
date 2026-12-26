@@ -19,6 +19,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/report"
 	"github.com/bgdnvk/clanker/internal/vuln/scan"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // cmdWatch makes the endpoint available for scans requested from the dashboard.
@@ -383,7 +384,19 @@ var collectUpdateSnapshots = productionCollectUpdateSnapshots
 func productionCollectUpdateSnapshots(ctx context.Context, cfg agent.Config) ([]model.UpdateSnapshot, error) {
 	if runtime.GOOS == "windows" {
 		collector := &inventory.WindowsStateCollector{}
-		return collector.CollectUpdateSnapshots(ctx, inventory.Options{Root: "/"})
+		snaps, err := collector.CollectUpdateSnapshots(ctx, inventory.Options{Root: "/"})
+		now := time.Now().UTC()
+		inst, osArch, derr := inventory.DetectEdge(ctx, nil)
+		if derr != nil {
+			snaps = append(snaps, model.UpdateSnapshot{
+				Provider: "windows_app", Platform: "windows", Source: "edge_enterprise",
+				SourceKind: "curated_vendor_catalog", Status: model.UpdateSourceUnsupported,
+				Reason: "Microsoft Edge read-only detection failed: " + derr.Error(), CollectedAt: now,
+			})
+		} else {
+			snaps = append(snaps, winapps.EdgeUpdateSnapshot(inst, osArch, winapps.Default(), now))
+		}
+		return snaps, err
 	}
 	if runtime.GOOS == "linux" {
 		return inventory.CollectLinuxUpdateSnapshots(ctx)

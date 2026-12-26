@@ -1,12 +1,14 @@
 package api
 
 import (
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 func TestManifestTargetVerifiedInReportMatchesExactPackageAndWindowsIdentity(t *testing.T) {
@@ -89,5 +91,32 @@ func TestDeploymentEndpointBlockIgnoresRevokedHistoricalHostnameCollision(t *tes
 	rec.HostnameCollisionActive = true
 	if reason, _ := deploymentEndpointBlock(rec, nil, false); reason != "endpoint_identity_conflict" {
 		t.Fatalf("active collision reason = %q", reason)
+	}
+}
+
+func TestManifestTargetVerificationForCuratedEdge(t *testing.T) {
+	op := patchops.Operation{Manager: winapps.EdgeManager, TargetVersion: "159.0.4402.78"}
+	// Independent inventory package path.
+	repPkg := model.Report{ReportID: "SCAN-EDGE-1", Inventory: model.Inventory{Packages: []model.Package{{
+		Name: "Microsoft Edge", Version: "159.0.4402.78", Publisher: "Microsoft Corporation",
+		Ecosystem: model.EcosystemWindows, Arch: "x64", Scope: "machine",
+	}}}}
+	if ok, scope, reason := manifestTargetVerifiedInReport(op, repPkg); !ok || scope != "applications" || !strings.Contains(reason, "159.0.4402.78") {
+		t.Fatalf("edge package verification = %v %q %q", ok, scope, reason)
+	}
+	// Read-only native detection snapshot path (current Edge has zero offered candidates).
+	repSnap := model.Report{ReportID: "SCAN-EDGE-2", UpdateObservations: []model.UpdateSnapshot{{
+		Provider: winapps.ProviderWindowsApp, Platform: "windows", Source: winapps.EdgeSource,
+		Status: model.UpdateSourceFreshComplete, InstalledVersion: "159.0.4402.78",
+	}}}
+	if ok, scope, reason := manifestTargetVerifiedInReport(op, repSnap); !ok || scope != "applications" || !strings.Contains(reason, "159.0.4402.78") {
+		t.Fatalf("edge snapshot verification = %v %q %q", ok, scope, reason)
+	}
+	repOld := model.Report{ReportID: "SCAN-EDGE-3", UpdateObservations: []model.UpdateSnapshot{{
+		Provider: winapps.ProviderWindowsApp, Platform: "windows", Source: winapps.EdgeSource,
+		Status: model.UpdateSourceFreshComplete, InstalledVersion: "159.0.4402.55",
+	}}}
+	if ok, _, _ := manifestTargetVerifiedInReport(op, repOld); ok {
+		t.Fatal("wrong Edge installed version verified")
 	}
 }

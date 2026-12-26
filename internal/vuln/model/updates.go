@@ -34,19 +34,23 @@ const (
 // agent report (or produced by a refresh/assessment task). Absence of any
 // snapshot on an old-agent report is treated as unknown, never as clean.
 type UpdateSnapshot struct {
-	Provider     string            `json:"provider,omitempty"`    // apt | dnf | windows_update
-	Platform     string            `json:"platform,omitempty"`    // debian | rhel | windows
-	Source       string            `json:"source,omitempty"`      // native source identifier (repo/wsus/wua/offline_catalog)
-	Status       string            `json:"status"`                // fresh_complete|partial|stale|unsupported|unreachable|unknown
-	SourceKind   string            `json:"source_kind,omitempty"` // live_wua|offline_catalog|unavailable|native
-	Reason       string            `json:"reason,omitempty"`
-	Freshness    string            `json:"freshness,omitempty"`
-	Product      string            `json:"product,omitempty"`
-	Build        string            `json:"build,omitempty"`
-	Architecture string            `json:"architecture,omitempty"`
-	CollectedAt  time.Time         `json:"collected_at"`
-	MetadataTime *time.Time        `json:"metadata_time,omitempty"`
-	Candidates   []UpdateCandidate `json:"candidates,omitempty"`
+	Provider     string `json:"provider,omitempty"`    // apt | dnf | windows_update
+	Platform     string `json:"platform,omitempty"`    // debian | rhel | windows
+	Source       string `json:"source,omitempty"`      // native source identifier (repo/wsus/wua/offline_catalog)
+	Status       string `json:"status"`                // fresh_complete|partial|stale|unsupported|unreachable|unknown
+	SourceKind   string `json:"source_kind,omitempty"` // live_wua|offline_catalog|unavailable|native
+	Reason       string `json:"reason,omitempty"`
+	Freshness    string `json:"freshness,omitempty"`
+	Product      string `json:"product,omitempty"`
+	Build        string `json:"build,omitempty"`
+	Architecture string `json:"architecture,omitempty"`
+	// InstalledVersion carries the read-only native installed version for
+	// curated application sources (for example Microsoft Edge) even when no
+	// update is offered. It is observation evidence, not an offered candidate.
+	InstalledVersion string            `json:"installed_version,omitempty"`
+	CollectedAt      time.Time         `json:"collected_at"`
+	MetadataTime     *time.Time        `json:"metadata_time,omitempty"`
+	Candidates       []UpdateCandidate `json:"candidates,omitempty"`
 }
 
 // UpdateCandidate is one normalized offered/observed update from a native
@@ -108,6 +112,8 @@ type UpdateObservation struct {
 	CVEs                  []string  `json:"cves,omitempty"`
 	EligibleForDeployment bool      `json:"eligible_for_deployment"`
 	BlockedReason         string    `json:"blocked_reason,omitempty"`
+	AdapterSupported      bool      `json:"adapter_supported,omitempty"`
+	AdapterBlockedReason  string    `json:"adapter_blocked_reason,omitempty"`
 	// Effective disposition for this endpoint (pending when no decision applies
 	// or when the matching decision is expired/review-due).
 	DispositionState         string `json:"disposition_state,omitempty"`

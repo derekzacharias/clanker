@@ -759,3 +759,22 @@ func containsString(list []string, want string) bool {
 	}
 	return false
 }
+
+func TestEndpointSnapshotVersionIgnoresHeartbeatLastSeenOnly(t *testing.T) {
+	now := time.Now().UTC()
+	rec := EndpointRecord{ID: "AGT-1", Host: "win11", Lifecycle: "active", Connectivity: "online", Online: true}
+	seen := now
+	rec.LastSeen = &seen
+	first := endpointSnapshotVersion([]EndpointRecord{rec})
+	later := now.Add(25 * time.Second)
+	rec.LastSeen = &later
+	onlineSame := endpointSnapshotVersion([]EndpointRecord{rec})
+	if first != onlineSame {
+		t.Fatal("heartbeat last_seen alone invalidated endpoint snapshot")
+	}
+	rec.Online = false
+	rec.Connectivity = "offline"
+	if endpointSnapshotVersion([]EndpointRecord{rec}) == first {
+		t.Fatal("connectivity change did not invalidate endpoint snapshot")
+	}
+}

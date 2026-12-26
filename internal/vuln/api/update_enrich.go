@@ -7,6 +7,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/msrc"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // enrichWindowsUpdateObservations fills optional Windows update evidence
@@ -34,8 +35,14 @@ func (s *Server) enrichWindowsUpdateObservations(ctx context.Context, rep *model
 			reportArch = rep.WindowsDiagnostics.Architecture
 		}
 	}
+	now := s.opts.Now().UTC()
 	for i := range rep.UpdateObservations {
 		snap := &rep.UpdateObservations[i]
+		if strings.EqualFold(snap.Provider, winapps.ProviderWindowsApp) || strings.EqualFold(snap.Source, winapps.EdgeSource) {
+			winapps.ValidateAndEnrichEdgeSnapshot(snap, winapps.Default(), now)
+			s.enrichWindowsAppCVEs(ctx, snap)
+			continue
+		}
 		if strings.EqualFold(snap.Provider, "apt") || strings.EqualFold(snap.Provider, "dnf") {
 			s.enrichLinuxUpdateCVEs(ctx, snap)
 			continue
@@ -149,6 +156,58 @@ func (s *Server) enrichLinuxUpdateCVEs(ctx context.Context, snap *model.UpdateSn
 		sort.Strings(cves)
 		cand.CVEs = cves
 		if (cand.Severity == "" || strings.EqualFold(cand.Severity, "unknown")) && best != "" {
+			cand.Severity = best
+		}
+	}
+}
+
+// enrichWindowsAppCVEs optionally links CVEs already validated by assessment
+// findings for the exact Microsoft Edge product and target version. Vendor
+// release CVEs from the curated catalog remain authoritative; missing local
+// assessment data never removes them or invents a mapping.
+func (s *Server) enrichWindowsAppCVEs(ctx context.Context, snap *model.UpdateSnapshot) {
+	if s == nil || s.store == nil || snap == nil {
+		return
+	}
+	rank := map[string]int{"": 0, "unknown": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+	for i := range snap.Candidates {
+		cand := &snap.Candidates[i]
+		if !strings.EqualFold(cand.Product, winapps.EdgeDisplayName) || strings.TrimSpace(cand.TargetVersion) == "" {
+			continue
+		}
+		rows, err := s.store.DB().QueryContext(ctx, `SELECT DISTINCT vulnerability_id, severity
+			FROM remediation_items WHERE lower(product) = lower(?) AND lower(fixed_version) = lower(?)
+			AND vulnerability_id LIKE 'CVE-%'`, winapps.EdgeDisplayName, cand.TargetVersion)
+		if err != nil {
+			continue
+		}
+		seen := map[string]bool{}
+		best := cand.Severity
+		for _, cve := range cand.CVEs {
+			seen[strings.ToUpper(strings.TrimSpace(cve))] = true
+		}
+		for rows.Next() {
+			var cve, sev string
+			if err := rows.Scan(&cve, &sev); err != nil {
+				continue
+			}
+			cve = strings.ToUpper(strings.TrimSpace(cve))
+			if cve != "" {
+				seen[cve] = true
+			}
+			sev = strings.ToLower(strings.TrimSpace(sev))
+			if rank[sev] > rank[best] {
+				best = sev
+			}
+		}
+		_ = rows.Close()
+		var list []string
+		for cve := range seen {
+			list = append(list, cve)
+		}
+		sort.Strings(list)
+		cand.CVEs = list
+		if best != "" {
 			cand.Severity = best
 		}
 	}

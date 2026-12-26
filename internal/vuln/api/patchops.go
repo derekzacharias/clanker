@@ -20,6 +20,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/remediate"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // Managed endpoint patch orchestration.
@@ -224,14 +225,31 @@ func managedPlanTarget(plan patchplan.Plan) (platform, kind, manager, reason str
 		platform, kind, manager = "rhel", patchwire.KindPackageUpgrade, "dnf"
 	case patchplan.KindWindowsCumulative:
 		platform, kind, manager = "windows", patchwire.KindWindowsCumulative, "windows_update"
+	case patchplan.KindWindowsApplication:
+		if plan.Manager != winapps.EdgeManager {
+			return "", "", "", "managed execution supports Debian/Ubuntu, Rocky/RHEL, Windows cumulative updates and the curated Microsoft Edge Stable x64 adapter; general WinGet/desktop application execution is unsupported", false
+		}
+		rel, ok := winapps.Default().FindRelease(plan.ApplicationID, plan.ApplicationChannel, plan.PackageArchitecture, plan.Target)
+		if !ok || !strings.EqualFold(plan.ApplicationID, winapps.AppMicrosoftEdge) ||
+			plan.PackageName != winapps.EdgeDisplayName ||
+			plan.UpdateID != winapps.UpdateID(winapps.AppMicrosoftEdge, rel.Channel, rel.Architecture) {
+			return "", "", "", "the Microsoft Edge application target is not an exact release in the curated trusted catalog", false
+		}
+		platform, kind, manager = "windows", patchwire.KindApplicationUpgrade, winapps.EdgeManager
 	default:
-		return "", "", "", "managed execution initially supports Debian/Ubuntu, Rocky/RHEL and Windows cumulative updates; use the manual guidance for this action", false
+		return "", "", "", "managed execution initially supports Debian/Ubuntu, Rocky/RHEL, Windows cumulative updates and curated Microsoft Edge Stable x64; use the manual guidance for this action", false
 	}
 	if kind == patchwire.KindWindowsCumulative && strings.TrimSpace(plan.KB) == "" {
 		return "", "", "", "the Windows action has no validated KB identifier", false
 	}
 	if kind == patchwire.KindPackageUpgrade && (strings.TrimSpace(plan.PackageName) == "" || strings.TrimSpace(plan.Target) == "") {
 		return "", "", "", "the action has no validated package name and target version", false
+	}
+	if kind == patchwire.KindApplicationUpgrade {
+		if strings.TrimSpace(plan.ApplicationID) == "" || strings.TrimSpace(plan.ApplicationChannel) == "" ||
+			strings.TrimSpace(plan.PackageArchitecture) == "" || strings.TrimSpace(plan.Target) == "" {
+			return "", "", "", "the curated application action is missing its exact typed identity", false
+		}
 	}
 	return platform, kind, manager, "", true
 }
@@ -342,7 +360,7 @@ func (s *Server) buildManagedOperationRequestWith(ctx context.Context, actionID,
 	if !found {
 		return patchops.OperationRequest{}, &managedActionError{http.StatusConflict, "agent_required", "no active endpoint agent is enrolled for " + plan.Asset}
 	}
-	if ok, reason := managedAgentEligibility(ag, platform, manager); !ok {
+	if ok, reason := managedAgentEligibilityForApplication(ag, platform, manager, plan.ApplicationID, plan.ApplicationChannel, plan.PackageArchitecture); !ok {
 		status := http.StatusConflict
 		message := patchwire.CapabilityBlockedMessage(reason, plan.Asset)
 		if reason == "endpoint_not_opted_in" {
@@ -394,6 +412,7 @@ func (s *Server) handlePatchStatus(w http.ResponseWriter, r *http.Request) {
 		"supported_kinds": []string{
 			patchwire.KindPackageUpgrade + " (Debian/Ubuntu apt, Rocky/RHEL dnf)",
 			patchwire.KindWindowsCumulative,
+			patchwire.KindApplicationUpgrade + " (curated Microsoft Edge Stable x64 Enterprise MSI)",
 			patchwire.KindRollback,
 		},
 	})
@@ -1463,6 +1482,24 @@ func manifestTargetVerifiedInReport(op patchops.Operation, rep model.Report) (bo
 				return true, "packages", fmt.Sprintf("Independent post-change assessment %s reports %s installed at %s.", rep.ReportID, op.PackageName, target)
 			}
 		}
+	case winapps.EdgeManager:
+		target := strings.TrimSpace(op.TargetVersion)
+		if installed, ok := winapps.InstalledEdgeFromPackages(rep.Inventory.Packages); ok &&
+			strings.EqualFold(strings.TrimSpace(installed.Version), target) {
+			return true, string(model.EvidenceScopeApplications), fmt.Sprintf("Independent post-change assessment %s reports Microsoft Edge installed at %s.", rep.ReportID, installed.Version)
+		}
+		for _, snap := range rep.UpdateObservations {
+			if !strings.EqualFold(snap.Provider, winapps.ProviderWindowsApp) || !strings.EqualFold(snap.Source, winapps.EdgeSource) {
+				continue
+			}
+			if snap.Status != model.UpdateSourceFreshComplete || len(snap.Candidates) != 0 {
+				continue
+			}
+			if strings.EqualFold(strings.TrimSpace(snap.InstalledVersion), target) {
+				return true, string(model.EvidenceScopeApplications), fmt.Sprintf("Independent post-change assessment %s reports Microsoft Edge installed at %s.", rep.ReportID, snap.InstalledVersion)
+			}
+		}
+		return false, "", ""
 	case "windows_update", "wusa":
 		if rep.Inventory.Windows == nil {
 			return false, "", ""

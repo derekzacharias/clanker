@@ -901,6 +901,23 @@ export default function EndpointDetail({ id }: { id: string }) {
                     This endpoint has fresh complete update evidence and live capability. Approval, scheduling and deployment still require the dedicated preview and confirmation flow; nothing is executed from this page.
                   </p>
                 ) : null}
+                {record.patch_capability?.application_adapters?.length ? (
+                  <div className="space-y-1">
+                    <p className="text-xs font-medium uppercase tracking-wide text-muted">Curated application adapters</p>
+                    {record.patch_capability.application_adapters.map((app) => (
+                      <div key={app.app_id} className="flex flex-wrap items-center gap-2 text-xs">
+                        <Badge className={app.ready ? "border-low/35 bg-low-soft text-low" : "border-border-strong bg-surface-2 text-muted"}>
+                          {app.ready ? "Supported" : "Blocked"}
+                        </Badge>
+                        <span className="font-medium">{app.display_name || app.app_id}</span>
+                        <span className="text-muted">{app.channel} · {app.architecture} · {app.manager}</span>
+                        {!app.ready ? <span className="text-high">{(app.blocked_reason || "unknown_status").replaceAll("_", " ")}</span> : null}
+                      </div>
+                    ))}
+                  </div>
+                ) : /windows/i.test(record.os || "") ? (
+                  <p className="text-xs text-muted">Curated application adapters: unknown (agent capability did not report an adapter)</p>
+                ) : null}
                 {failures.length > 0 ? (
                   <Banner tone="warn" title="Needs attention">
                     <ul className="list-disc pl-4">

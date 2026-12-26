@@ -28,6 +28,8 @@ type protectedPayload struct {
 	UpdateID            string `json:"update_id,omitempty"`
 	RevisionNumber      int    `json:"revision_number,omitempty"`
 	PackageArchitecture string `json:"package_architecture,omitempty"`
+	ApplicationID       string `json:"application_id,omitempty"`
+	ApplicationChannel  string `json:"application_channel,omitempty"`
 	PreviousVersion     string `json:"previous_version,omitempty"`
 	RestartRequired     bool   `json:"restart_required,omitempty"`
 	AllowReboot         bool   `json:"allow_reboot,omitempty"`
@@ -77,6 +79,8 @@ func ComputePayloadDigest(op Operation) string {
 		UpdateID:            op.UpdateID,
 		RevisionNumber:      op.RevisionNumber,
 		PackageArchitecture: op.PackageArchitecture,
+		ApplicationID:       op.ApplicationID,
+		ApplicationChannel:  op.ApplicationChannel,
 		PreviousVersion:     op.PreviousVersion,
 		RestartRequired:     op.RestartRequired,
 		AllowReboot:         op.AllowReboot,

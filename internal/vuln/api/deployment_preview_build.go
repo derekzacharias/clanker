@@ -18,6 +18,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/patchplan"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/updates"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 type deploymentPreviewError struct {
@@ -318,12 +319,19 @@ func resolveDeploymentSchedule(req DeploymentPreviewRequest, policy patchPolicy,
 
 func deploymentUpdateFromItem(item model.UpdateCatalogItem) DeploymentUpdate {
 	cves := deploymentSortedUniqueFold(item.CVEs)
+	appID, appChannel := "", ""
+	if strings.EqualFold(item.Provider, winapps.ProviderWindowsApp) || strings.EqualFold(item.Source, winapps.EdgeSource) {
+		if parsedID, parsedChannel, _, err := winapps.ParseUpdateID(item.UpdateID); err == nil {
+			appID, appChannel = parsedID, parsedChannel
+		}
+	}
 	return DeploymentUpdate{
 		CatalogID: item.ID, IdentityKey: item.IdentityKey, UpdateID: item.UpdateID,
 		Revision: strings.TrimSpace(item.Revision), Provider: item.Provider, Platform: item.Platform,
 		Source: item.Source, Title: item.Title, Vendor: item.Vendor, Severity: item.Severity,
 		PackageName: item.PackageName, Architecture: item.Architecture, KB: item.KB,
 		KBs: deploymentSortedUniqueFold(item.KBs), Product: item.Product, Build: item.Build,
+		ApplicationID: appID, ApplicationChannel: appChannel,
 		TargetVersion: item.TargetVersion, TargetBuild: item.TargetBuild,
 		Classifications: deploymentSortedUniqueFold(item.Classifications), CVEs: cves,
 		Supersedes:   deploymentSortedUniqueFold(item.Supersedes),
@@ -911,7 +919,7 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 				Asset: rec.Host, Provider: item.Provider, Platform: item.Platform,
 				UpdateID: item.UpdateID, Revision: item.Revision, PackageName: item.PackageName,
 				Architecture: item.Architecture, KB: item.KB, TargetVersion: item.TargetVersion,
-				TargetBuild: item.TargetBuild, Title: item.Title, Vendor: item.Vendor,
+				TargetBuild: item.TargetBuild, Product: item.Product, Title: item.Title, Vendor: item.Vendor,
 				Severity: item.Severity, Source: item.Source, InstalledVersion: installed,
 				OfferedVersion:  endpointFirstNonEmpty(obs.OfferedVersion, item.TargetVersion),
 				Classifications: item.Classifications, CVEs: obs.CVEs,
@@ -932,6 +940,25 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 				})
 				continue
 			}
+			if plan.Manager == winapps.EdgeManager {
+				if rel, ok := winapps.Default().FindRelease(plan.ApplicationID, plan.ApplicationChannel, plan.PackageArchitecture, plan.Target); !ok {
+					exclusions = append(exclusions, DeploymentExclusion{
+						Scope: "target", UpdateID: item.UpdateID, CatalogID: item.ID, IdentityKey: item.IdentityKey,
+						EndpointID: rec.ID, Host: rec.Host, Reason: "unsupported_target",
+						Detail:       "Microsoft Edge release is not in the curated trusted catalog",
+						SourceStatus: obs.SourceStatus, State: obsState, DispositionState: disp.State,
+					})
+					continue
+				} else if winapps.IsStale(rel, now) {
+					exclusions = append(exclusions, DeploymentExclusion{
+						Scope: "target", UpdateID: item.UpdateID, CatalogID: item.ID, IdentityKey: item.IdentityKey,
+						EndpointID: rec.ID, Host: rec.Host, Reason: "stale_update_data",
+						Detail:       "curated Microsoft Edge release metadata is stale; refresh the allowlisted release record",
+						SourceStatus: obs.SourceStatus, State: obsState, DispositionState: disp.State,
+					})
+					continue
+				}
+			}
 			if ag == nil {
 				exclusions = append(exclusions, DeploymentExclusion{
 					Scope: "target", UpdateID: item.UpdateID, CatalogID: item.ID, IdentityKey: item.IdentityKey,
@@ -941,7 +968,7 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 				})
 				continue
 			}
-			if ready, capReason := managedAgentEligibility(*ag, platform, manager); !ready {
+			if ready, capReason := managedAgentEligibilityForApplication(*ag, platform, manager, plan.ApplicationID, plan.ApplicationChannel, plan.PackageArchitecture); !ready {
 				if strings.TrimSpace(capReason) == "" {
 					capReason = patchwire.BlockedReasonUnknownStatus
 				}
@@ -965,6 +992,9 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 				UpdateID: endpointFirstNonEmpty(plan.UpdateID, item.UpdateID), Revision: endpointFirstNonEmpty(plan.UpdateRevision, item.Revision),
 				Provider: item.Provider, Platform: platform, Manager: manager, Kind: kind,
 				PackageName:         endpointFirstNonEmpty(plan.PackageName, item.PackageName),
+				Product:             endpointFirstNonEmpty(plan.Product, item.Product),
+				ApplicationID:       plan.ApplicationID,
+				ApplicationChannel:  plan.ApplicationChannel,
 				PackageArchitecture: endpointFirstNonEmpty(plan.PackageArchitecture, item.Architecture),
 				KB:                  endpointFirstNonEmpty(plan.KB, item.KB), KBs: deploymentSortedUniqueFold(item.KBs),
 				InstalledVersion: installed, OfferedVersion: candidate.OfferedVersion,

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 const (
@@ -48,6 +49,11 @@ type CapabilityProbeOptions struct {
 	ProbeAdapter        func(context.Context, CapabilityProbeOptions) patchwire.CapabilityCheck
 	ProbeSource         func(context.Context, CapabilityProbeOptions) patchwire.CapabilityCheck
 	ProbeFreshness      func(context.Context, CapabilityProbeOptions) patchwire.CapabilityCheck
+	// ApplicationAdapterProbe overrides the default curated app adapter probe
+	// for deterministic tests. Production leaves it nil.
+	ApplicationAdapterProbe func(context.Context, CapabilityProbeOptions, string) patchwire.ApplicationAdapterCapability
+	// ApplicationAdapters overrides the computed app adapter list when non-nil.
+	ApplicationAdapters []patchwire.ApplicationAdapterCapability
 }
 
 // BuildPatchCapability computes all capability checks separately with observed
@@ -219,7 +225,115 @@ func BuildPatchCapability(ctx context.Context, opts CapabilityProbeOptions) patc
 	cap.BlockedReason = blocked
 	cap.Ready = blocked == "" && cap.Service.Ready() && cap.Privilege.Ready() &&
 		cap.AdapterCheck.Ready() && cap.SourceReachability.Ready() && cap.UpdateDataFreshness.Ready()
+	if opts.ApplicationAdapters != nil {
+		cap.ApplicationAdapters = append([]patchwire.ApplicationAdapterCapability(nil), opts.ApplicationAdapters...)
+	} else if platform == "windows" {
+		probeCap := cap
+		if opts.ApplicationAdapterProbe != nil {
+			cap.ApplicationAdapters = []patchwire.ApplicationAdapterCapability{
+				opts.ApplicationAdapterProbe(ctx, probe, winapps.AppMicrosoftEdge),
+			}
+		} else {
+			cap.ApplicationAdapters = []patchwire.ApplicationAdapterCapability{
+				defaultEdgeApplicationAdapter(ctx, probe, probeCap, elevated, now),
+			}
+		}
+	}
 	return cap
+}
+
+// defaultEdgeApplicationAdapter computes the live readiness of the one
+// curated third-party Windows app adapter. It reuses the protected service and
+// privilege baseline, checks the fixed vendor download host, and refuses stale
+// curated release metadata.
+func defaultEdgeApplicationAdapter(ctx context.Context, opts CapabilityProbeOptions, cap patchwire.PatchCapability, elevated bool, now time.Time) patchwire.ApplicationAdapterCapability {
+	entry := patchwire.ApplicationAdapterCapability{
+		AppID: winapps.AppMicrosoftEdge, DisplayName: winapps.EdgeDisplayName,
+		Manager: winapps.EdgeManager, Channel: winapps.ChannelStable, Architecture: winapps.ArchX64,
+		AdapterVersion: "1", ObservedAt: now,
+	}
+	release, hasRelease := winapps.Default().LatestRelease()
+	platformReason := ""
+	if strings.TrimSpace(cap.Platform) != "windows" {
+		platformReason = patchwire.BlockedReasonUnsupportedOS
+	}
+	// Adapter check: the fixed PowerShell + msiexec tools must exist on Windows.
+	adapterCheck := patchwire.OKCheck(now)
+	switch {
+	case platformReason != "":
+		adapterCheck = patchwire.BlockedCheck(platformReason, now)
+	case opts.Runner != nil:
+		adapterCheck = patchwire.OKCheck(now)
+	case runtime.GOOS != "windows":
+		adapterCheck = patchwire.BlockedCheck(patchwire.BlockedReasonUnsupportedOS, now)
+	default:
+		if _, err := exec.LookPath("powershell.exe"); err != nil {
+			adapterCheck = patchwire.BlockedCheck(patchwire.BlockedReasonUnsupportedManager, now)
+		} else if _, err := exec.LookPath("msiexec.exe"); err != nil {
+			adapterCheck = patchwire.BlockedCheck(patchwire.BlockedReasonUnsupportedManager, now)
+		}
+	}
+	entry.AdapterCheck = adapterCheck
+
+	source := patchwire.OKCheck(now)
+	switch {
+	case platformReason != "":
+		source = patchwire.BlockedCheck(platformReason, now)
+	case !opts.ManagedPatching:
+		source = patchwire.BlockedCheck(patchwire.BlockedReasonAgentOptOut, now)
+	case opts.Runner != nil:
+		source = patchwire.OKCheck(now)
+	default:
+		timeout := DefaultSourceProbeTimeout
+		if deadline, ok := ctx.Deadline(); ok {
+			if remaining := time.Until(deadline); remaining > 0 && remaining < timeout {
+				timeout = remaining
+			}
+		}
+		conn, err := net.DialTimeout("tcp", winapps.EdgeInstallerHost+":443", timeout)
+		if err != nil {
+			source = patchwire.BlockedCheck(patchwire.BlockedReasonSourceUnreachable, now)
+		} else {
+			_ = conn.Close()
+		}
+	}
+	entry.SourceReachability = source
+
+	fresh := patchwire.OKCheck(now)
+	switch {
+	case platformReason != "":
+		fresh = patchwire.BlockedCheck(platformReason, now)
+	case !opts.ManagedPatching:
+		fresh = patchwire.BlockedCheck(patchwire.BlockedReasonAgentOptOut, now)
+	case !hasRelease:
+		fresh = patchwire.BlockedCheck(patchwire.BlockedReasonUnavailableUpdate, now)
+	case winapps.IsStale(release, now):
+		fresh = patchwire.BlockedCheck(patchwire.BlockedReasonStaleUpdateData, now)
+	}
+	entry.MetadataFreshness = fresh
+
+	blocked := ""
+	switch {
+	case !opts.ManagedPatching:
+		blocked = patchwire.BlockedReasonAgentOptOut
+	case platformReason != "":
+		blocked = platformReason
+	case !patchwire.PrivilegedServiceIdentity("windows", opts.ServiceIdentity) || !elevated:
+		blocked = patchwire.BlockedReasonMissingPrivilege
+	case !cap.Service.Ready():
+		blocked = checkReason(cap.Service, patchwire.BlockedReasonMissingPrivilege)
+	case !cap.Privilege.Ready():
+		blocked = checkReason(cap.Privilege, patchwire.BlockedReasonMissingPrivilege)
+	case !entry.AdapterCheck.Ready():
+		blocked = checkReason(entry.AdapterCheck, patchwire.BlockedReasonUnsupportedManager)
+	case !entry.SourceReachability.Ready():
+		blocked = checkReason(entry.SourceReachability, patchwire.BlockedReasonSourceUnreachable)
+	case !entry.MetadataFreshness.Ready():
+		blocked = checkReason(entry.MetadataFreshness, patchwire.BlockedReasonStaleUpdateData)
+	}
+	entry.BlockedReason = blocked
+	entry.Ready = blocked == "" && entry.AdapterCheck.Ready() && entry.SourceReachability.Ready() && entry.MetadataFreshness.Ready()
+	return entry
 }
 
 func normalizeCheck(c patchwire.CapabilityCheck, now time.Time) patchwire.CapabilityCheck {
@@ -551,7 +665,13 @@ func detectServiceIdentity(platform string) string {
 // the reported capability is absent, stale, incompatible with the operation's
 // platform/manager, or not privileged.
 func PreflightPatchOperation(op patchwire.Operation, cap *patchwire.PatchCapability) error {
-	ok, reason := patchwire.CapabilityEligibility(cap, op.Platform, op.Manager)
+	var ok bool
+	var reason string
+	if strings.EqualFold(strings.TrimSpace(op.Manager), winapps.EdgeManager) {
+		ok, reason = patchwire.ApplicationCapabilityEligibility(cap, op.Platform, op.Manager, op.ApplicationID, op.ApplicationChannel, op.PackageArchitecture)
+	} else {
+		ok, reason = patchwire.CapabilityEligibility(cap, op.Platform, op.Manager)
+	}
 	if !ok {
 		return &PatchCapabilityError{Reason: reason, Message: patchwire.CapabilityBlockedMessage(reason, op.Asset)}
 	}

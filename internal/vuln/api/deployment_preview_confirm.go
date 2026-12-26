@@ -602,7 +602,7 @@ func deploymentOperationRequest(manifest DeploymentPreviewManifest, target Deplo
 		Asset: target.Host, Provider: target.Provider, Platform: target.Platform,
 		UpdateID: target.UpdateID, Revision: target.Revision, PackageName: target.PackageName,
 		Architecture: target.PackageArchitecture, KB: target.KB, TargetVersion: target.TargetVersion,
-		TargetBuild: target.TargetBuild, Title: target.Title, Vendor: target.Vendor,
+		TargetBuild: target.TargetBuild, Product: target.Product, Title: target.Title, Vendor: target.Vendor,
 		Severity: target.Severity, Source: target.Source, InstalledVersion: target.InstalledVersion,
 		OfferedVersion: target.OfferedVersion, Classifications: target.Classifications, CVEs: target.CVEs,
 		ExpectedRestart: target.RestartRequired,
@@ -615,7 +615,9 @@ func deploymentOperationRequest(manifest DeploymentPreviewManifest, target Deplo
 	if platform != target.Platform || kind != target.Kind || manager != target.Manager || plan.ActionID != target.ActionID ||
 		strings.TrimSpace(plan.Target) != strings.TrimSpace(target.TargetVersion) ||
 		strings.TrimSpace(plan.TargetBuild) != strings.TrimSpace(target.TargetBuild) ||
-		strings.TrimSpace(plan.KB) != strings.TrimSpace(target.KB) {
+		strings.TrimSpace(plan.KB) != strings.TrimSpace(target.KB) ||
+		strings.TrimSpace(plan.ApplicationID) != strings.TrimSpace(target.ApplicationID) ||
+		strings.TrimSpace(plan.ApplicationChannel) != strings.TrimSpace(target.ApplicationChannel) {
 		return patchops.OperationRequest{}, fmt.Errorf("frozen target %s does not reproduce its immutable plan", target.TargetKey)
 	}
 	plan.DeploymentManifestID = manifest.ID

@@ -264,6 +264,14 @@ export default function Fleet() {
                             {agent.patch_capability?.service_identity || "privileged service"}
                             {agent.patch_capability?.adapter ? ` · ${agent.patch_capability.adapter}` : ""}
                           </span>
+                          {(agent.patch_capability?.application_adapters ?? []).map((app) => (
+                            <span key={app.app_id} className="block text-xs text-subtle" title={app.blocked_reason || app.manager}>
+                              {app.display_name || app.app_id}: {app.ready ? "supported" : `blocked (${(app.blocked_reason || "unknown_status").replaceAll("_", " ")})`}
+                            </span>
+                          ))}
+                          {(!agent.patch_capability?.application_adapters || agent.patch_capability.application_adapters.length === 0) && /windows/i.test(agent.os || "") ? (
+                            <span className="block text-xs text-subtle">Curated app adapter: unknown (not reported)</span>
+                          ) : null}
                         </span>
                       ) : (
                         <span title={agent.patch_capability?.blocked_reason || agent.managed_patch_blocked_reason || "unknown_status"}>
@@ -271,6 +279,14 @@ export default function Fleet() {
                           <span className="block text-xs text-subtle">
                             {(agent.managed_patch_blocked_reason || agent.patch_capability?.blocked_reason || "unknown_status").replaceAll("_", " ")}
                           </span>
+                          {(agent.patch_capability?.application_adapters ?? []).map((app) => (
+                            <span key={app.app_id} className="block text-xs text-subtle" title={app.blocked_reason || app.manager}>
+                              {app.display_name || app.app_id}: {app.ready ? "supported" : `blocked (${(app.blocked_reason || "unknown_status").replaceAll("_", " ")})`}
+                            </span>
+                          ))}
+                          {(!agent.patch_capability?.application_adapters || agent.patch_capability.application_adapters.length === 0) && /windows/i.test(agent.os || "") ? (
+                            <span className="block text-xs text-subtle">Curated app adapter: unknown (not reported)</span>
+                          ) : null}
                         </span>
                       )}
                     </Td>

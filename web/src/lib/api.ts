@@ -829,6 +829,8 @@ export interface UpdateObservation {
   cves?: string[];
   eligible_for_deployment: boolean;
   blocked_reason?: string;
+  adapter_supported?: boolean;
+  adapter_blocked_reason?: string;
   disposition_state?: string;
   disposition_raw_state?: string;
   disposition_scope_type?: string;
@@ -1480,6 +1482,21 @@ export interface PatchCapabilityCheck {
   observed_at: string;
 }
 
+export interface ApplicationAdapterCapability {
+  app_id: string;
+  display_name?: string;
+  manager: string;
+  channel: string;
+  architecture: string;
+  adapter_version?: string;
+  adapter_check: PatchCapabilityCheck;
+  source_reachability: PatchCapabilityCheck;
+  metadata_freshness: PatchCapabilityCheck;
+  ready: boolean;
+  blocked_reason?: string;
+  observed_at: string;
+}
+
 export interface PatchCapability {
   protocol_version: number;
   service_identity: string;
@@ -1492,6 +1509,7 @@ export interface PatchCapability {
   adapter_check: PatchCapabilityCheck;
   source_reachability: PatchCapabilityCheck;
   update_data_freshness: PatchCapabilityCheck;
+  application_adapters?: ApplicationAdapterCapability[];
   ready: boolean;
   blocked_reason?: string;
   observed_at: string;
@@ -3212,6 +3230,8 @@ export interface DeploymentUpdate {
   kbs?: string[];
   product?: string;
   build?: string;
+  application_id?: string;
+  application_channel?: string;
   target_version?: string;
   target_build?: string;
   classifications?: string[];
@@ -3282,6 +3302,9 @@ export interface DeploymentTarget {
   manager: string;
   kind: string;
   package_name?: string;
+  product?: string;
+  application_id?: string;
+  application_channel?: string;
   package_architecture?: string;
   kb?: string;
   kbs?: string[];

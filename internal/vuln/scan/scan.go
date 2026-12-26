@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -25,7 +26,14 @@ import (
 	"log/slog"
 
 	"github.com/bgdnvk/clanker/internal/vuln/msrc"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
+
+// collectWindowsEdgeState is a test seam for the native read-only Edge probe
+// during a full Windows assessment. Production uses inventory.DetectEdge.
+var collectWindowsEdgeState = func(ctx context.Context) (winapps.InstalledEdge, string, error) {
+	return inventory.DetectEdge(ctx, nil)
+}
 
 // Options controls a local assessment run.
 type Options struct {
@@ -428,6 +436,32 @@ func finishWith(ctx context.Context, store *intel.Store, opts Options, started t
 	var updateObservations []model.UpdateSnapshot
 	if in.Inventory.Windows != nil && (in.Inventory.Windows.LiveWUAOK || len(in.Inventory.Windows.ObservedUpdates) > 0 || len(in.Inventory.Windows.OfflineCatalogUpdates) > 0) {
 		updateObservations = inventory.UpdateSnapshotsFromWindowsState(*in.Inventory.Windows, opts.Now())
+	}
+	if in.Inventory.Windows != nil {
+		now := opts.Now().UTC()
+		inst, found := winapps.InstalledEdgeFromPackages(in.Inventory.Packages)
+		if runtime.GOOS == "windows" && collectWindowsEdgeState != nil {
+			if probed, osArch, perr := collectWindowsEdgeState(ctx); perr == nil {
+				inst, found = probed, probed.Found
+				if strings.TrimSpace(in.Inventory.Windows.Architecture) == "" {
+					in.Inventory.Windows.Architecture = osArch
+				}
+			} else if !found {
+				updateObservations = append(updateObservations, model.UpdateSnapshot{
+					Provider: winapps.ProviderWindowsApp, Platform: "windows", Source: winapps.EdgeSource,
+					SourceKind: "curated_vendor_catalog", Status: model.UpdateSourceUnsupported,
+					Reason: "Microsoft Edge read-only detection failed: " + perr.Error(), CollectedAt: now,
+				})
+				inst, found = winapps.InstalledEdge{}, true
+			}
+		}
+		if !found {
+			inst = winapps.InstalledEdge{}
+		}
+		if len(updateObservations) == 0 || updateObservations[len(updateObservations)-1].Source != winapps.EdgeSource {
+			updateObservations = append(updateObservations,
+				winapps.EdgeUpdateSnapshot(inst, in.Inventory.Windows.Architecture, winapps.Default(), now))
+		}
 	}
 	rep := report.Build(report.BuildOptions{
 		ToolVersion:          opts.ToolVersion,

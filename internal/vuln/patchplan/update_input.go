@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/bgdnvk/clanker/internal/vuln/model"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // UpdateCandidateInput is the planner-facing projection of a concrete current
@@ -21,6 +22,7 @@ type UpdateCandidateInput struct {
 	KB               string
 	TargetVersion    string
 	TargetBuild      string
+	Product          string
 	Title            string
 	Vendor           string
 	Severity         string
@@ -41,40 +43,61 @@ func InputFromUpdateCandidate(c UpdateCandidateInput) Input {
 	platform := strings.ToLower(strings.TrimSpace(c.Platform))
 	ecosystem := platform
 	osName := platform
-	switch {
-	case strings.Contains(platform, "debian"), strings.Contains(platform, "ubuntu"):
-		ecosystem, osName = "Debian", "debian"
-	case strings.Contains(platform, "rhel"), strings.Contains(platform, "rocky"), strings.Contains(platform, "fedora"), strings.Contains(platform, "alma"), strings.Contains(platform, "centos"):
-		ecosystem, osName = "RHEL", "rhel"
-	case strings.Contains(platform, "windows"):
-		ecosystem, osName = "Windows", "windows"
-	}
-	product := firstNonEmpty(c.PackageName, c.Title, c.UpdateID)
-	fixed := strings.TrimSpace(c.TargetVersion)
+	isCuratedApp := strings.EqualFold(strings.TrimSpace(c.Provider), winapps.ProviderWindowsApp) ||
+		strings.EqualFold(strings.TrimSpace(c.Source), winapps.EdgeSource)
+	category := "os_package"
 	evidenceScope := "packages"
-	if strings.EqualFold(osName, "windows") {
-		fixed = strings.TrimSpace(c.KB)
-		if fixed == "" {
-			fixed = strings.TrimSpace(c.TargetBuild)
+	product := firstNonEmpty(c.Product, c.PackageName, c.Title, c.UpdateID)
+	fixed := strings.TrimSpace(c.TargetVersion)
+	appID, appChannel, appArch := "", "", strings.TrimSpace(c.Architecture)
+	if isCuratedApp {
+		ecosystem, osName = "Windows", "windows"
+		category = "windows_app"
+		product = firstNonEmpty(c.Product, c.PackageName, winapps.EdgeDisplayName)
+		fixed = strings.TrimSpace(c.TargetVersion)
+		evidenceScope = string(model.EvidenceScopePackages)
+		if parsedID, parsedChannel, parsedArch, err := winapps.ParseUpdateID(c.UpdateID); err == nil {
+			appID, appChannel = parsedID, parsedChannel
+			if parsedArch != "" {
+				appArch = parsedArch
+			}
 		}
-		evidenceScope = string(model.EvidenceScopeWindowsUpdates)
+	} else {
+		switch {
+		case strings.Contains(platform, "debian"), strings.Contains(platform, "ubuntu"):
+			ecosystem, osName = "Debian", "debian"
+		case strings.Contains(platform, "rhel"), strings.Contains(platform, "rocky"), strings.Contains(platform, "fedora"), strings.Contains(platform, "alma"), strings.Contains(platform, "centos"):
+			ecosystem, osName = "RHEL", "rhel"
+		case strings.Contains(platform, "windows"):
+			ecosystem, osName = "Windows", "windows"
+		}
+		if strings.EqualFold(osName, "windows") {
+			fixed = strings.TrimSpace(c.KB)
+			if fixed == "" {
+				fixed = strings.TrimSpace(c.TargetBuild)
+			}
+			evidenceScope = string(model.EvidenceScopeWindowsUpdates)
+		}
 	}
 	in := Input{
-		ActionKey:           ActionKey(c.Asset, "os_package", product, ecosystem, fixed != "", string(model.ApplicabilityValidated)),
+		ActionKey:           ActionKey(c.Asset, category, product, ecosystem, fixed != "", string(model.ApplicabilityValidated)),
 		Asset:               strings.TrimSpace(c.Asset),
 		OS:                  osName,
 		Product:             product,
 		InstalledVersion:    strings.TrimSpace(c.InstalledVersion),
 		FixedVersion:        fixed,
 		Ecosystem:           ecosystem,
-		Category:            "os_package",
+		Category:            category,
+		Provider:            strings.TrimSpace(c.Provider),
 		Source:              firstNonEmpty(c.Source, c.Provider),
 		UpdateID:            strings.TrimSpace(c.UpdateID),
 		UpdateRevision:      strings.TrimSpace(c.Revision),
 		EvidenceScope:       evidenceScope,
 		RequiredBuild:       strings.TrimSpace(c.TargetBuild),
 		PackageRef:          strings.TrimSpace(c.PackageName),
-		PackageArchitecture: strings.TrimSpace(c.Architecture),
+		PackageArchitecture: appArch,
+		ApplicationID:       appID,
+		ApplicationChannel:  appChannel,
 		Applicability:       string(model.ApplicabilityValidated),
 		Confidence:          "high",
 		Supersedes:          append([]string(nil), c.Supersedes...),

@@ -23,6 +23,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	schemapkg "github.com/bgdnvk/clanker/internal/vuln/schema"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 var (
@@ -731,7 +732,7 @@ func (s *Store) RequestOperation(ctx context.Context, req OperationRequest) (Ope
 		return Operation{}, errors.New("action, asset and agent are required")
 	}
 	switch req.Manager {
-	case "apt", "dnf", "windows_update":
+	case "apt", "dnf", "windows_update", winapps.EdgeManager:
 	default:
 		return Operation{}, fmt.Errorf("managed execution is not supported for manager %q", req.Manager)
 	}
@@ -1180,7 +1181,7 @@ func (s *Store) CreateCampaign(ctx context.Context, req CampaignRequest) (Campai
 		if operationHasDeploymentManifest(op.PlanJSON) && !req.AllowManifestBound {
 			return Campaign{}, fmt.Errorf("%w: operation %s is bound to an immutable deployment preview", ErrManifestConfirmationRequired, id)
 		}
-		capReason, aerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager)
+		capReason, aerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager, op.PlanJSON)
 		if aerr != nil {
 			return Campaign{}, aerr
 		}
@@ -1449,7 +1450,7 @@ func (s *Store) ListCampaigns(ctx context.Context, limit int) ([]Campaign, error
 // agentPatchCapabilityProblemTx re-reads the current endpoint agent row and
 // returns the operator-visible reason when the endpoint may no longer receive
 // managed patch work. It never uses a cached fleet snapshot.
-func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID, platform, manager string) (string, error) {
+func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID, platform, manager, planJSON string) (string, error) {
 	var revoked, managed int
 	var capRaw string
 	err := q.QueryRowContext(ctx, `SELECT revoked, managed_patching, patch_capability_json FROM agents WHERE id = ?`, agentID).Scan(&revoked, &managed, &capRaw)
@@ -1472,6 +1473,16 @@ func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID, plat
 			cap = &parsed
 		}
 	}
+	if strings.EqualFold(manager, winapps.EdgeManager) {
+		appID, channel, arch := operationApplicationMeta(planJSON)
+		if ok, reason := patchwire.ApplicationCapabilityEligibility(cap, platform, manager, appID, channel, arch); !ok {
+			if reason == "" {
+				reason = patchwire.BlockedReasonUnknownStatus
+			}
+			return "endpoint managed patch capability unavailable: " + reason, nil
+		}
+		return "", nil
+	}
 	if ok, reason := patchwire.CapabilityEligibility(cap, platform, manager); !ok {
 		if reason == "" {
 			reason = patchwire.BlockedReasonUnknownStatus
@@ -1481,8 +1492,23 @@ func agentPatchCapabilityProblemTx(ctx context.Context, q queryer, agentID, plat
 	return "", nil
 }
 
-func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID, platform, manager string, now time.Time) (bool, string, error) {
-	if reason, err := agentPatchCapabilityProblemTx(ctx, q, agentID, platform, manager); err != nil || reason != "" {
+// operationApplicationMeta extracts the typed curated-application identity held
+// in an operation's immutable plan JSON. Arbitrary URLs or installer arguments
+// are deliberately absent from both the plan wire and the database columns.
+func operationApplicationMeta(planJSON string) (appID, channel, architecture string) {
+	var meta struct {
+		ApplicationID       string `json:"application_id"`
+		ApplicationChannel  string `json:"application_channel"`
+		PackageArchitecture string `json:"package_architecture"`
+	}
+	if raw := strings.TrimSpace(planJSON); raw != "" && raw != "{}" && json.Unmarshal([]byte(raw), &meta) == nil {
+		return strings.TrimSpace(meta.ApplicationID), strings.TrimSpace(meta.ApplicationChannel), strings.TrimSpace(meta.PackageArchitecture)
+	}
+	return "", "", ""
+}
+
+func (s *Store) agentCanReceivePatchTx(ctx context.Context, q queryer, agentID, platform, manager, planJSON string, now time.Time) (bool, string, error) {
+	if reason, err := agentPatchCapabilityProblemTx(ctx, q, agentID, platform, manager, planJSON); err != nil || reason != "" {
 		return false, reason, err
 	}
 	var pending int
@@ -1525,7 +1551,7 @@ func observeChangeOutcome(manager string, result *patchwire.Result) string {
 	}
 	var before, after string
 	switch manager {
-	case "apt", "dnf", "windows_update", "wusa":
+	case "apt", "dnf", "windows_update", "wusa", winapps.EdgeManager:
 		before, after = result.BeforeVersion, result.AfterVersion
 		if manager == "windows_update" || manager == "wusa" {
 			before, after = result.BeforeBuild, result.AfterBuild
@@ -1798,7 +1824,7 @@ func (s *Store) queueOperationTx(ctx context.Context, tx *sql.Tx, op Operation, 
 	if expiry, bound := operationManifestExpiry(op.PlanJSON); bound && (expiry.IsZero() || !now.Before(expiry)) {
 		return nil, markOperationFailedTx(ctx, tx, op.ID, "deployment manifest authorization expired before dispatch", now)
 	}
-	ok, reason, err := s.agentCanReceivePatchTx(ctx, tx, op.AgentID, op.Platform, op.Manager, now)
+	ok, reason, err := s.agentCanReceivePatchTx(ctx, tx, op.AgentID, op.Platform, op.Manager, op.PlanJSON, now)
 	if err != nil {
 		return nil, err
 	}
@@ -1903,7 +1929,7 @@ func (s *Store) QueueDue(ctx context.Context, now time.Time, maxGlobal int) ([]Q
 			}
 			continue
 		}
-		if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager); cerr != nil {
+		if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager, op.PlanJSON); cerr != nil {
 			return nil, cerr
 		} else if capReason != "" {
 			if err := failUnstartedOperationTx(ctx, tx, op, op.AttemptID, StateFailed, capReason, now); err != nil {
@@ -2188,6 +2214,8 @@ func (op Operation) Wire() patchwire.Operation {
 		UpdateID                    string `json:"update_id"`
 		UpdateRevision              string `json:"update_revision"`
 		PackageArchitecture         string `json:"package_architecture"`
+		ApplicationID               string `json:"application_id"`
+		ApplicationChannel          string `json:"application_channel"`
 		DeploymentManifestID        string `json:"deployment_manifest_id"`
 		DeploymentManifestDigest    string `json:"deployment_manifest_digest"`
 		DeploymentManifestExpiresAt string `json:"deployment_manifest_expires_at"`
@@ -2195,6 +2223,8 @@ func (op Operation) Wire() patchwire.Operation {
 	if raw := strings.TrimSpace(op.PlanJSON); raw != "" && raw != "{}" && json.Unmarshal([]byte(raw), &planMeta) == nil {
 		w.UpdateID = strings.TrimSpace(planMeta.UpdateID)
 		w.PackageArchitecture = strings.TrimSpace(planMeta.PackageArchitecture)
+		w.ApplicationID = strings.TrimSpace(planMeta.ApplicationID)
+		w.ApplicationChannel = strings.TrimSpace(planMeta.ApplicationChannel)
 		if rev, err := strconv.Atoi(strings.TrimSpace(planMeta.UpdateRevision)); err == nil && rev > 0 {
 			w.RevisionNumber = rev
 		}
@@ -2335,7 +2365,7 @@ func (s *Store) AuthorizeClaim(ctx context.Context, taskID string, now time.Time
 	if expiry, bound := operationManifestExpiry(op.PlanJSON); bound && (expiry.IsZero() || !now.Before(expiry)) {
 		return deny(StateFailed, "deployment manifest authorization expired before claim")
 	}
-	if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager); cerr != nil {
+	if capReason, cerr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager, op.PlanJSON); cerr != nil {
 		return Operation{}, cerr
 	} else if capReason != "" {
 		return deny(StateFailed, capReason)
@@ -2973,7 +3003,7 @@ func (s *Store) RetryOperation(ctx context.Context, id string, approval Approval
 		}
 	}
 	// Recheck endpoint eligibility/role before authorizing another attempt.
-	capReason, capErr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager)
+	capReason, capErr := agentPatchCapabilityProblemTx(ctx, tx, op.AgentID, op.Platform, op.Manager, op.PlanJSON)
 	if capErr != nil {
 		return Operation{}, capErr
 	}

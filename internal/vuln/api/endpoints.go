@@ -1526,7 +1526,17 @@ func endpointFacetCounts(items []EndpointRecord) EndpointFacetCounts {
 }
 
 func endpointSnapshotVersion(items []EndpointRecord) string {
-	ordered := append([]EndpointRecord(nil), items...)
+	ordered := make([]EndpointRecord, len(items))
+	for i := range items {
+		rec := items[i]
+		// Heartbeat presence fields change every claim/poll cycle while the
+		// endpoint and its patch state are unchanged. They must not invalidate a
+		// frozen selection/deployment preview; connectivity, lifecycle,
+		// capability, assessment and update state remain part of the snapshot.
+		rec.LastSeen = nil
+		rec.Online = false
+		ordered[i] = rec
+	}
 	sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
 	raw, err := json.Marshal(ordered)
 	if err != nil {

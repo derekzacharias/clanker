@@ -82,31 +82,33 @@ type DeploymentSchedule struct {
 }
 
 type DeploymentUpdate struct {
-	CatalogID       string   `json:"catalog_id"`
-	IdentityKey     string   `json:"identity_key"`
-	UpdateID        string   `json:"update_id"`
-	Revision        string   `json:"revision,omitempty"`
-	Provider        string   `json:"provider"`
-	Platform        string   `json:"platform"`
-	Source          string   `json:"source,omitempty"`
-	Title           string   `json:"title,omitempty"`
-	Vendor          string   `json:"vendor,omitempty"`
-	Severity        string   `json:"severity"`
-	PackageName     string   `json:"package_name,omitempty"`
-	Architecture    string   `json:"architecture,omitempty"`
-	KB              string   `json:"kb,omitempty"`
-	KBs             []string `json:"kbs,omitempty"`
-	Product         string   `json:"product,omitempty"`
-	Build           string   `json:"build,omitempty"`
-	TargetVersion   string   `json:"target_version,omitempty"`
-	TargetBuild     string   `json:"target_build,omitempty"`
-	Classifications []string `json:"classifications,omitempty"`
-	CVEs            []string `json:"cves,omitempty"`
-	Supersedes      []string `json:"supersedes,omitempty"`
-	SupersededBy    []string `json:"superseded_by,omitempty"`
-	ReleaseDate     string   `json:"release_date,omitempty"`
-	Deployable      bool     `json:"deployable"`
-	ExpectedRestart bool     `json:"expected_restart,omitempty"`
+	CatalogID          string   `json:"catalog_id"`
+	IdentityKey        string   `json:"identity_key"`
+	UpdateID           string   `json:"update_id"`
+	Revision           string   `json:"revision,omitempty"`
+	Provider           string   `json:"provider"`
+	Platform           string   `json:"platform"`
+	Source             string   `json:"source,omitempty"`
+	Title              string   `json:"title,omitempty"`
+	Vendor             string   `json:"vendor,omitempty"`
+	Severity           string   `json:"severity"`
+	PackageName        string   `json:"package_name,omitempty"`
+	Architecture       string   `json:"architecture,omitempty"`
+	KB                 string   `json:"kb,omitempty"`
+	KBs                []string `json:"kbs,omitempty"`
+	Product            string   `json:"product,omitempty"`
+	Build              string   `json:"build,omitempty"`
+	ApplicationID      string   `json:"application_id,omitempty"`
+	ApplicationChannel string   `json:"application_channel,omitempty"`
+	TargetVersion      string   `json:"target_version,omitempty"`
+	TargetBuild        string   `json:"target_build,omitempty"`
+	Classifications    []string `json:"classifications,omitempty"`
+	CVEs               []string `json:"cves,omitempty"`
+	Supersedes         []string `json:"supersedes,omitempty"`
+	SupersededBy       []string `json:"superseded_by,omitempty"`
+	ReleaseDate        string   `json:"release_date,omitempty"`
+	Deployable         bool     `json:"deployable"`
+	ExpectedRestart    bool     `json:"expected_restart,omitempty"`
 }
 
 type DeploymentEndpointUpdates struct {
@@ -170,6 +172,9 @@ type DeploymentTarget struct {
 	Manager             string                `json:"manager"`
 	Kind                string                `json:"kind"`
 	PackageName         string                `json:"package_name,omitempty"`
+	Product             string                `json:"product,omitempty"`
+	ApplicationID       string                `json:"application_id,omitempty"`
+	ApplicationChannel  string                `json:"application_channel,omitempty"`
 	PackageArchitecture string                `json:"package_architecture,omitempty"`
 	KB                  string                `json:"kb,omitempty"`
 	KBs                 []string              `json:"kbs,omitempty"`

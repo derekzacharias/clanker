@@ -332,7 +332,12 @@ func run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(cctx, name, args...) // #nosec G204 -- callers pass fixed inventory helper commands and arguments; no shell interpolation
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	if runtime.GOOS != "windows" {
+		// POSIX package-manager parsers rely on a stable locale. On Windows,
+		// inheriting LANG/LC_ALL changes Windows PowerShell culture/output and
+		// must not be set for native PowerShell collectors.
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "LANG=C")
+	}
 	out, err := cmd.Output()
 	if err != nil {
 		var execErr *exec.Error

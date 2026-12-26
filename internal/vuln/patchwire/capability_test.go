@@ -114,3 +114,55 @@ func contains(s, sub string) bool {
 	}
 	return false
 }
+
+func TestApplicationCapabilityEligibilityForCuratedEdge(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	base := &PatchCapability{
+		ProtocolVersion: CapabilityProtocolVersion, ServiceIdentity: ServiceWindowsSystemTask, Elevated: true,
+		Platform: "windows", Adapter: "windows_update", AdapterVersion: "1",
+		Service: OKCheck(now), Privilege: OKCheck(now), AdapterCheck: OKCheck(now),
+		SourceReachability: OKCheck(now), UpdateDataFreshness: OKCheck(now), Ready: false,
+		BlockedReason: BlockedReasonStaleUpdateData, ObservedAt: now,
+		ApplicationAdapters: []ApplicationAdapterCapability{{
+			AppID: "microsoft-edge", Manager: "edge_enterprise", Channel: "stable", Architecture: "x64", AdapterVersion: "1",
+			AdapterCheck: OKCheck(now), SourceReachability: OKCheck(now), MetadataFreshness: OKCheck(now),
+			Ready: true, ObservedAt: now,
+		}},
+	}
+	// App eligibility is independent of the OS WUA freshness checks.
+	if ok, reason := ApplicationCapabilityEligibility(base, "windows", "edge_enterprise", "microsoft-edge", "stable", "x64"); !ok || reason != "" {
+		t.Fatalf("ready edge capability rejected: %v %q", ok, reason)
+	}
+	if ok, reason := ApplicationCapabilityEligibility(base, "windows", "edge_enterprise", "microsoft-edge", "beta", "x64"); ok || reason != BlockedReasonUnsupportedChannel {
+		t.Fatalf("beta channel = %v %q", ok, reason)
+	}
+	if ok, reason := ApplicationCapabilityEligibility(base, "windows", "edge_enterprise", "microsoft-edge", "stable", "arm64"); ok || reason != BlockedReasonUnsupportedArch {
+		t.Fatalf("arm64 arch = %v %q", ok, reason)
+	}
+	if ok, reason := CapabilityEligibility(base, "windows", "edge_enterprise"); !ok || reason != "" {
+		t.Fatalf("generic edge manager = %v %q", ok, reason)
+	}
+	blocked := base.ApplicationAdapters[0]
+	blocked.Ready, blocked.BlockedReason = false, BlockedReasonApplicationRunning
+	base.ApplicationAdapters = []ApplicationAdapterCapability{blocked}
+	if ok, reason := ApplicationCapabilityEligibility(base, "windows", "edge_enterprise", "microsoft-edge", "stable", "x64"); ok || reason != BlockedReasonApplicationRunning {
+		t.Fatalf("blocked app adapter = %v %q", ok, reason)
+	}
+	base.ApplicationAdapters = nil
+	if ok, reason := ApplicationCapabilityEligibility(base, "windows", "edge_enterprise", "microsoft-edge", "stable", "x64"); ok || reason != BlockedReasonUnsupportedManager {
+		t.Fatalf("missing app adapter = %v %q", ok, reason)
+	}
+	base.ServiceIdentity = ServiceWindowsLogonTask
+	base.ApplicationAdapters = []ApplicationAdapterCapability{{
+		AppID: "microsoft-edge", Manager: "edge_enterprise", Channel: "stable", Architecture: "x64",
+		AdapterCheck: OKCheck(now), SourceReachability: OKCheck(now), MetadataFreshness: OKCheck(now), Ready: true, ObservedAt: now,
+	}}
+	if ok, reason := ApplicationCapabilityEligibility(base, "windows", "edge_enterprise", "microsoft-edge", "stable", "x64"); ok || reason != BlockedReasonMissingPrivilege {
+		t.Fatalf("logon fallback = %v %q", ok, reason)
+	}
+	for _, reason := range []string{BlockedReasonUnsupportedChannel, BlockedReasonUnsupportedArch, BlockedReasonApplicationRunning, BlockedReasonApplicationMissing, BlockedReasonReleaseNotAllowlisted} {
+		if msg := CapabilityBlockedMessage(reason, "win11"); msg == "" || !contains(msg, "win11") {
+			t.Fatalf("missing actionable message for %s: %q", reason, msg)
+		}
+	}
+}

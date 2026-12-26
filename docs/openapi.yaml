@@ -183,7 +183,7 @@ paths:
       responses: { "200": { description: ScanList } }
   /api/agents:
     get:
-      summary: Fleet enrollment, install commands and endpoint inventory (patch_capability, managed_patch_ready, managed_patch_blocked_reason, capabilities)
+      summary: Fleet enrollment, install commands and endpoint inventory (patch_capability including application_adapters for curated Microsoft Edge Stable x64 capability/blocked reason, managed_patch_ready, managed_patch_blocked_reason, capabilities)
       responses: { "200": { description: AgentsResponse } }
   /api/scan-targets:
     get:
@@ -352,6 +352,10 @@ paths:
         update_id), order (asc/desc), page, page_size (max 100). Each item
         includes server-enriched kev/kev_cves, deadline/overdue from open
         remediation due dates, expected_restart, kind and disposition summary.
+        Provider windows_app/source edge_enterprise items are curated application
+        updates (Microsoft Edge Stable x64); observations include
+        adapter_supported and adapter_blocked_reason, and ineligible observations
+        carry the stable blocked_reason.
         Counts cover the full filtered set independent of pagination.
       responses:
         "200": { description: "UpdateWorkbenchListResponse (items, total, page, page_size, pages, counts including KEV/overdue/disposition/kind maps, filters, generated); default state=offered" }
@@ -383,7 +387,7 @@ paths:
         - { name: source_status, in: query, schema: { type: string } }
         - { name: page, in: query, schema: { type: integer, minimum: 1 } }
         - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
-      summary: Endpoint offered-update/missing list with source freshness, catalog identity/title fields, per-endpoint eligibility and effective disposition
+      summary: Endpoint offered-update/missing list with source freshness, catalog identity/title fields, per-endpoint eligibility/effective disposition and curated application adapter support (adapter_supported/adapter_blocked_reason)
       responses:
         "200": { description: "EndpointUpdatesResult (sources, items enriched with update_id/package_name/target_version/title/vendor/severity/CVEs and effective disposition_state, total, counts, state_counts); old agents without observations report status unknown" }
         "404": { description: Unknown endpoint with no observations or enrolled agent }

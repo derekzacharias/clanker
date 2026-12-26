@@ -13,6 +13,7 @@ import (
 
 	"github.com/bgdnvk/clanker/internal/vuln/patchwire"
 	"github.com/bgdnvk/clanker/internal/vuln/version"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 // Command is one fixed adapter invocation. No shell is involved; arguments are
@@ -74,6 +75,13 @@ type PatchOptions struct {
 	DiskFree func(path string) (uint64, error)
 	// CheckLocks reports an active package-manager lock (injectable).
 	CheckLocks func(manager string) error
+	// AppInstallerDir overrides the protected installer cache directory for the
+	// curated application adapter (tests use a temp directory).
+	AppInstallerDir string
+	// AppDownload overrides the signed-vendor installer download for tests.
+	// Production uses the fixed catalog URL with TLS, no redirects, exact size
+	// and SHA-256 verification.
+	AppDownload func(ctx context.Context, release winapps.Release, destPath string) (size int64, sha256Hex string, err error)
 }
 
 // HostBootID returns the current boot session marker when the OS exposes one.
@@ -220,6 +228,8 @@ func RunPatchOperation(ctx context.Context, op patchwire.Operation, opts PatchOp
 		res = runRPM(ctx, runner, op, res, opts, revalidate)
 	case "windows_update", "wusa":
 		res = runWindows(ctx, runner, op, res)
+	case winapps.EdgeManager:
+		res = runEdgeApplication(ctx, runner, op, res, opts, revalidate)
 	default:
 		return fail(fmt.Sprintf("unsupported managed patch manager %q", op.Manager))
 	}

@@ -527,6 +527,13 @@ function ObservationRow({ obs }: { obs: UpdateObservation }) {
           {eligibility.eligible ? "Eligible" : "Ineligible"}
         </Badge>
         <span className="mt-1 block text-xs text-muted">{eligibility.label}</span>
+        {obs.provider === "windows_app" ? (
+          <span className="mt-1 block text-xs text-muted">
+            {obs.adapter_supported
+              ? "Curated adapter supported"
+              : `Curated adapter unavailable: ${(obs.adapter_blocked_reason || "not reported").replaceAll("_", " ")}`}
+          </span>
+        ) : null}
       </Td>
       <Td className="text-xs">
         <Badge className={dispositionTone(obs.disposition_state || "pending", Boolean(obs.disposition_expired))}>{dispLabel}</Badge>
@@ -563,6 +570,14 @@ function UpdateDetailDrawer({
   const item = data?.item ?? data;
   const observations = item?.observations ?? [];
   const shownObservations = showAllEndpoints ? observations : observations.slice(0, 100);
+  const appObservation = observations.find((obs) => obs.provider === "windows_app");
+  const appAdapterText = item?.provider !== "windows_app"
+    ? ""
+    : appObservation
+      ? appObservation.adapter_supported
+        ? `${appObservation.update_id || item.update_id} · curated adapter supported`
+        : `${appObservation.update_id || item.update_id} · unsupported: ${(appObservation.adapter_blocked_reason || "not reported").replaceAll("_", " ")}`
+      : "Unknown — no endpoint adapter capability recorded";
   const sources: UpdateSourceState[] = data?.sources ?? [];
   const dispositions = data?.dispositions ?? [];
   return (
@@ -624,6 +639,7 @@ function UpdateDetailDrawer({
                 value={item.deadline ? <span className={item.overdue ? "text-high" : ""}>{formatDate(item.deadline)}{item.overdue ? " · overdue" : ""}</span> : "No remediation deadline recorded"}
               />
               <DetailRow label="Classification" value={item.classifications?.length ? item.classifications.join(", ") : "Not reported"} />
+              {item.provider === "windows_app" ? <DetailRow label="Application adapter" value={appAdapterText} /> : null}
               <DetailRow label="Severity" value={severityLabel[severityValue(item.severity)]} />
               <DetailRow label="Expected restart" value={item.expected_restart ? "Restart required after install" : "No restart reported by the candidate"} />
             </div>

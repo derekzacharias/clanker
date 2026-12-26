@@ -8,9 +8,10 @@ import "time"
 
 // Operation kinds.
 const (
-	KindPackageUpgrade    = "package_upgrade"
-	KindWindowsCumulative = "windows_cumulative_update"
-	KindRollback          = "rollback"
+	KindPackageUpgrade     = "package_upgrade"
+	KindWindowsCumulative  = "windows_cumulative_update"
+	KindApplicationUpgrade = "application_upgrade"
+	KindRollback           = "rollback"
 )
 
 // AuthorizationStatusAuthorized is the only authorization status an agent
@@ -65,13 +66,19 @@ type Operation struct {
 	UpdateID       string `json:"update_id,omitempty"`
 	RevisionNumber int    `json:"revision_number,omitempty"`
 	// PackageArchitecture optionally pins the native package architecture
-	// (Debian pkg:arch or RPM NEVRA suffix). Empty uses the installed native arch.
+	// (Debian pkg:arch or RPM NEVRA suffix). For curated applications this is
+	// the supported installer architecture (x64).
 	PackageArchitecture string `json:"package_architecture,omitempty"`
-	PreviousVersion     string `json:"previous_version,omitempty"`
-	RestartRequired     bool   `json:"restart_required,omitempty"`
-	AllowReboot         bool   `json:"allow_reboot,omitempty"`
-	Rollback            bool   `json:"rollback,omitempty"`
-	OriginalID          string `json:"original_operation_id,omitempty"`
+	// ApplicationID and ApplicationChannel are typed curated-application
+	// identity fields. No URL, hash or installer argument travels over the wire;
+	// the agent resolves the approved release from its embedded allowlist.
+	ApplicationID      string `json:"application_id,omitempty"`
+	ApplicationChannel string `json:"application_channel,omitempty"`
+	PreviousVersion    string `json:"previous_version,omitempty"`
+	RestartRequired    bool   `json:"restart_required,omitempty"`
+	AllowReboot        bool   `json:"allow_reboot,omitempty"`
+	Rollback           bool   `json:"rollback,omitempty"`
+	OriginalID         string `json:"original_operation_id,omitempty"`
 }
 
 // Result is what the endpoint reports after attempting an operation.

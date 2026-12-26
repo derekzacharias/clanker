@@ -14,8 +14,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/fleet"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/updates"
+	"github.com/bgdnvk/clanker/internal/vuln/winapps"
 )
 
 type updateWorkbenchFilter struct {
@@ -305,7 +307,7 @@ func updateKind(item *model.UpdateCatalogItem) string {
 	switch provider {
 	case "apt", "dnf", "windows_update", "wsu", "wua", "yum":
 		return "os"
-	case "winget", "chocolatey", "homebrew", "appstore", "application", "msi", "app":
+	case "winget", "chocolatey", "homebrew", "appstore", "application", "msi", "app", "windows_app":
 		return "app"
 	}
 	for _, c := range item.Classifications {
@@ -319,6 +321,102 @@ func updateKind(item *model.UpdateCatalogItem) string {
 		return "os"
 	}
 	return "unknown"
+}
+
+type applicationAgentIndex struct {
+	byID   map[string]*fleet.Agent
+	byHost map[string]*fleet.Agent
+}
+
+func (s *Server) loadApplicationAgentIndex(ctx context.Context) applicationAgentIndex {
+	idx := applicationAgentIndex{byID: map[string]*fleet.Agent{}, byHost: map[string]*fleet.Agent{}}
+	if s == nil || s.fleet == nil {
+		return idx
+	}
+	agents, err := s.fleet.List(ctx)
+	if err != nil {
+		return idx
+	}
+	for i := range agents {
+		ag := agents[i]
+		if ag.ID != "" {
+			idx.byID[strings.ToLower(ag.ID)] = &ag
+		}
+		if ag.Host != "" {
+			// Prefer an active agent when duplicate hostnames exist.
+			key := strings.ToLower(ag.Host)
+			if prev, ok := idx.byHost[key]; !ok || (prev.Revoked && !ag.Revoked) {
+				idx.byHost[key] = &ag
+			}
+		}
+	}
+	return idx
+}
+
+func (idx applicationAgentIndex) find(obs *model.UpdateObservation) *fleet.Agent {
+	if obs == nil {
+		return nil
+	}
+	if id := strings.ToLower(strings.TrimSpace(obs.AgentID)); id != "" {
+		if ag, ok := idx.byID[id]; ok {
+			return ag
+		}
+	}
+	if host := strings.ToLower(strings.TrimSpace(obs.Host)); host != "" {
+		return idx.byHost[host]
+	}
+	return nil
+}
+
+// applyApplicationAdapterEligibility annotates curated Windows application
+// observations with the live adapter support decision so Updates, Endpoint
+// detail and deployment preview all show supported vs unknown/blocked clearly.
+func (s *Server) applyApplicationAdapterEligibility(provider, updateID string, obs *model.UpdateObservation, idx applicationAgentIndex) {
+	if obs == nil || (!strings.EqualFold(provider, winapps.ProviderWindowsApp) &&
+		!strings.EqualFold(obs.Provider, winapps.ProviderWindowsApp)) {
+		return
+	}
+	if updateID == "" {
+		updateID = obs.UpdateID
+	}
+	appID, channel, arch, err := winapps.ParseUpdateID(updateID)
+	if err != nil || appID != winapps.AppMicrosoftEdge || channel != winapps.ChannelStable || arch != winapps.ArchX64 {
+		obs.AdapterSupported = false
+		obs.AdapterBlockedReason = "app_release_not_allowlisted"
+		obs.EligibleForDeployment = false
+		obs.BlockedReason = obs.AdapterBlockedReason
+		return
+	}
+	ag := idx.find(obs)
+	if ag == nil {
+		obs.AdapterSupported = false
+		obs.AdapterBlockedReason = "agent_required"
+		obs.EligibleForDeployment = false
+		if obs.BlockedReason == "" {
+			obs.BlockedReason = "agent_required"
+		}
+		return
+	}
+	if ag.Revoked {
+		obs.AdapterSupported = false
+		obs.AdapterBlockedReason = "endpoint_revoked"
+		obs.EligibleForDeployment = false
+		obs.BlockedReason = "endpoint_revoked"
+		return
+	}
+	ready, reason := managedAgentEligibilityForApplication(*ag, "windows", winapps.EdgeManager, appID, channel, arch)
+	if !ready {
+		if reason == "" {
+			reason = "unknown_status"
+		}
+		obs.AdapterSupported = false
+		obs.AdapterBlockedReason = reason
+		obs.EligibleForDeployment = false
+		obs.BlockedReason = reason
+		return
+	}
+	obs.AdapterSupported = true
+	obs.AdapterBlockedReason = ""
 }
 
 func (s *Server) enrichUpdateCatalogItems(ctx context.Context, items []model.UpdateCatalogItem) error {
@@ -369,6 +467,7 @@ func (s *Server) enrichUpdateCatalogItems(ctx context.Context, items []model.Upd
 			_ = rows.Close()
 		}
 	}
+	agentIndex := s.loadApplicationAgentIndex(ctx)
 	for i := range items {
 		item := &items[i]
 		item.Disposition = updates.SummarizeDispositions(dispositions[item.IdentityKey], item.EndpointCount)
@@ -397,14 +496,25 @@ func (s *Server) enrichUpdateCatalogItems(ctx context.Context, items []model.Upd
 				hosts[strings.ToLower(h)] = true
 			}
 		}
-		for _, obs := range item.Observations {
+		for j := range item.Observations {
+			obs := &item.Observations[j]
 			if obs.Host != "" {
 				hosts[strings.ToLower(obs.Host)] = true
 			}
 			if obs.ExpectedRestart {
 				item.ExpectedRestart = true
 			}
-			// Counts include all observation states exposed on the item.
+			s.applyApplicationAdapterEligibility(item.Provider, item.UpdateID, obs, agentIndex)
+		}
+		if strings.EqualFold(item.Provider, winapps.ProviderWindowsApp) {
+			deployable := 0
+			for _, obs := range item.Observations {
+				if obs.EligibleForDeployment {
+					deployable++
+				}
+			}
+			item.DeployableEndpointCount = deployable
+			item.Deployable = deployable > 0
 		}
 		var earliest *time.Time
 		for cve := range cveSet {
@@ -1342,6 +1452,7 @@ func (s *Server) enrichEndpointUpdateObservations(ctx context.Context, result *u
 	}
 	dispositions, _ := s.updates.AllDispositions(ctx)
 	items := map[string]model.UpdateCatalogItem{}
+	agentIndex := s.loadApplicationAgentIndex(ctx)
 	for i := range result.Items {
 		obs := &result.Items[i]
 		item, ok := items[obs.CatalogID]
@@ -1372,6 +1483,7 @@ func (s *Server) enrichEndpointUpdateObservations(ctx context.Context, result *u
 		obs.DispositionState, obs.DispositionRawState = state, rawState
 		obs.DispositionScopeType, obs.DispositionScopeValue = scopeType, scopeValue
 		obs.DispositionExpired, obs.DispositionExpiredReason = expired, expiredReason
+		s.applyApplicationAdapterEligibility(item.Provider, item.UpdateID, obs, agentIndex)
 	}
 	return nil
 }
