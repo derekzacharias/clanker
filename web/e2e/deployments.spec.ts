@@ -158,8 +158,8 @@ test.describe("Deployments workspace", () => {
     await expectNoSeriousAxe(page);
     await page.getByRole("button", { name: /Switch to light theme/ }).click();
     await page.setViewportSize({ width: 390, height: 844 });
-    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-    expect(overflow).toBeLessThanOrEqual(1);
+    await expect(table).toBeVisible();
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
     expectNoIssues(issues);
   });
 
