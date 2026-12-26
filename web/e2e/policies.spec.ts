@@ -4,6 +4,8 @@ import { expectNoIssues, trackIssues } from "./helpers";
 
 async function expectNoSeriousAxe(page: import("@playwright/test").Page) {
   const results = await new AxeBuilder({ page })
+    .setLegacyMode()
+    .options({ resultTypes: ["violations"] })
     .withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"])
     .analyze();
   const bad = results.violations.filter((v) => v.impact === "serious" || v.impact === "critical");

@@ -28,6 +28,8 @@ export default defineConfig({
   reporter: [["list"], ["html", { outputFolder: "./.e2e/report", open: "never" }]],
   use: {
     baseURL: BASE_URL,
+    // Audit settled theme colors instead of intermediate transition frames.
+    reducedMotion: "reduce",
     // The browser no longer persists the admin token in localStorage. The E2E
     // token-mode server authenticates the seeded suite through a request header
     // (the same X-Guard-Token automation path); auth.spec clears this header to
