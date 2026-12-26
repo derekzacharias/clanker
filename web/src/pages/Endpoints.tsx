@@ -28,6 +28,8 @@ import { Banner, EmptyState, ErrorState, LoadingBlock } from "../components/ui/F
 import { Field, Input, Select } from "../components/ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { AddEndpointDialog } from "../components/AddEndpointDialog";
+import { EndpointGroups } from "../components/EndpointGroups";
+import { GroupSelect } from "../components/GroupSelect";
 import { DeploymentWizard } from "../components/DeploymentWizard";
 import { endpointFilterFromParams, type DeploymentWizardSelection } from "../lib/deploymentPreview";
 import {
@@ -120,7 +122,7 @@ function SelectionCheckbox({
 
 function filterCriteriaFromParams(params: URLSearchParams, selectedSort: string): Record<string, string | number | boolean | undefined> {
   const out: Record<string, string | number | boolean | undefined> = { sort: selectedSort };
-  for (const key of ["q", "os_family", "connectivity", "freshness", "patch_status", "lifecycle"]) {
+  for (const key of ["q", "os_family", "connectivity", "freshness", "patch_status", "lifecycle", "group"]) {
     const value = params.get(key);
     if (value) out[key] = value;
   }
@@ -258,6 +260,8 @@ export default function Endpoints() {
   const needsUpdates = params.get("needs_updates") ?? "";
   const needsAttention = params.get("needs_attention") ?? "";
   const compliance = params.get("compliance") ?? "";
+  const group = params.get("group") ?? "";
+  const tab = params.get("tab") === "groups" ? "groups" : "endpoints";
   const sort = params.get("sort") ?? "host";
   const page = Math.max(1, Number(params.get("page") ?? "1") || 1);
   const allMode = params.get("ep_all") === "1";
@@ -307,6 +311,7 @@ export default function Endpoints() {
         freshness: freshness || undefined,
         patch_status: patchStatus || undefined,
         lifecycle: lifecycle || undefined,
+        group: group && group !== "all" ? group : undefined,
         reboot_pending: rebootPending || undefined,
         failure: failure || undefined,
         needs_updates: needsUpdates || undefined,
@@ -316,7 +321,7 @@ export default function Endpoints() {
         page,
         page_size: PAGE_SIZE,
       }),
-    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, rebootPending, failure, needsUpdates, needsAttention, compliance, sort, page],
+    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, group, rebootPending, failure, needsUpdates, needsAttention, compliance, sort, page],
   );
   const { data, error, loading, reload } = useAsync(fetcher, [fetcher]);
   const items = data?.items ?? [];
@@ -374,13 +379,13 @@ export default function Endpoints() {
   }
 
   const activeFilterCount =
-    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, rebootPending, failure, needsUpdates, needsAttention, compliance].filter(Boolean).length;
+    [query, osFamily, connectivity, freshness, patchStatus, lifecycle, group && group !== "all" ? group : "", rebootPending, failure, needsUpdates, needsAttention, compliance].filter(Boolean).length;
 
   function clearFilters() {
     setSearchInput("");
     updateParams({
       q: null, os_family: null, connectivity: null, freshness: null, patch_status: null,
-      lifecycle: null, reboot_pending: null, failure: null, needs_updates: null,
+      lifecycle: null, group: null, reboot_pending: null, failure: null, needs_updates: null,
       needs_attention: null, compliance: null, sort: null, page: null,
       ep_ids: null, ep_all: null, ep_ex: null,
     });
@@ -412,6 +417,43 @@ export default function Endpoints() {
         }
       />
 
+      <div className="mb-4 flex flex-wrap gap-1 border-b border-border" role="tablist" aria-label="Endpoint views">
+        {[
+          { id: "endpoints", label: "Endpoints" },
+          { id: "groups", label: "Groups" },
+        ].map((item) => {
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              id={`endpoints-view-tab-${item.id}`}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              aria-controls="endpoints-view-panel"
+              onClick={() => updateParams({ tab: item.id === "groups" ? "groups" : null, group_view: null, groups_archived: null })}
+              className={cn(
+                "-mb-px border-b-2 px-3 py-2 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent",
+                active ? "border-accent font-medium text-accent" : "border-transparent text-muted hover:text-fg",
+              )}
+            >
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {tab === "groups" ? (
+        <div id="endpoints-view-panel" role="tabpanel" aria-labelledby="endpoints-view-tab-groups">
+          <EndpointGroups
+            onUseGroup={(groupId) => updateParams({
+              tab: null, group: groupId, group_view: null, groups_archived: null,
+              page: null, ep_ids: null, ep_all: null, ep_ex: null,
+            })}
+          />
+        </div>
+      ) : (
+      <div id="endpoints-view-panel" role="tabpanel" aria-labelledby="endpoints-view-tab-endpoints">
       <Card>
         <div className="space-y-3 border-b border-border p-4">
           <div className="flex flex-wrap items-end gap-2">
@@ -443,6 +485,13 @@ export default function Endpoints() {
                 <option value="os">Sort: operating system</option>
               </Select>
             </div>
+            <GroupSelect
+              id="endpoints-group"
+              value={group && group !== "all" ? group : ""}
+              onChange={(value) => setFilter("group", value || null)}
+              label="Group"
+              className="min-w-[13rem]"
+            />
             <Button
               variant={filtersOpen ? "secondary" : "ghost"}
               size="sm"
@@ -779,6 +828,8 @@ export default function Endpoints() {
         onOpenChange={(next) => { if (!next) updateParams({ deploy: null }); }}
         selection={wizardSelection}
       />
+      </div>
+      )}
     </div>
   );
 }

@@ -961,6 +961,8 @@ type CatalogFilter struct {
 	Severity       string
 	Source         string
 	Group          string
+	EndpointIDs    []string
+	MatchNone      bool
 	State          string
 	SourceStatus   string
 	Page           int
@@ -1018,6 +1020,17 @@ func obsFilterClauses(f CatalogFilter, alias string, obsArgs *[]any) []string {
 		clauses = append(clauses, "lower("+alias+".source) = lower(?)")
 		*obsArgs = append(*obsArgs, v)
 	}
+	if f.MatchNone {
+		clauses = append(clauses, "0=1")
+	}
+	if len(f.EndpointIDs) > 0 {
+		ph := make([]string, 0, len(f.EndpointIDs))
+		for _, id := range f.EndpointIDs {
+			ph = append(ph, "?")
+			*obsArgs = append(*obsArgs, strings.ToLower(strings.TrimSpace(id)))
+		}
+		clauses = append(clauses, "lower("+alias+".endpoint_id) IN ("+strings.Join(ph, ",")+")")
+	}
 	return clauses
 }
 
@@ -1028,6 +1041,9 @@ func buildCatalogQuery(f CatalogFilter) (where string, args []any, obsWhere stri
 	if len(obsClauses) > 0 {
 		catClauses = append(catClauses, "EXISTS (SELECT 1 FROM update_endpoint_observations o WHERE o.catalog_id = uc.id AND "+strings.Join(obsClauses, " AND ")+")")
 		args = append(args, obsArgs...)
+	}
+	if f.MatchNone {
+		catClauses = append(catClauses, "0=1")
 	}
 	obsWhere = "1=1"
 	if len(obsClauses) > 0 {
@@ -1276,6 +1292,17 @@ func buildJoinedCatalogWhere(f CatalogFilter) (string, []any) {
 	if v := strings.TrimSpace(f.Group); v != "" {
 		clauses = append(clauses, "EXISTS (SELECT 1 FROM asset_owners ao WHERE lower(ao.asset) = lower(o.host) AND lower(ao.team) = lower(?))")
 		args = append(args, v)
+	}
+	if f.MatchNone {
+		clauses = append(clauses, "0=1")
+	}
+	if len(f.EndpointIDs) > 0 {
+		ph := make([]string, 0, len(f.EndpointIDs))
+		for _, id := range f.EndpointIDs {
+			ph = append(ph, "?")
+			args = append(args, strings.ToLower(strings.TrimSpace(id)))
+		}
+		clauses = append(clauses, "lower(o.endpoint_id) IN ("+strings.Join(ph, ",")+")")
 	}
 	return strings.Join(clauses, " AND "), args
 }

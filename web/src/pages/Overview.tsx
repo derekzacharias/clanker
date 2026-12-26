@@ -10,9 +10,11 @@ import {
 } from "lucide-react";
 import { api } from "../lib/api";
 import { useAsync } from "../lib/useApi";
+import { useUrlState } from "../lib/useUrlState";
 import { Link, navigate } from "../lib/router";
 import { formatDate, pluralize, relativeTime, riskTone } from "../lib/format";
 import { PageHeader } from "../components/PageHeader";
+import { GroupSelect } from "../components/GroupSelect";
 import { MetricCard } from "../components/MetricCard";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
 import { Badge } from "../components/ui/Badge";
@@ -71,8 +73,15 @@ function Row({ label, value }: { label: string; value: string }) {
 }
 
 export default function Overview() {
-  const dashboard = useAsync(() => api.patchDashboard());
+  const [params, updateParams] = useUrlState();
+  const groupParam = params.get("group") ?? "";
+  const scopeGroup = groupParam && groupParam !== "all" ? groupParam : "";
+  const dashboard = useAsync(() => api.patchDashboard({ group: scopeGroup || undefined }), [scopeGroup]);
   const overview = useAsync(() => api.overview());
+  const linkWithGroup = (path: string) => {
+    if (!scopeGroup) return path;
+    return `${path}${path.includes("?") ? "&" : "?"}group=${encodeURIComponent(scopeGroup)}`;
+  };
 
   if (dashboard.loading && !dashboard.data) {
     return <LoadingBlock label="Loading patch dashboard" />;
@@ -135,7 +144,7 @@ export default function Overview() {
         }
         help="This dashboard answers the patch-management questions first: what percentage of freshly assessed eligible endpoints are compliant, how many endpoints need required updates, which distinct updates are urgent (critical, known-exploited or overdue), which endpoints need attention, and what was deployed recently. Unknown, stale and excluded evidence is shown separately and is never counted as compliant."
         actions={
-          <Button variant="primary" onClick={() => navigate("/updates")}>
+          <Button variant="primary" onClick={() => navigate(linkWithGroup("/updates"))}>
             Review updates <ArrowRight className="size-4" aria-hidden="true" />
           </Button>
         }
@@ -143,6 +152,13 @@ export default function Overview() {
 
       <Card className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
         <span className="flex flex-wrap items-center gap-2">
+          <GroupSelect
+            id="dashboard-group-scope"
+            value={scopeGroup}
+            onChange={(value) => updateParams({ group: value || null })}
+            label="Group scope"
+            className="min-w-[14rem]"
+          />
           <Badge className="border-accent/30 bg-accent-soft text-accent">Scope: {d.scope.label}</Badge>
           <span className="inline-flex items-center gap-1 text-muted">
             Policy: <span className="mono">{d.policy.key}</span>
@@ -182,7 +198,7 @@ export default function Overview() {
       {!onboarding && notAssessed ? (
         <Banner tone="warn" title="Not assessed: no fresh complete update evidence yet">
           {coverage.active_enrolled_endpoints} active endpoint{coverage.active_enrolled_endpoints === 1 ? "" : "s"} exist, but none has fresh complete update evidence ({coverage.not_assessed} not assessed, {coverage.stale_or_partial} stale or partial, {coverage.unreachable_or_unsupported + coverage.unknown_evidence} unavailable or unknown). Compliance stays unknown instead of zero. Use{" "}
-          <Link to="/endpoints?freshness=stale" className="text-accent underline underline-offset-2">Endpoints</Link>{" "}
+          <Link to={linkWithGroup("/endpoints?freshness=stale")} className="text-accent underline underline-offset-2">Endpoints</Link>{" "}
           to inspect evidence or{" "}
           <Link to="/endpoints?add=1" className="text-accent underline underline-offset-2">Add endpoint</Link>.
         </Banner>
@@ -194,7 +210,7 @@ export default function Overview() {
           value={complianceValue}
           hint={complianceHint}
           icon={CheckCircle2}
-          to="/endpoints?compliance=non_compliant"
+          to={linkWithGroup("/endpoints?compliance=non_compliant")}
           tone={complianceTone}
           help={<>Compliance is fresh eligible endpoints with zero required missing updates divided by all fresh eligible endpoints. Required updates are critical or high offered candidates with a Security Updates classification or CVE under the default policy. Pending approval, held and declined updates remain missing; accepted CVE risk exceptions do not change this metric. Opening this card lists non-compliant endpoints.</>}
         />
@@ -203,7 +219,7 @@ export default function Overview() {
           value={d.endpoints_needing_updates}
           hint={`${pluralize(d.required_updates_count, "required update identity")} across ${compliance.denominator} fresh eligible endpoint${compliance.denominator === 1 ? "" : "s"}`}
           icon={ListChecks}
-          to="/endpoints?needs_updates=true"
+          to={linkWithGroup("/endpoints?needs_updates=true")}
           tone={d.endpoints_needing_updates > 0 ? "high" : "neutral"}
           help={<>Distinct fresh eligible endpoints with at least one required applicable missing candidate. One update identity can affect many endpoints; pending/hold/decline decisions do not make a required update installed.</>}
         />
@@ -212,7 +228,7 @@ export default function Overview() {
           value={d.urgent_updates}
           hint={`${pluralize(d.urgent_affected_endpoints, "affected endpoint")} · ${d.urgent_unknown_deadline_updates} with unknown deadline`}
           icon={ShieldAlert}
-          to="/updates?urgent=true"
+          to={linkWithGroup("/updates?urgent=true")}
           tone={d.urgent_updates > 0 ? "critical" : "neutral"}
           help={<>Distinct update identities with at least one critical, CISA KEV or overdue affected system. Missing remediation deadlines are reported as unknown, never as on time or overdue. Opening this card lists urgent updates in the Updates workspace.</>}
         />
@@ -221,7 +237,7 @@ export default function Overview() {
           value={attention.unique_endpoints}
           hint={`${attention.overlapping_endpoints} overlapping reason${attention.overlapping_endpoints === 1 ? "" : "s"} · ${attention.total_reason_assignments} reason assignment${attention.total_reason_assignments === 1 ? "" : "s"}`}
           icon={TriangleAlert}
-          to="/endpoints?needs_attention=true"
+          to={linkWithGroup("/endpoints?needs_attention=true")}
           tone={attention.unique_endpoints > 0 ? "high" : "neutral"}
           help={<>Distinct active or scan-only endpoints with failure, pending reboot, missed patch window or stale/unavailable inventory evidence. Reasons overlap; the endpoint count is unique while each reason and overlap is shown separately. Revoked and decommissioned records are excluded and shown in coverage.</>}
         />
@@ -236,13 +252,13 @@ export default function Overview() {
             {attention.unique_endpoints > 0 ? (
               <p>
                 Needs attention: {pluralize(attention.unique_endpoints, "endpoint")} with {attentionReasons || "overlapping reasons"} ({attention.overlapping_endpoints} with overlapping reasons).{" "}
-                <Link to="/endpoints?needs_attention=true" className="text-accent underline underline-offset-2">Open affected endpoints</Link>
+                <Link to={linkWithGroup("/endpoints?needs_attention=true")} className="text-accent underline underline-offset-2">Open affected endpoints</Link>
               </p>
             ) : null}
             {nonFresh > 0 ? (
               <p>
                 Unknown or stale evidence is excluded from the compliance denominator and never treated as compliant.{" "}
-                <Link to="/endpoints?freshness=stale" className="text-accent underline underline-offset-2">Review stale evidence</Link>
+                <Link to={linkWithGroup("/endpoints?freshness=stale")} className="text-accent underline underline-offset-2">Review stale evidence</Link>
               </p>
             ) : null}
           </div>

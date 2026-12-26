@@ -308,10 +308,11 @@ func TestPatchDashboard300EndpointsSharedMetricsDrilldownsAndHistory(t *testing.
 	checkDrill("/api/endpoints?needs_updates=true&page_size=200", 24)
 	checkDrill("/api/endpoints?needs_attention=true&page_size=200", 15)
 	checkDrill("/api/updates?urgent=true&page_size=100", 3)
-	// Scope: all only; group scope is explicitly rejected until Prompt 26.
-	rec = endpointTestHTTP(t, srv.Handler(), "GET", "/api/patch/dashboard?group=Payments", "", admin, nil)
-	if rec.Code != http.StatusBadRequest || !containsText(rec.Body.String(), "invalid_scope") {
-		t.Fatalf("group scope = %d: %s", rec.Code, rec.Body.String())
+	// Unknown group scope fails closed; persistent group scope is covered in
+	// TestEndpointGroupsPreviewFreezeDriftArchiveAndScopedViews.
+	rec = endpointTestHTTP(t, srv.Handler(), "GET", "/api/patch/dashboard?group=GRP-NOPE", "", admin, nil)
+	if rec.Code != http.StatusBadRequest || !containsText(rec.Body.String(), "unknown_group_id") {
+		t.Fatalf("unknown group scope = %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = endpointTestHTTP(t, srv.Handler(), "GET", "/api/patch/dashboard?scope=all", "", admin, nil)
 	if rec.Code != http.StatusOK {

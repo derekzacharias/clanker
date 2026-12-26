@@ -34,13 +34,16 @@ var activeOperationStates = map[string]bool{
 }
 
 type OperationListFilter struct {
-	CampaignID string
-	Asset      string
-	AgentID    string
-	Status     string
-	Query      string
-	Cursor     string
-	Limit      int
+	CampaignID     string
+	Asset          string
+	AgentID        string
+	Status         string
+	Query          string
+	EndpointAssets []string
+	EndpointAgents []string
+	GroupMatchNone bool
+	Cursor         string
+	Limit          int
 }
 
 type OperationListPage struct {
@@ -72,6 +75,33 @@ func decodePageCursor(cursor string) (string, string, error) {
 	return parts[0], parts[1], nil
 }
 
+func endpointMatchClause(assetCol, agentCol string, assets, agents []string, matchNone bool, args *[]any) []string {
+	if matchNone {
+		return []string{"0=1"}
+	}
+	var parts []string
+	if len(assets) > 0 {
+		ph := make([]string, 0, len(assets))
+		for _, v := range assets {
+			ph = append(ph, "?")
+			*args = append(*args, strings.ToLower(strings.TrimSpace(v)))
+		}
+		parts = append(parts, "lower("+assetCol+") IN ("+strings.Join(ph, ",")+")")
+	}
+	if len(agents) > 0 {
+		ph := make([]string, 0, len(agents))
+		for _, v := range agents {
+			ph = append(ph, "?")
+			*args = append(*args, strings.ToLower(strings.TrimSpace(v)))
+		}
+		parts = append(parts, "lower("+agentCol+") IN ("+strings.Join(ph, ",")+")")
+	}
+	if len(parts) == 0 {
+		return nil
+	}
+	return []string{"(" + strings.Join(parts, " OR ") + ")"}
+}
+
 func operationWhere(f OperationListFilter) (string, []any, error) {
 	var clauses []string
 	var args []any
@@ -87,6 +117,7 @@ func operationWhere(f OperationListFilter) (string, []any, error) {
 		clauses = append(clauses, "agent_id = ? COLLATE NOCASE")
 		args = append(args, v)
 	}
+	clauses = append(clauses, endpointMatchClause("asset", "agent_id", f.EndpointAssets, f.EndpointAgents, f.GroupMatchNone, &args)...)
 	if v := strings.TrimSpace(f.Status); v != "" {
 		var states []string
 		if strings.EqualFold(v, "active") {
@@ -219,11 +250,14 @@ func (s *Store) ListOperationsPage(ctx context.Context, f OperationListFilter) (
 }
 
 type CampaignListFilter struct {
-	State  string
-	Scope  string
-	Query  string
-	Cursor string
-	Limit  int
+	State          string
+	Scope          string
+	Query          string
+	EndpointAssets []string
+	EndpointAgents []string
+	GroupMatchNone bool
+	Cursor         string
+	Limit          int
 }
 
 type CampaignListPage struct {
@@ -253,6 +287,16 @@ func campaignWhere(f CampaignListFilter, now time.Time) (string, []any) {
 	case "history":
 		clauses = append(clauses, `state IN (?, ?, ?)`)
 		args = append(args, CampaignCompleted, CampaignStopped, CampaignCanceled)
+	}
+	if f.GroupMatchNone {
+		clauses = append(clauses, "0=1")
+	} else if len(f.EndpointAssets) > 0 || len(f.EndpointAgents) > 0 {
+		var subArgs []any
+		sub := endpointMatchClause("po.asset", "po.agent_id", f.EndpointAssets, f.EndpointAgents, false, &subArgs)
+		if len(sub) > 0 {
+			clauses = append(clauses, "EXISTS (SELECT 1 FROM patch_campaign_items ci JOIN patch_operations po ON po.id = ci.operation_id WHERE ci.campaign_id = patch_campaigns.id AND "+sub[0]+")")
+			args = append(args, subArgs...)
+		}
 	}
 	// Query matching is intentionally lower-cased substring search; campaign
 	// names/notes are human-entered free text.

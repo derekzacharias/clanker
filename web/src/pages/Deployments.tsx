@@ -30,6 +30,7 @@ import { Link, navigate } from "../lib/router";
 import { formatDate, pluralize, relativeTime } from "../lib/format";
 import { cn } from "../lib/cn";
 import { PageHeader } from "../components/PageHeader";
+import { GroupSelect } from "../components/GroupSelect";
 import { Badge } from "../components/ui/Badge";
 import { Button } from "../components/ui/Button";
 import { Card, CardBody, CardHeader } from "../components/ui/Card";
@@ -1098,6 +1099,8 @@ export default function Deployments({ campaignId: routeCampaignId }: { campaignI
   const scope = scopeFromParam(params.get("tab"));
   const query = params.get("q") ?? "";
   const stateFilter = params.get("state") ?? "";
+  const group = params.get("group") ?? "";
+  const scopeGroup = group && group !== "all" ? group : "";
   const cursor = params.get("cursor") ?? "";
   const [searchInput, setSearchInput] = useState(query);
   const [cursorStack, setCursorStack] = useState<string[]>([]);
@@ -1124,8 +1127,8 @@ export default function Deployments({ campaignId: routeCampaignId }: { campaignI
     () =>
       campaignId
         ? Promise.resolve(null)
-        : api.patchCampaigns({ scope, state: stateFilter || undefined, q: query || undefined, cursor: cursor || undefined, limit: 25 }),
-    [campaignId, scope, stateFilter, query, cursor],
+        : api.patchCampaigns({ scope, state: stateFilter || undefined, q: query || undefined, group: scopeGroup || undefined, cursor: cursor || undefined, limit: 25 }),
+    [campaignId, scope, stateFilter, query, scopeGroup, cursor],
     5000,
   );
   const data = list.data;
@@ -1186,7 +1189,7 @@ export default function Deployments({ campaignId: routeCampaignId }: { campaignI
     { id: "history", label: "History" },
   ];
   const total = data?.total ?? 0;
-  const hasFilters = Boolean(query || stateFilter);
+  const hasFilters = Boolean(query || stateFilter || scopeGroup);
   const emptyAll = !list.loading && !list.error && campaigns.length === 0 && !hasFilters;
 
   return (
@@ -1251,14 +1254,23 @@ export default function Deployments({ campaignId: routeCampaignId }: { campaignI
                 ))}
               </Select>
             </Field>
+            <GroupSelect
+              id="deployments-group"
+              value={scopeGroup}
+              onChange={(value) => { setCursorStack([]); updateParams({ group: value || null, cursor: null }); }}
+              label="Group"
+              allLabel="All endpoint groups"
+              className="min-w-[13rem]"
+            />
             {hasFilters ? (
-              <Button variant="ghost" size="sm" onClick={() => { setSearchInput(""); setCursorStack([]); updateParams({ q: null, state: null, cursor: null }); }}>
+              <Button variant="ghost" size="sm" onClick={() => { setSearchInput(""); setCursorStack([]); updateParams({ q: null, state: null, group: null, cursor: null }); }}>
                 Clear filters
               </Button>
             ) : null}
           </div>
           <p className="text-xs text-muted">
             {data ? `${pluralize(total, "deployment")} in ${scope}${hasFilters ? " matching the current filters" : ""}` : "Loading deployment totals…"}
+            {scopeGroup ? ` · grouped deployments include frozen operations for endpoints currently in the selected group` : ""}
           </p>
         </div>
         <div id="deployments-panel" role="tabpanel" aria-labelledby={`deployments-tab-${scope}`} tabIndex={0}>
@@ -1283,7 +1295,7 @@ export default function Deployments({ campaignId: routeCampaignId }: { campaignI
             <EmptyState
               title="No deployments match these filters"
               description="Clear the search or state filter to see deployments in this view."
-              action={<Button variant="secondary" onClick={() => { setSearchInput(""); setCursorStack([]); updateParams({ q: null, state: null, cursor: null }); }}>Clear filters</Button>}
+              action={<Button variant="secondary" onClick={() => { setSearchInput(""); setCursorStack([]); updateParams({ q: null, state: null, group: null, cursor: null }); }}>Clear filters</Button>}
             />
           ) : campaigns.length > 0 ? (
             <>

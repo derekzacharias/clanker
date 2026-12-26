@@ -9,6 +9,7 @@ export type DeploymentWizardSelection = {
   endpointIds?: string[];
   endpointFilter?: Record<string, string | number | boolean | undefined>;
   endpointExcludeIds?: string[];
+  endpointGroup?: string;
   previewId?: string;
 };
 
@@ -34,6 +35,7 @@ export function updateFilterFromParams(params: URLSearchParams): FilterRecord {
   copy("classification");
   copy("severity");
   copy("source");
+  copy("group");
   copy("disposition");
   copy("kind");
   out.state = params.get("state") || "offered";
@@ -47,9 +49,9 @@ export function updateFilterFromParams(params: URLSearchParams): FilterRecord {
 /** Endpoint inventory filter represented in the Endpoints page URL. */
 export function endpointFilterFromParams(params: URLSearchParams): FilterRecord {
   const out: FilterRecord = {};
-  for (const key of ["q", "os_family", "connectivity", "freshness", "patch_status", "lifecycle", "compliance"]) {
+  for (const key of ["q", "os_family", "connectivity", "freshness", "patch_status", "lifecycle", "compliance", "group"]) {
     const value = params.get(key);
-    if (value) out[key] = value;
+    if (value && !(key === "group" && value === "all")) out[key] = value;
   }
   for (const key of ["reboot_pending", "failure", "needs_updates", "needs_attention"]) {
     const value = params.get(key);

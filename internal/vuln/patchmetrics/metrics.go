@@ -58,6 +58,7 @@ var DefaultPolicy = Policy{
 
 type Scope struct {
 	Type                 string `json:"type"`
+	GroupID              string `json:"group_id,omitempty"`
 	Label                string `json:"label"`
 	GroupFilterSupported bool   `json:"group_filter_supported"`
 	Note                 string `json:"note"`
@@ -65,8 +66,8 @@ type Scope struct {
 
 func DefaultScope() Scope {
 	return Scope{
-		Type: ScopeAll, Label: "All endpoints", GroupFilterSupported: false,
-		Note: "Persistent endpoint groups arrive with Prompt 26; the dashboard scope is all canonical endpoints.",
+		Type: ScopeAll, Label: "All endpoints", GroupFilterSupported: true,
+		Note: "All canonical endpoints by default; select a persistent or built-in endpoint group to scope metrics to its current members.",
 	}
 }
 

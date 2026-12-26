@@ -77,6 +77,7 @@ type updateWorkbenchListResponse struct {
 	Pages       int                       `json:"pages"`
 	Counts      updateWorkbenchCounts     `json:"counts"`
 	Filters     updateWorkbenchFilter     `json:"filters"`
+	GroupScope  *EndpointGroupRef         `json:"group_scope,omitempty"`
 	Generated   string                    `json:"generated"`
 	GeneratedAt string                    `json:"generated_at"`
 }
@@ -718,7 +719,17 @@ func (s *Server) handleUpdatesWorkbenchList(w http.ResponseWriter, r *http.Reque
 		writeError(w, http.StatusBadRequest, "invalid_filter", ferr.Error())
 		return
 	}
-	items, err := s.allUpdateCatalogItems(r.Context(), filter.baseCatalogFilter())
+	base, groupRef, gerr := s.updateCatalogFilterForGroup(r.Context(), nil, filter.baseCatalogFilter(), s.opts.Now())
+	if gerr != nil {
+		var eq *endpointQueryError
+		if errors.As(gerr, &eq) {
+			writeError(w, http.StatusBadRequest, eq.code, eq.message)
+			return
+		}
+		writeError(w, http.StatusInternalServerError, "updates_error", gerr.Error())
+		return
+	}
+	items, err := s.allUpdateCatalogItems(r.Context(), base)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "updates_error", err.Error())
 		return
@@ -758,7 +769,7 @@ func (s *Server) handleUpdatesWorkbenchList(w http.ResponseWriter, r *http.Reque
 	nowS := s.opts.Now().UTC().Format(time.RFC3339)
 	writeJSON(w, http.StatusOK, updateWorkbenchListResponse{
 		Items: pageItems, Total: total, Page: page, PageSize: size, Pages: pages,
-		Counts: counts, Filters: filter, Generated: nowS, GeneratedAt: nowS,
+		Counts: counts, Filters: filter, GroupScope: groupRef, Generated: nowS, GeneratedAt: nowS,
 	})
 }
 
@@ -1166,7 +1177,11 @@ func updateDispositionBulkTargets(s *Server, ctx context.Context, req updateDisp
 	if ferr != nil {
 		return nil, "", ferr
 	}
-	items, err := s.allUpdateCatalogItems(ctx, normalized.baseCatalogFilter())
+	base, _, gerr := s.updateCatalogFilterForGroup(ctx, nil, normalized.baseCatalogFilter(), s.opts.Now())
+	if gerr != nil {
+		return nil, "", gerr
+	}
+	items, err := s.allUpdateCatalogItems(ctx, base)
 	if err != nil {
 		return nil, "", err
 	}

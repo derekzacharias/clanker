@@ -35,7 +35,7 @@ test.describe("patch dashboard overview", () => {
     const dash = await apiGet<Dashboard>(page, "/api/patch/dashboard");
     expect(dash.compliance.denominator).toBeGreaterThan(0);
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
     // Four linked KPI cards.
     const cards = page.locator("div.metric-card");
     await expect(cards).toHaveCount(4);
@@ -104,7 +104,7 @@ test.describe("patch dashboard overview", () => {
     const issues = trackIssues(page);
     const overview = await apiGet<Overview>(page, "/api/overview");
     await page.goto("/");
-    await expect(page.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Dashboard" })).toBeVisible();
     await expect(page.getByText(/Review proposals/i)).toHaveCount(0);
     // No extra severity/aging charts on the default patch dashboard.
     await expect(page.getByRole("img", { name: /Findings by severity/i })).toHaveCount(0);

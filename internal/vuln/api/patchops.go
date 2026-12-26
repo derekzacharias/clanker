@@ -778,6 +778,15 @@ func (s *Server) handlePatchListOperations(w http.ResponseWriter, r *http.Reques
 		writePatchPageError(w, err)
 		return
 	}
+	if gerr := s.applyPatchGroupScope(r.Context(), r.URL.Query().Get("group"), &f, nil); gerr != nil {
+		var eq *endpointQueryError
+		if errors.As(gerr, &eq) {
+			writeError(w, http.StatusBadRequest, eq.code, eq.message)
+		} else {
+			writeError(w, http.StatusInternalServerError, "group_error", gerr.Error())
+		}
+		return
+	}
 	page, err := s.patchops.ListOperationsPage(r.Context(), f)
 	if err != nil {
 		if !writePatchPageError(w, err) {
@@ -848,6 +857,15 @@ func (s *Server) handlePatchOperationsExport(w http.ResponseWriter, r *http.Requ
 		writePatchPageError(w, err)
 		return
 	}
+	if gerr := s.applyPatchGroupScope(r.Context(), r.URL.Query().Get("group"), &f, nil); gerr != nil {
+		var eq *endpointQueryError
+		if errors.As(gerr, &eq) {
+			writeError(w, http.StatusBadRequest, eq.code, eq.message)
+		} else {
+			writeError(w, http.StatusInternalServerError, "group_error", gerr.Error())
+		}
+		return
+	}
 	f.Cursor = ""
 	ops, err := s.patchops.AllOperationsForExport(r.Context(), f)
 	if err != nil {
@@ -905,6 +923,15 @@ func (s *Server) handlePatchListCampaigns(w http.ResponseWriter, r *http.Request
 	_, f, err := parsePatchPageQuery(r, false)
 	if err != nil {
 		writePatchPageError(w, err)
+		return
+	}
+	if gerr := s.applyPatchGroupScope(r.Context(), r.URL.Query().Get("group"), nil, &f); gerr != nil {
+		var eq *endpointQueryError
+		if errors.As(gerr, &eq) {
+			writeError(w, http.StatusBadRequest, eq.code, eq.message)
+		} else {
+			writeError(w, http.StatusInternalServerError, "group_error", gerr.Error())
+		}
 		return
 	}
 	page, err := s.patchops.ListCampaignsPage(r.Context(), f)

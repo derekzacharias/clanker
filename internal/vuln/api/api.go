@@ -25,6 +25,7 @@ import (
 	"github.com/bgdnvk/clanker/internal/vuln/auth"
 	"github.com/bgdnvk/clanker/internal/vuln/automation"
 	"github.com/bgdnvk/clanker/internal/vuln/fleet"
+	"github.com/bgdnvk/clanker/internal/vuln/groups"
 	"github.com/bgdnvk/clanker/internal/vuln/improve"
 	"github.com/bgdnvk/clanker/internal/vuln/intel"
 	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
@@ -164,6 +165,8 @@ type Server struct {
 	patchops *patchops.Store
 	// updates owns the normalized available-update catalog/observations.
 	updates *updates.Store
+	// groups owns persistent static and dynamic endpoint groups.
+	groups *groups.Store
 	// fixPlanCache memoizes the unfiltered Fix Plan summary keyed by the
 	// remediation trigger version and analyst overlay hash.
 	fixPlanCache fixPlanCache
@@ -312,6 +315,12 @@ func New(opts Options) (*Server, error) {
 		return nil, fmt.Errorf("initialise update domain: %w", err)
 	}
 	s.updates = updateStore
+	groupStore, err := groups.New(store.DB())
+	if err != nil {
+		store.Close()
+		return nil, fmt.Errorf("initialise endpoint groups: %w", err)
+	}
+	s.groups = groupStore
 	if err := patchmetrics.EnsureSchema(store.DB()); err != nil {
 		store.Close()
 		return nil, fmt.Errorf("initialise patch metric snapshots: %w", err)
@@ -451,6 +460,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/endpoints", s.handleEndpointsList)
 	s.mux.HandleFunc("POST /api/endpoints/selection", s.handleEndpointSelectionResolve)
 	s.mux.HandleFunc("GET /api/endpoints/{id}", s.handleEndpointDetail)
+	s.mux.HandleFunc("GET /api/groups", s.handleGroupsList)
+	s.mux.HandleFunc("POST /api/groups", s.handleGroupCreate)
+	s.mux.HandleFunc("POST /api/groups/preview", s.handleGroupPreview)
+	s.mux.HandleFunc("GET /api/groups/{id}", s.handleGroupDetail)
+	s.mux.HandleFunc("PUT /api/groups/{id}", s.handleGroupUpdate)
+	s.mux.HandleFunc("GET /api/groups/{id}/members", s.handleGroupMembers)
+	s.mux.HandleFunc("POST /api/groups/{id}/archive", s.handleGroupArchive)
 	s.mux.HandleFunc("GET /api/assets/{host}", s.handleAssetDetail)
 	s.mux.HandleFunc("GET /api/scan-targets", s.handleScanTargets)
 	s.mux.HandleFunc("POST /api/scan-targets/summary", s.handleScanTargetSummary)

@@ -3,11 +3,13 @@ package api
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"net/http"
 	"sort"
 	"strings"
 	"time"
 
+	"github.com/bgdnvk/clanker/internal/vuln/groups"
 	"github.com/bgdnvk/clanker/internal/vuln/model"
 	"github.com/bgdnvk/clanker/internal/vuln/patchmetrics"
 	"github.com/bgdnvk/clanker/internal/vuln/patchops"
@@ -100,12 +102,12 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	if group := strings.TrimSpace(q.Get("group")); group != "" && !strings.EqualFold(group, "all") {
-		writeError(w, http.StatusBadRequest, "invalid_scope", "group-scoped patch metrics are not available until persistent endpoint groups (Prompt 26); use group=all")
-		return
+	groupSpec := strings.TrimSpace(q.Get("group"))
+	if strings.EqualFold(groupSpec, "all") {
+		groupSpec = ""
 	}
-	if scope := strings.ToLower(strings.TrimSpace(q.Get("scope"))); scope != "" && scope != patchmetrics.ScopeAll {
-		writeError(w, http.StatusBadRequest, "invalid_scope", "the patch dashboard currently supports the documented all-endpoint scope only")
+	if scope := strings.ToLower(strings.TrimSpace(q.Get("scope"))); scope != "" && scope != patchmetrics.ScopeAll && !(groupSpec != "" && scope == "group") {
+		writeError(w, http.StatusBadRequest, "invalid_scope", "the patch dashboard supports the all-endpoint scope or a single endpoint group")
 		return
 	}
 	ctx := r.Context()
@@ -113,6 +115,45 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.writeDatasetError(w, err)
 		return
+	}
+	scope := patchmetrics.DefaultScope()
+	scopeKey := scope.Type
+	allowed := map[string]bool{}
+	var selectedGroup *groups.Group
+	if groupSpec != "" {
+		g, matched, gerr := s.findEndpointGroupByRef(ctx, groupSpec)
+		if gerr != nil {
+			writeError(w, http.StatusBadRequest, "unknown_group_id", gerr.Error())
+			return
+		}
+		if !matched {
+			writeError(w, http.StatusBadRequest, "unknown_group_id", "endpoint group not found: "+groupSpec)
+			return
+		}
+		if g.Archived() {
+			writeError(w, http.StatusBadRequest, "group_archived", "archived endpoint groups cannot be used for dashboard targeting")
+			return
+		}
+		res := evaluateGroup(g, groupMembersFromRecords(records))
+		for _, m := range res.Members {
+			allowed[strings.ToLower(m.ID)] = true
+		}
+		if !groupIsBuiltin(g.ID) && s.groups != nil {
+			_ = s.groups.TouchEvaluation(ctx, g.ID, s.opts.Now())
+		}
+		selectedGroup = &g
+		scope.Type = "group"
+		scope.GroupID = g.ID
+		scope.Label = g.Name
+		scope.Note = "Metrics are scoped to the current members of endpoint group " + g.Name + " (revision " + fmt.Sprint(g.Revision) + "). Dynamic membership is evaluated at request time."
+		scopeKey = "group:" + strings.ToLower(g.ID)
+		filteredRecords := make([]EndpointRecord, 0, len(records))
+		for i := range records {
+			if allowed[strings.ToLower(records[i].ID)] {
+				filteredRecords = append(filteredRecords, records[i])
+			}
+		}
+		records = filteredRecords
 	}
 	observations, err := s.updates.AllObservations(ctx)
 	if err != nil {
@@ -238,6 +279,9 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 			}
 			return false
 		})
+		if selectedGroup != nil && (recID == "" || !allowed[strings.ToLower(recID)]) {
+			continue
+		}
 		obsInputs = append(obsInputs, patchmetrics.ObservationInput{
 			EndpointID: recID, Host: host, CatalogID: obs.CatalogID, UpdateID: obs.UpdateID,
 			PackageName: obs.PackageName, TargetVersion: obs.TargetVersion, Title: obs.Title,
@@ -248,8 +292,29 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	recent := []patchmetrics.RecentDeployment{}
 	if s.patchops != nil {
-		if ops, oerr := s.patchops.ListOperations(ctx, "", 10); oerr == nil {
+		limit := 10
+		if selectedGroup != nil {
+			limit = 500
+		}
+		if ops, oerr := s.patchops.ListOperations(ctx, "", limit); oerr == nil {
+			memberKeys := map[string]bool{}
+			for i := range records {
+				rec := &records[i]
+				for _, key := range []string{rec.ID, rec.AgentID, rec.Host} {
+					if strings.TrimSpace(key) != "" {
+						memberKeys[strings.ToLower(strings.TrimSpace(key))] = true
+					}
+				}
+			}
 			for _, op := range ops {
+				if selectedGroup != nil {
+					if !memberKeys[strings.ToLower(strings.TrimSpace(op.Asset))] && !memberKeys[strings.ToLower(strings.TrimSpace(op.AgentID))] {
+						continue
+					}
+					if len(recent) >= 10 {
+						break
+					}
+				}
 				action := op.ActionLabel
 				if action == "" {
 					action = op.PackageName
@@ -278,15 +343,16 @@ func (s *Server) handlePatchDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	sort.SliceStable(recent, func(i, j int) bool { return recent[i].UpdatedAt.After(recent[j].UpdatedAt) })
 	snapshot := patchmetrics.Compute(now, epInputs, obsInputs, recent)
-	scope := patchmetrics.DefaultScope()
-	if err := patchmetrics.RecordSnapshot(ctx, s.store.DB(), scope.Type, snapshot.Policy.Key, now, snapshot); err != nil {
+	snapshot.Scope = scope
+	if err := patchmetrics.RecordSnapshot(ctx, s.store.DB(), scopeKey, snapshot.Policy.Key, now, snapshot); err != nil {
 		s.log.Warn("record patch metric snapshot failed", "err", err)
 	}
-	trend, terr := patchmetrics.QueryTrend(ctx, s.store.ReadDB(), scope.Type, snapshot.Policy.Key, now, 30)
+	trend, terr := patchmetrics.QueryTrend(ctx, s.store.ReadDB(), scopeKey, snapshot.Policy.Key, now, 30)
 	if terr != nil {
 		s.log.Warn("query patch metric trend failed", "err", terr)
 		trend = patchmetrics.Trend{Days: 30, ScopeType: scope.Type, PolicyKey: snapshot.Policy.Key, Points: []patchmetrics.TrendPoint{}}
 	}
+	trend.ScopeType = scope.Type
 	writeJSON(w, http.StatusOK, patchDashboardResponse{Snapshot: snapshot, Trend: trend})
 }
 

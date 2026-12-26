@@ -25,6 +25,10 @@ type DeploymentPreviewScope struct {
 	EndpointMode            string                  `json:"endpoint_mode"`
 	EndpointIDs             []string                `json:"endpoint_ids,omitempty"`
 	EndpointFilter          *endpointFilterCriteria `json:"endpoint_filter,omitempty"`
+	GroupIDs                []string                `json:"group_ids,omitempty"`
+	ExcludeGroupIDs         []string                `json:"exclude_group_ids,omitempty"`
+	GroupRefs               []DeploymentGroupRef    `json:"group_refs,omitempty"`
+	ExcludeGroupRefs        []DeploymentGroupRef    `json:"exclude_group_refs,omitempty"`
 	EndpointExcludeIDs      []string                `json:"endpoint_exclude_ids,omitempty"`
 	SelectedUpdateIDs       []string                `json:"selected_update_ids"`
 	SelectedEndpointIDs     []string                `json:"selected_endpoint_ids"`
@@ -39,6 +43,8 @@ type DeploymentPreviewRequest struct {
 	UpdateExcludeIDs        []string                `json:"update_exclude_ids,omitempty"`
 	EndpointIDs             []string                `json:"endpoint_ids,omitempty"`
 	EndpointFilter          *endpointFilterCriteria `json:"endpoint_filter,omitempty"`
+	GroupIDs                []string                `json:"group_ids,omitempty"`
+	ExcludeGroupIDs         []string                `json:"exclude_group_ids,omitempty"`
 	EndpointExcludeIDs      []string                `json:"endpoint_exclude_ids,omitempty"`
 	UpdateSnapshotVersion   string                  `json:"update_snapshot_version,omitempty"`
 	EndpointSnapshotVersion string                  `json:"endpoint_snapshot_version,omitempty"`
@@ -51,6 +57,16 @@ type DeploymentPreviewRequest struct {
 	StopOnFailure           *bool                   `json:"stop_on_failure,omitempty"`
 	Name                    string                  `json:"name,omitempty"`
 	ExpiresInMinutes        *int                    `json:"expires_in_minutes,omitempty"`
+}
+
+type DeploymentGroupRef struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Mode        string `json:"mode"`
+	Revision    int    `json:"revision"`
+	Builtin     bool   `json:"builtin,omitempty"`
+	Archived    bool   `json:"archived,omitempty"`
+	MemberCount int    `json:"member_count"`
 }
 
 type DeploymentSchedule struct {
@@ -353,6 +369,11 @@ type DeploymentPreviewDiff struct {
 	ScheduleAfter            *DeploymentSchedule      `json:"schedule_after,omitempty"`
 	CanariesBefore           *DeploymentCanaries      `json:"canaries_before,omitempty"`
 	CanariesAfter            *DeploymentCanaries      `json:"canaries_after,omitempty"`
+	GroupRefsChanged         bool                     `json:"group_refs_changed,omitempty"`
+	GroupRefsBefore          []DeploymentGroupRef     `json:"group_refs_before,omitempty"`
+	GroupRefsAfter           []DeploymentGroupRef     `json:"group_refs_after,omitempty"`
+	ExcludeGroupRefsBefore   []DeploymentGroupRef     `json:"exclude_group_refs_before,omitempty"`
+	ExcludeGroupRefsAfter    []DeploymentGroupRef     `json:"exclude_group_refs_after,omitempty"`
 }
 
 type DeploymentConfirmResponse struct {

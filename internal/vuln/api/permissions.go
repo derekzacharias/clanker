@@ -43,6 +43,13 @@ func requiredPermission(r *http.Request) auth.Permission {
 		// The exact path and every child route are covered so new settings
 		// endpoints inherit admin instead of falling through to operator.
 		return auth.PermAdmin
+	case path == "/api/groups/preview":
+		// Group membership preview is a read-only dry run over server state.
+		return auth.PermRead
+	case strings.HasPrefix(path, "/api/groups"):
+		// Creating, editing and archiving endpoint groups changes fleet
+		// targeting; reads are handled above.
+		return auth.PermAdmin
 	case path == "/api/patch/deployments/preview":
 		// Read-only deployment preview persists only an expiring, non-executable
 		// manifest; confirmation remains an administrator-only mutation.

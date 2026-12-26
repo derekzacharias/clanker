@@ -41,6 +41,7 @@ import { Table, TableWrap, Td, Th, Tr } from "../components/ui/Table";
 import { useToast } from "../components/ui/Toast";
 import { KevBadge } from "../components/badges";
 import { DeploymentWizard } from "../components/DeploymentWizard";
+import { GroupSelect } from "../components/GroupSelect";
 import { updateFilterFromParams, type DeploymentWizardSelection } from "../lib/deploymentPreview";
 
 const PAGE_SIZE = 25;
@@ -412,7 +413,7 @@ function DispositionDialog({
             Your account can review updates, but only an administrator can approve, hold or decline them.
           </Banner>
         ) : null}
-        <Field label="Scope" htmlFor="upd-disposition-scope" hint="Scope must match the selected update platform or an affected endpoint. Group scope arrives with persistent groups.">
+        <Field label="Scope" htmlFor="upd-disposition-scope" hint="Scope must match the selected update platform or an affected endpoint. Endpoint groups filter affected endpoints through the group selector; a disposition is still stored per platform or endpoint.">
           <Select id="upd-disposition-scope" value={scopeType} onChange={(e) => setScopeType(e.target.value as typeof scopeType)}>
             <option value="global">All endpoints (global)</option>
             <option value="platform">One platform</option>
@@ -479,6 +480,7 @@ function dispositionCriteria(params: URLSearchParams): Record<string, string | n
   copy("classification");
   copy("severity");
   copy("source");
+  copy("group");
   copy("state");
   copy("disposition");
   copy("kind");
@@ -831,6 +833,7 @@ export default function Updates() {
   const classification = params.get("classification") ?? "";
   const severity = params.get("severity") ?? "";
   const source = params.get("source") ?? "";
+  const group = params.get("group") ?? "";
   const state = params.get("state") ?? "";
   const disposition = params.get("disposition") ?? "";
   const kind = params.get("kind") ?? "";
@@ -849,12 +852,13 @@ export default function Updates() {
   const openUpdateId = params.get("upd_open") ?? "";
   const [wizardSingle, setWizardSingle] = useState<string | null>(null);
   const wizardSelection = useMemo<DeploymentWizardSelection>(() => {
-    if (wizardSingle) return { source: "updates", updateIds: [wizardSingle] };
+    const endpointGroup = group && group !== "all" ? group : undefined;
+    if (wizardSingle) return { source: "updates", updateIds: [wizardSingle], endpointGroup };
     if (selectedAll) {
-      return { source: "updates", updateFilter: updateFilterFromParams(params), updateExcludeIds: [...excludedIds] };
+      return { source: "updates", updateFilter: updateFilterFromParams(params), updateExcludeIds: [...excludedIds], endpointGroup };
     }
-    return { source: "updates", updateIds: [...explicitIds] };
-  }, [wizardSingle, selectedAll, params, excludedIds, explicitIds]);
+    return { source: "updates", updateIds: [...explicitIds], endpointGroup };
+  }, [wizardSingle, selectedAll, params, excludedIds, explicitIds, group]);
   const [searchInput, setSearchInput] = useState(query);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
@@ -892,6 +896,7 @@ export default function Updates() {
         classification: classification || undefined,
         severity: severity || undefined,
         source: source || undefined,
+        group: group && group !== "all" ? group : undefined,
         state: state || undefined,
         disposition: disposition || undefined,
         kind: kind || undefined,
@@ -904,7 +909,7 @@ export default function Updates() {
         page,
         page_size: PAGE_SIZE,
       }),
-    [query, platform, vendor, classification, severity, source, state, disposition, kind, overdue, criticalKev, kevOnly, urgentOnly, sort, order, page, refreshKey],
+    [query, platform, vendor, classification, severity, source, group, state, disposition, kind, overdue, criticalKev, kevOnly, urgentOnly, sort, order, page, refreshKey],
   );
   const { data, error, loading, reload } = useAsync(fetcher, [fetcher]);
 
@@ -980,7 +985,7 @@ export default function Updates() {
   }
 
   const activeFilterCount =
-    [query, platform, vendor, classification, severity, source, state, disposition, kind].filter(Boolean).length +
+    [query, platform, vendor, classification, severity, source, group && group !== "all" ? group : "", state, disposition, kind].filter(Boolean).length +
     (overdue ? 1 : 0) +
     (criticalKev ? 1 : 0) +
     (kevOnly ? 1 : 0) +
@@ -990,7 +995,7 @@ export default function Updates() {
     setSearchInput("");
     updateParams({
       q: null, platform: null, vendor: null, classification: null, severity: null, source: null,
-      state: null, disposition: null, kind: null, overdue: null, critical_kev: null, kev: null,
+      group: null, state: null, disposition: null, kind: null, overdue: null, critical_kev: null, kev: null,
       urgent: null, sort: null, order: null, page: null, upd_ids: null, upd_all: null, upd_ex: null,
     });
   }
@@ -1110,6 +1115,14 @@ export default function Updates() {
                 <option value="app">Application updates</option>
               </Select>
             </div>
+            <GroupSelect
+              id="updates-group"
+              value={group && group !== "all" ? group : ""}
+              onChange={(value) => setFilter("group", value || null)}
+              label="Group"
+              allLabel="All endpoint groups"
+              className="min-w-[13rem]"
+            />
             <Button
               variant={filtersOpen ? "secondary" : "ghost"}
               size="sm"

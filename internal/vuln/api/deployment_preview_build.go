@@ -115,8 +115,11 @@ func deploymentNormalizeSelection(req DeploymentPreviewRequest, now time.Time) (
 	if len(req.EndpointIDs) > 0 && req.EndpointFilter != nil {
 		return out, deploymentErr(http.StatusBadRequest, "invalid_selection", "provide endpoint_ids or endpoint_filter, not both")
 	}
-	if len(req.EndpointIDs) == 0 && req.EndpointFilter == nil {
-		return out, deploymentErr(http.StatusBadRequest, "endpoint_selection_required", "provide endpoint_ids or endpoint_filter to select endpoints")
+	if len(req.GroupIDs) > 0 && (len(req.EndpointIDs) > 0 || req.EndpointFilter != nil) {
+		return out, deploymentErr(http.StatusBadRequest, "invalid_selection", "provide group_ids, endpoint_ids or endpoint_filter, not more than one inclusion source")
+	}
+	if len(req.EndpointIDs) == 0 && req.EndpointFilter == nil && len(req.GroupIDs) == 0 {
+		return out, deploymentErr(http.StatusBadRequest, "endpoint_selection_required", "provide group_ids, endpoint_ids or endpoint_filter to select endpoints")
 	}
 	const maxSelectionIDs = 10000
 	if req.UpdateFilter != nil {
@@ -175,6 +178,16 @@ func deploymentNormalizeSelection(req DeploymentPreviewRequest, now time.Time) (
 		sort.Strings(ids)
 		out.EndpointIDs = ids
 	}
+	if len(req.GroupIDs) > 0 {
+		if len(req.GroupIDs) > 100 {
+			return out, deploymentErr(http.StatusBadRequest, "too_many_groups", "at most 100 endpoint groups may be selected")
+		}
+		out.GroupIDs = deploymentSortedUniqueFold(req.GroupIDs)
+	}
+	if len(req.ExcludeGroupIDs) > 100 {
+		return out, deploymentErr(http.StatusBadRequest, "too_many_groups", "at most 100 endpoint groups may be excluded")
+	}
+	out.ExcludeGroupIDs = deploymentSortedUniqueFold(req.ExcludeGroupIDs)
 	var err error
 	for _, raw := range req.UpdateExcludeIDs {
 		id := strings.TrimSpace(raw)
@@ -341,7 +354,15 @@ func (s *Server) resolveDeploymentUpdates(ctx context.Context, req DeploymentPre
 	}
 	byID := map[string]model.UpdateCatalogItem{}
 	if req.UpdateFilter != nil {
-		all, err := s.allUpdateCatalogItems(ctx, req.UpdateFilter.baseCatalogFilter())
+		base, _, gerr := s.updateCatalogFilterForGroup(ctx, nil, req.UpdateFilter.baseCatalogFilter(), s.opts.Now())
+		if gerr != nil {
+			var eq *endpointQueryError
+			if errors.As(gerr, &eq) {
+				return nil, deploymentErr(http.StatusBadRequest, eq.code, eq.message)
+			}
+			return nil, gerr
+		}
+		all, err := s.allUpdateCatalogItems(ctx, base)
 		if err != nil {
 			return nil, err
 		}
@@ -392,10 +413,42 @@ func (s *Server) resolveDeploymentUpdates(ctx context.Context, req DeploymentPre
 	return out, nil
 }
 
-func (s *Server) resolveDeploymentEndpoints(ctx context.Context, req DeploymentPreviewRequest, now time.Time) ([]EndpointRecord, error) {
+type deploymentEndpointSelection struct {
+	Records          []EndpointRecord
+	GroupRefs        []DeploymentGroupRef
+	ExcludeGroupRefs []DeploymentGroupRef
+}
+
+func deploymentGroupRefFromRef(ref EndpointGroupRef) DeploymentGroupRef {
+	return DeploymentGroupRef{ID: ref.ID, Name: ref.Name, Mode: ref.Mode, Revision: ref.Revision, Builtin: ref.Builtin, Archived: ref.Archived, MemberCount: ref.MemberCount}
+}
+
+func deploymentGroupRefsFromResolution(res endpointGroupResolution) ([]DeploymentGroupRef, []DeploymentGroupRef) {
+	inc := make([]DeploymentGroupRef, 0, len(res.IncludeRefs))
+	for _, r := range res.IncludeRefs {
+		inc = append(inc, deploymentGroupRefFromRef(r))
+	}
+	exc := make([]DeploymentGroupRef, 0, len(res.ExcludeRefs))
+	for _, r := range res.ExcludeRefs {
+		exc = append(exc, deploymentGroupRefFromRef(r))
+	}
+	sort.SliceStable(inc, func(i, j int) bool { return strings.ToLower(inc[i].ID) < strings.ToLower(inc[j].ID) })
+	sort.SliceStable(exc, func(i, j int) bool { return strings.ToLower(exc[i].ID) < strings.ToLower(exc[j].ID) })
+	return inc, exc
+}
+
+func deploymentResolveGroupError(err error) error {
+	var eq *endpointQueryError
+	if errors.As(err, &eq) {
+		return deploymentErr(http.StatusBadRequest, eq.code, eq.message)
+	}
+	return err
+}
+
+func (s *Server) resolveDeploymentEndpointSelection(ctx context.Context, req DeploymentPreviewRequest, now time.Time, allowArchived bool) (deploymentEndpointSelection, error) {
 	records, err := s.canonicalEndpointRecords(ctx)
 	if err != nil {
-		return nil, err
+		return deploymentEndpointSelection{}, err
 	}
 	byID := map[string]EndpointRecord{}
 	for i := range records {
@@ -405,23 +458,88 @@ func (s *Server) resolveDeploymentEndpoints(ctx context.Context, req DeploymentP
 	for _, id := range req.EndpointExcludeIDs {
 		excluded[id] = true
 	}
+	// Top-level exclude_group_ids always remove endpoints from the final
+	// selected set, after inclusion has been resolved.
+	topExcludeRes, err := s.resolveEndpointGroups(ctx, records, nil, req.ExcludeGroupIDs, allowArchived, true)
+	if err != nil {
+		return deploymentEndpointSelection{}, deploymentResolveGroupError(err)
+	}
+	for id := range topExcludeRes.ExcludedIDs {
+		excluded[strings.ToLower(id)] = true
+	}
+	topExcludeRefs := []DeploymentGroupRef{}
+	for _, r := range topExcludeRes.ExcludeRefs {
+		topExcludeRefs = append(topExcludeRefs, deploymentGroupRefFromRef(r))
+	}
+	out := deploymentEndpointSelection{GroupRefs: []DeploymentGroupRef{}, ExcludeGroupRefs: topExcludeRefs}
 	selected := make([]EndpointRecord, 0)
-	if req.EndpointFilter != nil {
-		matcher := newEndpointFilterMatcher(*req.EndpointFilter)
+	addRecord := func(rec EndpointRecord) {
+		if len(excluded) > 0 {
+			if excluded[rec.ID] || excluded[strings.ToLower(rec.ID)] {
+				return
+			}
+		}
+		selected = append(selected, rec)
+	}
+	if len(req.GroupIDs) > 0 {
+		res, gerr := s.resolveEndpointGroups(ctx, records, req.GroupIDs, nil, allowArchived, true)
+		if gerr != nil {
+			return deploymentEndpointSelection{}, deploymentResolveGroupError(gerr)
+		}
+		inc, _ := deploymentGroupRefsFromResolution(res)
+		out.GroupRefs = inc
+		sorted := append([]EndpointRecord(nil), records...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i].ID < sorted[j].ID })
+		for i := range sorted {
+			if res.AllowedIDs[strings.ToLower(sorted[i].ID)] {
+				addRecord(sorted[i])
+			}
+		}
+	} else if req.EndpointFilter != nil {
+		c := *req.EndpointFilter
+		includeIDs, excludeIDs := endpointFilterGroupIDs(c)
+		var allowed map[string]bool
+		if len(includeIDs) > 0 {
+			res, gerr := s.resolveEndpointGroups(ctx, records, includeIDs, nil, allowArchived, true)
+			if gerr != nil {
+				return deploymentEndpointSelection{}, deploymentResolveGroupError(gerr)
+			}
+			inc, _ := deploymentGroupRefsFromResolution(res)
+			out.GroupRefs = inc
+			allowed = res.AllowedIDs
+		}
+		if len(excludeIDs) > 0 {
+			res, gerr := s.resolveEndpointGroups(ctx, records, nil, excludeIDs, allowArchived, true)
+			if gerr != nil {
+				return deploymentEndpointSelection{}, deploymentResolveGroupError(gerr)
+			}
+			for _, r := range res.ExcludeRefs {
+				topExcludeRefs = append(topExcludeRefs, deploymentGroupRefFromRef(r))
+			}
+			for id := range res.ExcludedIDs {
+				excluded[strings.ToLower(id)] = true
+			}
+		}
+		for id := range topExcludeRes.ExcludedIDs {
+			excluded[strings.ToLower(id)] = true
+		}
+		out.ExcludeGroupRefs = topExcludeRefs
+		matcher := newEndpointFilterMatcher(c)
 		sorted := append([]EndpointRecord(nil), records...)
 		sortEndpointRecords(sorted, "host")
 		for i := range sorted {
-			if excluded[sorted[i].ID] {
+			if allowed != nil && !allowed[strings.ToLower(sorted[i].ID)] {
 				continue
 			}
-			if matcher.matches(&sorted[i]) {
-				selected = append(selected, sorted[i])
+			if !matcher.matches(&sorted[i]) {
+				continue
 			}
+			addRecord(sorted[i])
 		}
 	} else {
 		unknown := []string{}
 		for _, id := range req.EndpointIDs {
-			if excluded[id] {
+			if excluded[id] || excluded[strings.ToLower(id)] {
 				continue
 			}
 			rec, ok := byID[id]
@@ -432,13 +550,45 @@ func (s *Server) resolveDeploymentEndpoints(ctx context.Context, req DeploymentP
 			selected = append(selected, rec)
 		}
 		if len(unknown) > 0 {
-			return nil, deploymentErr(http.StatusBadRequest, "unknown_endpoint_id",
+			return deploymentEndpointSelection{}, deploymentErr(http.StatusBadRequest, "unknown_endpoint_id",
 				"one or more endpoint_ids do not match a canonical endpoint record",
 				map[string]any{"unknown_ids": unknown, "invalid_ids": []string{}})
 		}
 	}
 	sort.Slice(selected, func(i, j int) bool { return selected[i].ID < selected[j].ID })
-	return selected, nil
+	// Deduplicate while preserving deterministic order (explicit IDs are unique,
+	// group unions are inherently deduplicated by ID).
+	dedup := make([]EndpointRecord, 0, len(selected))
+	seen := map[string]bool{}
+	for _, rec := range selected {
+		if seen[rec.ID] {
+			continue
+		}
+		seen[rec.ID] = true
+		dedup = append(dedup, rec)
+	}
+	out.Records = dedup
+	if out.GroupRefs == nil {
+		out.GroupRefs = []DeploymentGroupRef{}
+	}
+	if out.ExcludeGroupRefs == nil {
+		out.ExcludeGroupRefs = []DeploymentGroupRef{}
+	}
+	sort.SliceStable(out.GroupRefs, func(i, j int) bool {
+		return strings.ToLower(out.GroupRefs[i].ID) < strings.ToLower(out.GroupRefs[j].ID)
+	})
+	sort.SliceStable(out.ExcludeGroupRefs, func(i, j int) bool {
+		return strings.ToLower(out.ExcludeGroupRefs[i].ID) < strings.ToLower(out.ExcludeGroupRefs[j].ID)
+	})
+	return out, nil
+}
+
+func (s *Server) resolveDeploymentEndpoints(ctx context.Context, req DeploymentPreviewRequest, now time.Time) ([]EndpointRecord, error) {
+	sel, err := s.resolveDeploymentEndpointSelection(ctx, req, now, false)
+	if err != nil {
+		return nil, err
+	}
+	return sel.Records, nil
 }
 
 func deploymentCapabilityDigest(cap *patchwire.PatchCapability) string {
@@ -595,12 +745,13 @@ func deploymentUpdateSourceVersionExpected(req DeploymentPreviewRequest, selecte
 }
 
 type deploymentBuildMeta struct {
-	ID            string
-	CreatedAt     time.Time
-	ExpiresAt     time.Time
-	Requester     string
-	RequesterRole string
-	Schedule      DeploymentSchedule
+	ID                  string
+	CreatedAt           time.Time
+	ExpiresAt           time.Time
+	Requester           string
+	RequesterRole       string
+	Schedule            DeploymentSchedule
+	AllowArchivedGroups bool
 }
 
 func deploymentSelectionVersion(scope DeploymentPreviewScope) string {
@@ -633,10 +784,11 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 	if err != nil {
 		return DeploymentPreviewManifest{}, err
 	}
-	selectedRecords, err := s.resolveDeploymentEndpoints(ctx, req, now)
+	endpointSelection, err := s.resolveDeploymentEndpointSelection(ctx, req, now, meta.AllowArchivedGroups)
 	if err != nil {
 		return DeploymentPreviewManifest{}, err
 	}
+	selectedRecords := endpointSelection.Records
 	selectedUpdates := make([]DeploymentUpdate, 0, len(selectedItems))
 	itemByID := map[string]model.UpdateCatalogItem{}
 	for _, item := range selectedItems {
@@ -948,6 +1100,9 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 		UpdateIDs: append([]string(nil), req.UpdateIDs...), UpdateFilter: req.UpdateFilter,
 		UpdateExcludeIDs: append([]string(nil), req.UpdateExcludeIDs...),
 		EndpointIDs:      append([]string(nil), req.EndpointIDs...), EndpointFilter: req.EndpointFilter,
+		GroupIDs: append([]string(nil), req.GroupIDs...), ExcludeGroupIDs: append([]string(nil), req.ExcludeGroupIDs...),
+		GroupRefs:             append([]DeploymentGroupRef(nil), endpointSelection.GroupRefs...),
+		ExcludeGroupRefs:      append([]DeploymentGroupRef(nil), endpointSelection.ExcludeGroupRefs...),
 		EndpointExcludeIDs:    append([]string(nil), req.EndpointExcludeIDs...),
 		UpdateSnapshotVersion: updateSnapshot, EndpointSnapshotVersion: endpointSnapshot,
 		SelectedUpdateIDs: []string{}, SelectedEndpointIDs: []string{},
@@ -957,7 +1112,9 @@ func (s *Server) buildDeploymentManifest(ctx context.Context, req DeploymentPrev
 	} else {
 		scope.UpdateMode = "filtered"
 	}
-	if len(req.EndpointIDs) > 0 {
+	if len(req.GroupIDs) > 0 {
+		scope.EndpointMode = "groups"
+	} else if len(req.EndpointIDs) > 0 {
 		scope.EndpointMode = endpointSelectionModeExplicitIDs
 	} else {
 		scope.EndpointMode = "filtered"

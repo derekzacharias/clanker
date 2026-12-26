@@ -29,6 +29,89 @@ paths:
     get:
       parameters: [{ name: host, in: path, required: true, schema: { type: string } }]
       responses: { "200": { description: AssetDetail including coverage_notices } }
+  /api/groups:
+    get:
+      summary: List built-in and persistent endpoint groups with evaluated member/exclusion counts, mode, revision and last evaluation (read permission)
+      parameters:
+        - { name: include_archived, in: query, schema: { type: boolean, default: false }, description: "Include archived history groups" }
+      responses:
+        "200": { description: "EndpointGroupListResponse (items, total, generated_at); items include builtin, archived, member_count, excluded_count, unresolved_count, evaluated_at, last_evaluated_at" }
+    post:
+      summary: Create a static or dynamic endpoint group (administrator)
+      description: >
+        Static groups store explicit canonical member_ids; dynamic groups store an
+        allowlisted filter grammar and require at least one rule. exclude_ids
+        always remove endpoints and remain visible. Unknown JSON attributes,
+        unsupported values, duplicate active names and reserved built-in names
+        fail explicitly. Audited as patch.group_create.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointGroupInput" }
+      responses:
+        "201": { description: EndpointGroupSummary with evaluated counts }
+        "400": { description: "invalid_group, unknown_endpoint_ids" }
+        "409": { description: group_name_conflict }
+  /api/groups/preview:
+    post:
+      summary: Validate a draft group and preview evaluated members, exclusions, unresolved IDs and warnings without saving (read permission)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointGroupInput" }
+      responses:
+        "200": { description: "EndpointGroupPreviewResponse (valid, mode, evaluated_at, total, excluded_count, unresolved_ids, page, page_size, pages, members, exclusions, warnings)" }
+        "400": { description: "invalid_group, invalid_pagination or unknown_endpoint_ids" }
+  /api/groups/{id}:
+    get:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Read a built-in or persistent group summary and immutable revision history (archived groups remain readable)
+      responses:
+        "200": { description: "EndpointGroupDetail (summary plus revisions)" }
+        "404": { description: group_not_found }
+    put:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Edit an active persistent group with optimistic expected_revision, incrementing revision and appending history (administrator)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EndpointGroupInput" }
+      responses:
+        "200": { description: EndpointGroupSummary }
+        "400": { description: "invalid_group, invalid_group_id or unknown_endpoint_ids" }
+        "404": { description: group_not_found }
+        "409": { description: "group_revision_conflict, group_name_conflict or group_archived" }
+  /api/groups/{id}/members:
+    get:
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      summary: Paginated current evaluated members, exclusions and unresolved endpoint IDs for a built-in or persistent group
+      responses:
+        "200": { description: "EndpointGroupMembersResponse (group, revision, mode, evaluated_at, total, page, page_size, pages, members with tags/capabilities/status, exclusions, unresolved_ids)" }
+        "400": { description: invalid_pagination }
+        "404": { description: group_not_found }
+  /api/groups/{id}/archive:
+    post:
+      parameters: [{ name: id, in: path, required: true, schema: { type: string } }]
+      summary: Archive an active persistent group; history and membership stay readable but new targeting is rejected (administrator)
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expected_revision: { type: integer, minimum: 1 }
+      responses:
+        "200": { description: Archived EndpointGroupSummary }
+        "400": { description: "invalid_group or invalid_group_id" }
+        "404": { description: group_not_found }
+        "409": { description: group_revision_conflict }
   /api/endpoints:
     get:
       summary: Canonical endpoint inventory and patch-readiness read model (permission read)
@@ -36,14 +119,16 @@ paths:
         One record per unambiguously identified endpoint anchored to enrolled
         agent IDs or host-only scan assets. Filters: q, os, os_family,
         connectivity, lifecycle, patch_status, assessment_status, freshness,
-        status, group (all only until Prompt 26), managed, has_updates,
+        status, group (built-in or persistent group ID; all default), groups
+        (comma-separated include union), exclude_groups (comma-separated removal),
+        managed, has_updates,
         reboot_pending, failure (identity conflict, incomplete/stale/unknown
         assessment, or partial/stale/unsupported/unreachable update evidence),
         needs_updates, needs_attention, compliance (compliant|non_compliant|unknown),
         last_seen_within, last_seen_after, last_seen_before,
         last_assessment_after, last_assessment_before, sort, page, page_size,
-        ids (unique canonical ID set). Records include capabilities and
-        authoritative group (unassigned until Prompt 26). Returns full filtered
+        ids (unique canonical ID set). Records include capabilities, metadata
+        tags and persistent/archived group associations. Returns full filtered
         totals and facet counts (including failure, needs_updates, needs_attention
         and compliance), stable pagination,
         snapshot_version and a review-only selection query_token. Never grants
@@ -257,7 +342,9 @@ paths:
       summary: Updates workbench list grouped by stable update identity (offered by default) with server-side search/filter/counts/sort and disposition summaries
       description: >
         Supported query parameters: q (KB, package, vendor, CVE, host, title),
-        os, platform, vendor, classification, severity, source, group, state
+        os, platform, vendor, classification, severity, source, group (endpoint
+        group ID/name scoping items and observation counts to current members;
+        legacy ownership-team fallback for non-group values), state
         (offered default, all, hidden, excluded, installed, superseded), source_status,
         disposition (pending/pending_approval, approved, held, declined, mixed, any),
         kind (os/app), critical_kev, kev, overdue, urgent, reboot_required, has_cves,
@@ -275,8 +362,10 @@ paths:
       description: >
         Read-only approval disposition baseline. Approval never creates a patch
         task, campaign or endpoint operation and is not deployment authorization.
-        Validation is performed for every target before mutation; group scope is
-        unavailable until Prompt 26. Duplicate identical mutations are idempotent.
+        Validation is performed for every target before mutation; criteria may
+        include a persistent endpoint group selector to narrow affected updates.
+        Disposition scope remains global, platform or endpoint (no group
+        disposition scope). Duplicate identical mutations are idempotent.
       responses:
         "200": { description: "UpdateDispositionBulkResponse (total, created, updated, unchanged, results, tasks_created=0)" }
         "400": { description: "invalid_request, invalid_selection_mode, empty_selection, duplicate_update_id, invalid_update_id, invalid_scope, scope_mismatch, group_scope_unavailable, endpoint_not_found, endpoint_not_affected, reason_required, invalid_disposition or bulk_validation_failed" }
@@ -354,8 +443,10 @@ paths:
     get:
       summary: Shared operational patch dashboard metrics, 30-day stored compliance trend, prioritized actions, recent deployments and freshness/attention summary (read permission)
       description: >
-        Scope is all canonical endpoints; group-scoped metrics are rejected with
-        400 invalid_scope until persistent endpoint groups (Prompt 26). Uses
+        Scope defaults to all canonical endpoints; group=<id> scopes every metric,
+        trend snapshot and recent deployment to the current members of a built-in
+        or persistent endpoint group (scope.type=group, scope.group_id). Unknown
+        groups return unknown_group_id and archived groups group_archived. Uses
         documented default required-security policy default-required-security-v1:
         offered critical/high candidates with Security Updates classification or
         CVE; compliance denominator is active enrolled endpoints with
@@ -365,11 +456,11 @@ paths:
         snapshots are upserted per UTC day; trend history_available is true only
         with at least two stored days and never synthesizes points.
       parameters:
-        - { name: scope, in: query, schema: { type: string, enum: [all] }, description: "Currently all only" }
-        - { name: group, in: query, schema: { type: string, enum: [all] }, description: "Only group=all is accepted until Prompt 26" }
+        - { name: scope, in: query, schema: { type: string, enum: [all, group] }, description: "all default; group with group=<id>" }
+        - { name: group, in: query, schema: { type: string }, description: "Built-in (all/new/unassessed) or persistent group ID; omit or all for fleet scope" }
       responses:
-        "200": { description: "PatchDashboardResponse (compliance, coverage, endpoints_needing_updates, urgent_updates/urgent_details, needs_attention overlap summary, required/alert counts, freshness, recent_deployments, actions, onboarding_required, policy, scope, trend)" }
-        "400": { description: "invalid_scope" }
+        "200": { description: "PatchDashboardResponse (compliance, coverage, endpoints_needing_updates, urgent_updates/urgent_details, needs_attention overlap summary, required/alert counts, freshness, recent_deployments, actions, onboarding_required, policy, scope with group_id, trend)" }
+        "400": { description: "invalid_scope, unknown_group_id or group_archived" }
   /api/patch/status:
     get:
       summary: Managed execution feature state, limits, policy defaults, capability-ready participating_endpoints, opted_in_endpoints and blocked_endpoints counts
@@ -388,14 +479,20 @@ paths:
       summary: Create a read-only, immutable, expiring deployment preview manifest (read permission; no operations, tasks or disposition changes)
       description: >
         Select updates with update_ids or update_filter and endpoints with
-        endpoint_ids or endpoint_filter. Resolves exact offered update revisions,
+        endpoint_ids, endpoint_filter or group_ids (multi-group union deduplicated
+        by immutable endpoint ID). exclude_group_ids removes current members of
+        those groups after inclusion; endpoint_filter may also carry group,
+        groups and exclude_groups. Manifest scope freezes evaluated group_refs
+        and exclude_group_refs (id, name, mode, revision, member_count, archived).
+        Confirmation re-evaluates group membership/revision/archive state and
+        rejects drift with preview_stale + group_refs_changed diff. Resolves exact offered update revisions,
         installed baselines, eligibility/exclusions, dispositions, capability,
         restart impact, dependency/removal warnings, deterministic canaries and
         batches, policy revision, snapshots and SHA-256 manifest digest. The
         preview is non-executable and expires.
       responses:
         "201": { description: "DeploymentPreviewResponse (preview_id, manifest, manifest_digest, expires_at, confirmable, blockers)" }
-        "400": { description: "invalid_selection, update_selection_required, endpoint_selection_required, unknown_update_id, unknown_endpoint_id, invalid_schedule or invalid_expiry" }
+        "400": { description: "invalid_selection, update_selection_required, endpoint_selection_required, unknown_update_id, unknown_endpoint_id, unknown_group_id, group_archived, invalid_schedule or invalid_expiry" }
         "409": { description: "snapshot_drift" }
   /api/patch/deployments/previews/{id}:
     get:
@@ -453,6 +550,7 @@ paths:
         - { name: agent_id, in: query, schema: { type: string } }
         - { name: status, in: query, description: "Comma-separated states, or active for explicit nonterminal states", schema: { type: string } }
         - { name: q, in: query, description: "Whitespace-separated substring tokens matched across asset, action, ID, KB, package and target", schema: { type: string } }
+        - { name: group, in: query, schema: { type: string }, description: "Current membership filter for a built-in or persistent endpoint group" }
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
       responses:
@@ -467,6 +565,7 @@ paths:
         - { name: agent_id, in: query, schema: { type: string } }
         - { name: status, in: query, schema: { type: string } }
         - { name: q, in: query, schema: { type: string } }
+        - { name: group, in: query, schema: { type: string } }
         - { name: format, in: query, schema: { type: string, enum: [csv, json], default: csv } }
       responses:
         "200": { description: Full filtered CSV or JSON download; page cursor/limit do not truncate export }
@@ -530,6 +629,7 @@ paths:
         - { name: scope, in: query, schema: { type: string, enum: [active, scheduled, history] }, description: "Active = deploying/paused/started approved; Scheduled = future approved; History = completed/stopped/canceled" }
         - { name: state, in: query, schema: { type: string } }
         - { name: q, in: query, schema: { type: string } }
+        - { name: group, in: query, schema: { type: string }, description: "Include campaigns with at least one frozen operation for a current member of this group" }
         - { name: cursor, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 100 } }
       responses:
@@ -582,3 +682,63 @@ components:
     Applicability:
       type: string
       enum: [confirmed_applicability, validated_behavior, probable, potential, needs_investigation, not_affected]
+
+    EndpointGroupInput:
+      type: object
+      required: [name, mode]
+      properties:
+        name: { type: string, maxLength: 80 }
+        description: { type: string, maxLength: 500 }
+        scope: { type: string, enum: [global], default: global }
+        mode: { type: string, enum: [static, dynamic] }
+        filter:
+          type: object
+          additionalProperties: false
+          properties:
+            os_family: { type: array, items: { type: string, enum: [windows, debian, rhel, macos, other] } }
+            connectivity: { type: array, items: { type: string, enum: [online, offline, unknown] } }
+            lifecycle: { type: array, items: { type: string, enum: [active, scan_only, revoked, decommissioned] } }
+            assessment_status: { type: array, items: { type: string, enum: [assessed, unassessed, stale, incomplete, unknown] } }
+            freshness: { type: array, items: { type: string, enum: [fresh, stale, partial, unsupported, unavailable, unknown] } }
+            patch_status: { type: array, items: { type: string, enum: [eligible, no_updates, blocked, stale, unavailable, unknown, decommissioned, no_agent] } }
+            compliance: { type: array, items: { type: string, enum: [compliant, non_compliant, unknown] } }
+            type: { type: array, items: { type: string, enum: [agent, scan_only, orphaned_agent, update_only, conflict] } }
+            arch: { type: array, items: { type: string } }
+            distro_id: { type: array, items: { type: string } }
+            capabilities: { type: array, items: { type: string } }
+            tags: { type: array, items: { type: string } }
+            managed: { type: boolean }
+            has_updates: { type: boolean }
+            reboot_pending: { type: boolean }
+            failure: { type: boolean }
+            needs_updates: { type: boolean }
+            needs_attention: { type: boolean }
+            q: { type: string, maxLength: 100 }
+        member_ids: { type: array, items: { type: string } }
+        exclude_ids: { type: array, items: { type: string } }
+        expected_revision: { type: integer, minimum: 1 }
+    EndpointGroupSummary:
+      type: object
+      properties:
+        id: { type: string }
+        scope: { type: string }
+        name: { type: string }
+        description: { type: string }
+        mode: { type: string, enum: [static, dynamic] }
+        filter: { type: object }
+        member_ids: { type: array, items: { type: string } }
+        exclude_ids: { type: array, items: { type: string } }
+        revision: { type: integer }
+        builtin: { type: boolean }
+        archived: { type: boolean }
+        member_count: { type: integer }
+        excluded_count: { type: integer }
+        unresolved_count: { type: integer }
+        evaluated_at: { type: string, format: date-time }
+        last_evaluated_at: { type: string, format: date-time }
+        created_by: { type: string }
+        updated_by: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+        archived_at: { type: string, format: date-time }
+        archived_by: { type: string }

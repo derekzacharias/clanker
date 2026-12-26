@@ -81,8 +81,10 @@ type EndpointRecord struct {
 	AgentVersion               string                        `json:"agent_version,omitempty"`
 	AgentState                 string                        `json:"agent_state,omitempty"`
 	Capabilities               []string                      `json:"capabilities,omitempty"`
+	Tags                       []string                      `json:"tags,omitempty"`
 	EnrolledAt                 *time.Time                    `json:"enrolled_at,omitempty"`
 	Group                      string                        `json:"group"`
+	Groups                     []EndpointGroupRef            `json:"groups,omitempty"`
 	ManagedPatching            bool                          `json:"managed_patching"`
 	Host                       string                        `json:"host"`
 	EnrolledHostname           string                        `json:"enrolled_hostname,omitempty"`
@@ -163,6 +165,8 @@ type endpointFilterCriteria struct {
 	Freshness            string   `json:"freshness,omitempty"`
 	Status               string   `json:"status,omitempty"`
 	Group                string   `json:"group,omitempty"`
+	Groups               []string `json:"groups,omitempty"`
+	ExcludeGroups        []string `json:"exclude_groups,omitempty"`
 	Sort                 string   `json:"sort,omitempty"`
 	Managed              *bool    `json:"managed,omitempty"`
 	HasUpdates           *bool    `json:"has_updates,omitempty"`
@@ -1011,7 +1015,30 @@ func (s *Server) canonicalEndpointRecords(ctx context.Context) ([]EndpointRecord
 			rec.Links.Assessment = "/assets/" + url.PathEscape(rec.Host)
 		}
 	}
+	if s.remediate != nil {
+		if ownerships, oerr := s.remediate.ListOwnership(ctx, false); oerr == nil {
+			byHost := map[string][]string{}
+			for _, own := range ownerships {
+				host := strings.ToLower(strings.TrimSpace(own.Asset))
+				if host == "" {
+					continue
+				}
+				tags := append([]string{}, ownershipTags(own)...)
+				if team := strings.TrimSpace(own.Team); team != "" {
+					tags = append(tags, "team:"+team)
+				}
+				sort.Strings(tags)
+				byHost[host] = tags
+			}
+			for i := range records {
+				if tags := byHost[strings.ToLower(strings.TrimSpace(records[i].Host))]; len(tags) > 0 {
+					records[i].Tags = append([]string(nil), tags...)
+				}
+			}
+		}
+	}
 	sort.SliceStable(records, func(i, j int) bool { return records[i].ID < records[j].ID })
+	s.attachEndpointGroups(ctx, records)
 	return records, nil
 }
 
@@ -1076,6 +1103,20 @@ func parseEndpointQuery(r *http.Request, now time.Time) (endpointFilterCriteria,
 		Freshness: q.Get("freshness"), Status: q.Get("status"), Group: q.Get("group"), Sort: q.Get("sort"),
 		LastSeenAfter: q.Get("last_seen_after"), LastSeenBefore: q.Get("last_seen_before"),
 		LastAssessmentAfter: q.Get("last_assessment_after"), LastAssessmentBefore: q.Get("last_assessment_before"),
+	}
+	for _, raw := range q["groups"] {
+		for _, part := range strings.Split(raw, ",") {
+			if strings.TrimSpace(part) != "" {
+				c.Groups = append(c.Groups, strings.TrimSpace(part))
+			}
+		}
+	}
+	for _, raw := range q["exclude_groups"] {
+		for _, part := range strings.Split(raw, ",") {
+			if strings.TrimSpace(part) != "" {
+				c.ExcludeGroups = append(c.ExcludeGroups, strings.TrimSpace(part))
+			}
+		}
 	}
 	var err error
 	if c.Managed, err = endpointBoolQuery(q, "managed"); err != nil {
@@ -1172,9 +1213,8 @@ func (c *endpointFilterCriteria) normalizeAndValidate(now time.Time) error {
 	if c.Group == "" {
 		c.Group = "all"
 	}
-	if c.Group != "all" {
-		return &endpointQueryError{code: "invalid_filter", message: "group filtering is not available until persistent groups are implemented (Prompt 26); use group=all"}
-	}
+	c.Groups = normalizeGroupIDs(c.Groups)
+	c.ExcludeGroups = normalizeGroupIDs(c.ExcludeGroups)
 	if c.Sort == "" {
 		c.Sort = "host"
 	}
@@ -1593,6 +1633,16 @@ func (s *Server) handleEndpointsList(w http.ResponseWriter, r *http.Request) {
 		s.writeDatasetError(w, err)
 		return
 	}
+	records, err = s.filterEndpointRecordsByGroups(r.Context(), records, criteria, false)
+	if err != nil {
+		var eq *endpointQueryError
+		if errors.As(err, &eq) {
+			writeError(w, http.StatusBadRequest, eq.code, eq.message)
+			return
+		}
+		s.writeDatasetError(w, err)
+		return
+	}
 	matcher := newEndpointFilterMatcher(criteria)
 	if len(criteria.IDs) > 0 {
 		allIDs := map[string]bool{}
@@ -1845,6 +1895,28 @@ func (s *Server) handleEndpointSelectionResolve(w http.ResponseWriter, r *http.R
 	if err != nil {
 		s.writeDatasetError(w, err)
 		return
+	}
+	if len(criteria.Groups) > 0 || len(criteria.ExcludeGroups) > 0 || (criteria.Group != "" && criteria.Group != "all") {
+		resolved, gerr := s.resolveEndpointGroups(r.Context(), records, func() []string {
+			inc, _ := endpointFilterGroupIDs(criteria)
+			return inc
+		}(), criteria.ExcludeGroups, false, true)
+		if gerr != nil {
+			var eq *endpointQueryError
+			if errors.As(gerr, &eq) {
+				writeError(w, http.StatusBadRequest, eq.code, eq.message)
+				return
+			}
+			s.writeDatasetError(w, gerr)
+			return
+		}
+		allowed := make([]EndpointRecord, 0, len(records))
+		for i := range records {
+			if resolved.AllowedIDs[strings.ToLower(records[i].ID)] {
+				allowed = append(allowed, records[i])
+			}
+		}
+		records = allowed
 	}
 	matcher := newEndpointFilterMatcher(criteria)
 	recordByID := map[string]EndpointRecord{}

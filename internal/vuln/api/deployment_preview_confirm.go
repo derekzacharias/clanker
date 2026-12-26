@@ -468,6 +468,16 @@ func deploymentPreviewDiff(stored, current DeploymentPreviewManifest, currentReq
 	if len(exAddedKeys) > 0 || len(exRemovedKeys) > 0 {
 		diff.Changes = append(diff.Changes, fmt.Sprintf("exclusions changed: %d added, %d removed", len(exAddedKeys), len(exRemovedKeys)))
 	}
+	beforeGroupJSON, _ := json.Marshal([]any{stored.Scope.GroupRefs, stored.Scope.ExcludeGroupRefs})
+	afterGroupJSON, _ := json.Marshal([]any{current.Scope.GroupRefs, current.Scope.ExcludeGroupRefs})
+	if string(beforeGroupJSON) != string(afterGroupJSON) {
+		diff.GroupRefsChanged = true
+		diff.GroupRefsBefore = append([]DeploymentGroupRef(nil), stored.Scope.GroupRefs...)
+		diff.GroupRefsAfter = append([]DeploymentGroupRef(nil), current.Scope.GroupRefs...)
+		diff.ExcludeGroupRefsBefore = append([]DeploymentGroupRef(nil), stored.Scope.ExcludeGroupRefs...)
+		diff.ExcludeGroupRefsAfter = append([]DeploymentGroupRef(nil), current.Scope.ExcludeGroupRefs...)
+		diff.Changes = append(diff.Changes, "endpoint group selection rules, revision, or archive state changed")
+	}
 	if !deploymentCanariesEqual(stored.Canaries, current.Canaries) {
 		b, a := stored.Canaries, current.Canaries
 		diff.CanariesBefore, diff.CanariesAfter = &b, &a
@@ -479,7 +489,7 @@ func deploymentPreviewDiff(stored, current DeploymentPreviewManifest, currentReq
 	if len(diff.Changes) > 0 || diff.RequesterChanged || diff.PolicyRevisionChanged || diff.SnapshotChanged ||
 		diff.ScopeChanged || len(diff.TargetsAdded) > 0 || len(diff.TargetsRemoved) > 0 ||
 		len(diff.TargetsChanged) > 0 || len(diff.ExclusionsAdded) > 0 || len(diff.ExclusionsRemoved) > 0 ||
-		diff.CanariesBefore != nil {
+		diff.CanariesBefore != nil || diff.GroupRefsChanged {
 		diff.Changed = true
 		diff.RequiresFreshPreview = true
 	}
@@ -825,6 +835,7 @@ func (s *Server) confirmDeploymentPreview(w http.ResponseWriter, r *http.Request
 	meta := deploymentBuildMeta{
 		ID: manifest.ID, CreatedAt: manifest.CreatedAt, ExpiresAt: manifest.ExpiresAt,
 		Requester: manifest.Requester, RequesterRole: manifest.RequesterRole, Schedule: manifest.Schedule,
+		AllowArchivedGroups: true,
 	}
 	current, rerr := s.buildDeploymentManifest(r.Context(), storedReq, meta)
 	if rerr != nil {

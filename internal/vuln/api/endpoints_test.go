@@ -596,9 +596,9 @@ func TestCanonicalEndpointsReconcileIdentityFilteringAndPagination(t *testing.T)
 	if len(unknownFilter.Items) != 1 || unknownFilter.Items[0].ID != f.ids["legacy"] {
 		t.Fatalf("assessment_status=unknown filter = %+v", unknownFilter.Items)
 	}
-	rec = endpointGet(t, srv, "/api/endpoints?group=team", nil)
-	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_filter") {
-		t.Fatalf("unsupported group filter = %d: %s", rec.Code, rec.Body.String())
+	rec = endpointGet(t, srv, "/api/endpoints?group=GRP-NOPE", nil)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "unknown_group_id") {
+		t.Fatalf("unknown group filter = %d: %s", rec.Code, rec.Body.String())
 	}
 	rec = endpointGet(t, srv, "/api/endpoints?page_size=999", nil)
 	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "invalid_pagination") {

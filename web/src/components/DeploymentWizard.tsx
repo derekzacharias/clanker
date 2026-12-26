@@ -50,6 +50,7 @@ import { Banner, EmptyState, ErrorState, LoadingBlock } from "./ui/Feedback";
 import { Field, Input, Select } from "./ui/Field";
 import { Table, TableWrap, Td, Th, Tr } from "./ui/Table";
 import { useToast } from "./ui/Toast";
+import { GroupSelect } from "./GroupSelect";
 
 type WizardConfig = {
   name: string;
@@ -67,6 +68,7 @@ type WizardConfig = {
   endpointFreshness: string;
   endpointPatchStatus: string;
   endpointLifecycle: string;
+  endpointGroup: string;
   updateMode: "all" | "filter";
   updateQuery: string;
   updateSeverity: string;
@@ -106,7 +108,7 @@ function filterSummary(filter: FilterRecord | undefined): string {
   return parts.length ? parts.join(" · ") : "No extra filters";
 }
 
-function defaultConfig(policy?: PatchPolicy): WizardConfig {
+function defaultConfig(policy?: PatchPolicy, initialGroup = ""): WizardConfig {
   return {
     name: "Update deployment",
     scheduleMode: "now",
@@ -116,13 +118,14 @@ function defaultConfig(policy?: PatchPolicy): WizardConfig {
     maxConcurrency: clampInt(policy?.max_concurrency ?? 1, 1, 100, 1),
     canaryCount: clampInt(policy?.canary_count ?? 1, 0, 100, 1),
     stopOnFailure: true,
-    endpointMode: "all",
+    endpointMode: initialGroup ? "filter" : "all",
     endpointQuery: "",
     endpointOS: "",
     endpointConnectivity: "",
     endpointFreshness: "",
     endpointPatchStatus: "",
     endpointLifecycle: "",
+    endpointGroup: initialGroup,
     updateMode: "all",
     updateQuery: "",
     updateSeverity: "",
@@ -151,6 +154,7 @@ function workspaceEndpointFilter(config: WizardConfig): FilterRecord {
   if (config.endpointFreshness) filter.freshness = config.endpointFreshness;
   if (config.endpointPatchStatus) filter.patch_status = config.endpointPatchStatus;
   if (config.endpointLifecycle) filter.lifecycle = config.endpointLifecycle;
+  if (config.endpointGroup) filter.group = config.endpointGroup;
   return filter;
 }
 
@@ -203,6 +207,7 @@ function normalizedSelectionKey(selection: DeploymentWizardSelection): string {
     endpointIds: selection.endpointIds ?? [],
     endpointFilter: cleanFilter(selection.endpointFilter),
     endpointExcludeIds: selection.endpointExcludeIds ?? [],
+    endpointGroup: selection.endpointGroup ?? "",
   });
 }
 
@@ -461,6 +466,22 @@ function PreviewSection({ manifest, blockers, expired, diff, conflictMessage, bl
             {allowBack ? <Button size="sm" variant="ghost" onClick={onBack} disabled={submitting}>Edit schedule</Button> : null}
           </div>
         </Banner>
+      ) : null}
+
+      {((manifest.scope.group_refs?.length ?? 0) > 0 || (manifest.scope.exclude_group_refs?.length ?? 0) > 0) ? (
+        <section className="space-y-1 rounded-md border border-border bg-surface-2 p-3 text-xs" aria-label="Frozen endpoint group membership">
+          <p className="font-semibold text-fg">Group membership frozen in this manifest</p>
+          {(manifest.scope.group_refs ?? []).map((g) => (
+            <p key={`in-${g.id}`} className="text-muted">
+              Included group <span className="font-medium text-fg">{g.name}</span> ({g.mode}, revision {g.revision}, {pluralize(g.member_count, "evaluated member")}){g.archived ? " · archived" : ""}. Membership is evaluated current at preview; changes require a fresh preview.
+            </p>
+          ))}
+          {(manifest.scope.exclude_group_refs ?? []).map((g) => (
+            <p key={`out-${g.id}`} className="text-muted">
+              Excluded group <span className="font-medium text-fg">{g.name}</span> ({g.mode}, revision {g.revision}, {pluralize(g.member_count, "current member")}).
+            </p>
+          ))}
+        </section>
       ) : null}
 
       <section aria-labelledby="wizard-summary-heading" className="space-y-2">
@@ -873,7 +894,8 @@ export function DeploymentWizard({
     initializedFor.current = selectionKey;
     configTouched.current = false;
     const policy = patchStatus.data?.policy;
-    setConfig(defaultConfig(policy));
+    const initialGroup = selection.endpointGroup || (typeof selection.endpointFilter?.group === "string" ? selection.endpointFilter.group : "");
+    setConfig(defaultConfig(policy, initialGroup));
     setPreview(null);
     setPreviewError(null);
     setConfirmError("");
@@ -889,7 +911,8 @@ export function DeploymentWizard({
   useEffect(() => {
     const policy = patchStatus.data?.policy;
     if (!open || !policy || configTouched.current) return;
-    setConfig(defaultConfig(policy));
+    const initialGroup = selection.endpointGroup || (typeof selection.endpointFilter?.group === "string" ? selection.endpointFilter.group : "");
+    setConfig(defaultConfig(policy, initialGroup));
   }, [open, patchStatus.data?.policy]);
 
   const startSharedPreview = useCallback(async (previewId: string) => {
@@ -1347,6 +1370,13 @@ export function DeploymentWizard({
                             <option value="decommissioned">Decommissioned</option>
                           </Select>
                         </Field>
+                        <GroupSelect
+                          id="wizard-endpoint-group"
+                          value={config.endpointGroup}
+                          onChange={(value) => updateConfig("endpointGroup", value)}
+                          label="Endpoint group"
+                          allLabel="Any group"
+                        />
                       </div>
                     ) : (
                       <p className="text-xs text-muted">All canonical endpoints are considered; offline, scan-only, opt-out, stale and unsupported endpoints appear in the preview with exact exclusion reasons.</p>

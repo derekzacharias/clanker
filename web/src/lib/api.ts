@@ -1013,6 +1013,153 @@ export interface EndpointUpdateSummary {
   };
 }
 
+export interface EndpointGroupFilter {
+  os_family?: string[];
+  connectivity?: string[];
+  lifecycle?: string[];
+  assessment_status?: string[];
+  freshness?: string[];
+  patch_status?: string[];
+  compliance?: string[];
+  type?: string[];
+  arch?: string[];
+  distro_id?: string[];
+  capabilities?: string[];
+  tags?: string[];
+  managed?: boolean;
+  has_updates?: boolean;
+  reboot_pending?: boolean;
+  failure?: boolean;
+  needs_updates?: boolean;
+  needs_attention?: boolean;
+  q?: string;
+}
+
+export interface EndpointGroupRef {
+  id: string;
+  name: string;
+  mode: string;
+  revision: number;
+  builtin?: boolean;
+  archived?: boolean;
+  member_count: number;
+  evaluated_at?: string;
+}
+
+export interface EndpointGroupInput {
+  name?: string;
+  description?: string;
+  scope?: string;
+  mode?: string;
+  filter?: EndpointGroupFilter;
+  member_ids?: string[];
+  exclude_ids?: string[];
+  expected_revision?: number;
+}
+
+export interface EndpointGroupSummary extends EndpointGroupRef {
+  scope: string;
+  description: string;
+  filter: EndpointGroupFilter;
+  member_ids: string[];
+  exclude_ids: string[];
+  archived: boolean;
+  created_by?: string;
+  updated_by?: string;
+  created_at?: string;
+  updated_at?: string;
+  archived_at?: string;
+  archived_by?: string;
+  last_evaluated_at?: string;
+  excluded_count: number;
+  unresolved_count: number;
+}
+
+export interface EndpointGroupRevision {
+  group_id: string;
+  revision: number;
+  scope: string;
+  name: string;
+  description: string;
+  mode: string;
+  filter: EndpointGroupFilter;
+  member_ids: string[];
+  exclude_ids: string[];
+  archived: boolean;
+  actor: string;
+  created_at: string;
+}
+
+export interface EndpointGroupDetail extends EndpointGroupSummary {
+  revisions?: EndpointGroupRevision[];
+}
+
+export interface EndpointGroupMember {
+  id: string;
+  host: string;
+  agent_id?: string;
+  type: string;
+  os_family: string;
+  distro_id?: string;
+  arch: string;
+  os?: string;
+  lifecycle: string;
+  connectivity: string;
+  assessment_status: string;
+  freshness: string;
+  patch_status: string;
+  compliance: string;
+  capabilities?: string[];
+  tags?: string[];
+  managed_patching: boolean;
+  has_updates: boolean;
+  reboot_pending: boolean;
+  failure: boolean;
+  needs_updates: boolean;
+  needs_attention: boolean;
+}
+
+export interface EndpointGroupExclusion {
+  id: string;
+  host?: string;
+  reason: string;
+}
+
+export interface EndpointGroupListResponse {
+  items: EndpointGroupSummary[];
+  total: number;
+  generated_at: string;
+}
+
+export interface EndpointGroupMembersResponse {
+  group: EndpointGroupSummary;
+  revision: number;
+  mode: string;
+  evaluated_at: string;
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  members: EndpointGroupMember[];
+  exclusions: EndpointGroupExclusion[];
+  unresolved_ids: string[];
+}
+
+export interface EndpointGroupPreviewResponse {
+  valid: boolean;
+  mode: string;
+  evaluated_at: string;
+  total: number;
+  excluded_count: number;
+  unresolved_ids: string[];
+  page: number;
+  page_size: number;
+  pages: number;
+  members: EndpointGroupMember[];
+  exclusions: EndpointGroupExclusion[];
+  warnings: string[];
+}
+
 export interface EndpointRecord {
   id: string;
   endpoint_id: string;
@@ -1024,8 +1171,10 @@ export interface EndpointRecord {
   agent_version?: string;
   agent_state?: string;
   capabilities?: string[];
+  tags?: string[];
   enrolled_at?: string;
   group?: string;
+  groups?: EndpointGroupRef[];
   managed_patching?: boolean;
   host: string;
   enrolled_hostname?: string;
@@ -1157,7 +1306,7 @@ export interface PatchMetricTrendPoint {
 
 export interface PatchDashboardResponse {
   generated_at: string;
-  scope: { type: string; label: string; group_filter_supported: boolean; note: string };
+  scope: { type: string; group_id?: string; label: string; group_filter_supported: boolean; note: string };
   policy: { key: string; description: string; required_severities: string[]; require_security_or_cve: boolean };
   compliance: PatchMetricCompliance;
   endpoints_needing_updates: number;
@@ -1301,6 +1450,7 @@ export interface UpdateCatalogListResponse {
     by_kind?: Record<string, number>;
   };
   filters?: Record<string, unknown>;
+  group_scope?: EndpointGroupRef;
   generated: string;
   generated_at?: string;
 }
@@ -2048,6 +2198,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  groups: (params?: { include_archived?: boolean }) =>
+    request<EndpointGroupListResponse>(`/api/groups${qs(params ?? {})}`),
+  group: (id: string) => request<EndpointGroupDetail>(`/api/groups/${encodeURIComponent(id)}`),
+  groupMembers: (id: string, params?: { page?: number; page_size?: number }) =>
+    request<EndpointGroupMembersResponse>(`/api/groups/${encodeURIComponent(id)}/members${qs(params ?? {})}`),
+  previewGroup: (body: EndpointGroupInput) =>
+    request<EndpointGroupPreviewResponse>("/api/groups/preview", { method: "POST", body: JSON.stringify(body) }),
+  createGroup: (body: EndpointGroupInput) =>
+    request<EndpointGroupSummary>("/api/groups", { method: "POST", body: JSON.stringify(body) }),
+  updateGroup: (id: string, body: EndpointGroupInput) =>
+    request<EndpointGroupSummary>(`/api/groups/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify(body) }),
+  archiveGroup: (id: string, expectedRevision?: number) =>
+    request<EndpointGroupSummary>(`/api/groups/${encodeURIComponent(id)}/archive`, {
+      method: "POST", body: JSON.stringify(expectedRevision ? { expected_revision: expectedRevision } : {}),
+    }),
   endpointUpdates: (asset: string, params?: Record<string, string | number | boolean | undefined>) =>
     request<EndpointUpdatesResponse>(`/api/updates/endpoints/${encodeURIComponent(asset)}${qs(params ?? {})}`),
   requestAgentUpdateRefresh: (agentId: string, force = false) =>
@@ -2093,7 +2258,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
-  patchCampaigns: (params?: { scope?: string; state?: string; q?: string; limit?: number; cursor?: string }) =>
+  patchCampaigns: (params?: { scope?: string; state?: string; q?: string; group?: string; limit?: number; cursor?: string }) =>
     request<PatchCampaignListResponse>(`/api/patch/campaigns${qs(params ?? {})}`),
   patchCampaign: (id: string) =>
     request<PatchCampaignDetail>(`/api/patch/campaigns/${encodeURIComponent(id)}`),
@@ -2972,6 +3137,8 @@ export interface DeploymentPreviewRequest {
   update_exclude_ids?: string[];
   endpoint_ids?: string[];
   endpoint_filter?: Record<string, string | number | boolean | undefined>;
+  group_ids?: string[];
+  exclude_group_ids?: string[];
   endpoint_exclude_ids?: string[];
   update_snapshot_version?: string;
   endpoint_snapshot_version?: string;
@@ -3149,6 +3316,16 @@ export interface DeploymentBatch {
   target_keys: string[];
 }
 
+export interface DeploymentGroupRef {
+  id: string;
+  name: string;
+  mode: string;
+  revision: number;
+  builtin?: boolean;
+  archived?: boolean;
+  member_count: number;
+}
+
 export interface DeploymentPreviewScope {
   update_mode: string;
   update_ids?: string[];
@@ -3157,6 +3334,10 @@ export interface DeploymentPreviewScope {
   endpoint_mode: string;
   endpoint_ids?: string[];
   endpoint_filter?: Record<string, string | number | boolean | undefined>;
+  group_ids?: string[];
+  exclude_group_ids?: string[];
+  group_refs?: DeploymentGroupRef[];
+  exclude_group_refs?: DeploymentGroupRef[];
   endpoint_exclude_ids?: string[];
   selected_update_ids: string[];
   selected_endpoint_ids: string[];
@@ -3306,6 +3487,11 @@ export interface DeploymentPreviewDiff {
   schedule_after?: DeploymentSchedule;
   canaries_before?: DeploymentCanaries;
   canaries_after?: DeploymentCanaries;
+  group_refs_changed?: boolean;
+  group_refs_before?: DeploymentGroupRef[];
+  group_refs_after?: DeploymentGroupRef[];
+  exclude_group_refs_before?: DeploymentGroupRef[];
+  exclude_group_refs_after?: DeploymentGroupRef[];
 }
 
 export interface DeploymentConflictResponse {
