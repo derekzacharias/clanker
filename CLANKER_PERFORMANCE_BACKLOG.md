@@ -21,6 +21,12 @@ Priority meanings: **P0** severe bottleneck / scale blocker; **P1** high-impact 
 
 ## Open backlog (prioritized)
 
+The [patch management backlog](CLANKER_IMPROVEMENT_BACKLOG.md#p1-reliability-and-scale)
+tracks [P1-16 campaign pagination](https://github.com/derekzacharias/clanker/issues/36)
+and [P1-17 bulk fleet lookup](https://github.com/derekzacharias/clanker/issues/37).
+The December 24 lookup benchmark isolates fleet reads. Measure full campaign
+creation separately at 300, 1,000 and 5,000 endpoints.
+
 ### P0 / P1 — remaining high-impact scale work
 
 | ID | Priority | Source file(s) / function(s) | Root cause / evidence | Recommended fix | Risk | Measured / expected impact | Validation required |

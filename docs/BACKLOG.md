@@ -1,8 +1,13 @@
 # Backlog
 
-Tracked work that is **not implemented**, in priority order. Each item states what
-exists today, what is missing, and how we will know it is done. Nothing here is a
-commitment to a date.
+## Patch management implementation prompt sequence
+
+The [DeepSeek 4.1 Flash prompt backlog](patch-management-prompts/README.md) is the current implementation sequence for the Action1 alignment plan. It references the existing reliability issues and extends the roadmap with an independent update catalog, unified Endpoints, simplified navigation, safe deployment preview, groups, policies, rings, third-party updates and reporting. Follow it before expanding routine patch automation. Prior ticketing milestones below are retained as historical/optional capabilities; completing a patch workflow must not depend on creating or updating an external ticket. Existing configured integrations and confirmed audit/verification controls are preserved.
+
+
+This backlog covers remediation milestones and their remaining acceptance criteria.
+For current patch work, see the [patch management priorities](../CLANKER_IMPROVEMENT_BACKLOG.md#patch-management-priorities)
+and [proposed roadmap](../CLANKER_IMPROVEMENT_BACKLOG.md#patch-management-roadmap).
 
 Sections: [1. Remediation orchestration](#1-enterprise-remediation-orchestration-new)
 · [2. Existing known gaps](#2-existing-known-gaps) · [3. Non-negotiable gates](#3-non-negotiable-gates)
@@ -11,13 +16,14 @@ Sections: [1. Remediation orchestration](#1-enterprise-remediation-orchestration
 
 ## 1. Enterprise remediation orchestration (new)
 
-**Status: partially implemented (re-baselined 2026-12-21).** Manual ownership,
-routing, remediation work items, the workspace, GitLab and GitHub Issues
-(vendor-neutral) ticketing, issue automation, verification gates, signed/JSONL
-audit export and SLAs are implemented; secure automated remediation execution
-(Milestone 3) and additional ticketing adapters remain open.
+**Patch management update (2026-12-24).** The planner, approvals, campaign scheduler
+and opt-in agent adapters exist. Milestone 3 still needs reliability fixes and
+live validation on disposable endpoints. The [implementation plan](../CLANKER_FIX_VERIFY_IMPLEMENTATION_PLAN.md)
+records the delivered components. External ticketing remains optional.
 
 ### Current status against this backlog (2026-12-21)
+
+The execution and verification rows below reflect the December 24 patch review.
 
 | Capability | Status | Implementation / evidence |
 | --- | --- | --- |
@@ -30,8 +36,8 @@ audit export and SLAs are implemented; secure automated remediation execution
 | GitLab issue integration + grouping/idempotency | Complete and verified | `ticketing`, `/api/integrations/gitlab`, GitLab tests |
 | Vendor-neutral ticketing (GitLab + GitHub Issues) | Complete for GitLab + GitHub Issues; additional providers remain future adapters | `internal/vuln/ticketing/provider.go`, `github.go`, generic `/api/integrations/ticketing/{provider}` API, provider-neutral UI, `docs/TICKETING.md`; Jira/ServiceNow/Azure DevOps/Freshservice remain adapters to add |
 | Issue creation automation (manual/assisted/auto) | Complete and verified | `internal/vuln/automation`, GitLab tests |
-| Secure remediation execution (playbooks, approvals, agent actions) | Incomplete / deferred (P3) | API explicitly reports `automation.enabled=false`; no agent remediation action |
-| Verification gate (complete evidence required, receipt stored) | Complete and verified | Scoped completeness + manual verification tests (`internal/vuln/api/scoped_completeness_test.go`) |
+| Managed patch execution (B3) | Implemented in source, validation open | `patchplan`, `patchops`, `patchwire` and agent adapters. See [P0 release blockers](../CLANKER_IMPROVEMENT_BACKLOG.md#p0-release-blockers) and [P1 reliability and scale](../CLANKER_IMPROVEMENT_BACKLOG.md#p1-reliability-and-scale). |
+| Verification and receipts | Implemented with open correctness issues | See [P0-6](https://github.com/derekzacharias/clanker/issues/29) for evidence ordering, [P1-14](https://github.com/derekzacharias/clanker/issues/34) for history and [P1-15](https://github.com/derekzacharias/clanker/issues/35) for transactional receipts. |
 | SLAs, escalation, risk acceptance | Complete and verified | `remediate.Policy`, acceptance/expiry tests; escalation notification remains basic |
 | Remediation workspace UI | Complete and verified | `Remediation.tsx` + API tests |
 | Agent self-update | Implemented but requiring validation | Signed manifest + SHA-256 in `internal/vuln/agent/selfupdate.go`; documented in `docs/VULN.md` |
@@ -56,11 +62,9 @@ operates the system.
 | Risk model (CVSS/EPSS/KEV/confidence) | `internal/vuln/assess` | SLA inputs already present |
 | Audit-style event log per agent | `agent_events` | execution audit trail |
 | Signed releases + TLS-only agent transport | `scripts/`, `internal/vuln/agent` | secure execution preconditions |
-
-**Not present at all:** ownership model, ticketing adapters, remediation groups,
-workflow state machine, approval policy, automated execution, verification jobs,
-remediation dashboard. There is **no** external integration layer and **no**
-`/integrations` API (the Settings tab is labelled as a placeholder today).
+| Managed patching | `internal/vuln/{patchplan,patchops,patchwire,agent}` | planning, approval, scheduling and fixed endpoint adapters |
+| Remediation and receipts | `internal/vuln/remediate` | ownership, workflow, verification and outcome history |
+| Ticket providers | `internal/vuln/ticketing` | optional GitLab and GitHub Issues integration |
 
 ### Decided constraints (apply to every item below)
 
@@ -159,6 +163,10 @@ remediation dashboard. There is **no** external integration layer and **no**
   event cannot regress state, and every inbound event is audited.
 
 ### Milestone 3 — Secure automation (infrastructure path only)
+
+Use the [patch management release criteria](../CLANKER_IMPROVEMENT_BACKLOG.md#release-criteria)
+alongside the original B3 requirements below. Track fixes in the linked priority
+issues to keep a single record for each defect.
 
 **B3.1 Approved remediation playbooks**
 - Declarative, versioned, reviewable: package + target version + preflight +

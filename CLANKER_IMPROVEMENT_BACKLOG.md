@@ -1,5 +1,88 @@
 # Clanker Guard — Prioritized Improvement Backlog
 
+## DeepSeek implementation prompts
+
+The [step-by-step implementation prompt backlog](docs/patch-management-prompts/README.md) expands the December 25 Action1 alignment plan into 32 standalone, repository-specific coding assignments. Start with [Prompt 00](docs/patch-management-prompts/00-baseline.md), then follow the dependency order in the index. Each prompt includes evidence, starting files, implementation requirements, acceptance tests, scope boundaries and a required handoff. Existing #28–37 remain the owners of their defects; roadmap #38 tracks the new product work. Preserve the original assessment below. These documentation prompts are planned work, not completed implementation or release authorization.
+
+## Patch management priorities
+
+**2026-12-24** · [Reviewed revision `de35de3b`](https://github.com/derekzacharias/clanker/tree/de35de3b1d004fb6792ddadb792085c02e394c88) · Server 0.16.5 · Agent 0.5.1
+
+**Proposed 0.17 stabilization work** includes four release blockers and six high-priority items.
+Keep the existing planner, approvals, endpoint adapters and verification receipts.
+The linked issues track current status, code locations and acceptance tests.
+The [original assessment](#original-assessment) and its dated completion notes remain below.
+
+### P0 release blockers
+
+| Work item | Observed behavior | Acceptance criteria |
+| --- | --- | --- |
+| [P0-5 Maintenance windows (#28)](https://github.com/derekzacharias/clanker/issues/28) | A queued patch was claimed ten minutes after its cutoff. | Check authorization at dispatch, claim and agent start, including automatic reboot. Expire unclaimed work and free capacity. Let running installers finish safely. |
+| [P0-6 Fresh verification (#29)](https://github.com/derekzacharias/clanker/issues/29) | A delayed pre-fix scan incorrectly verified a later change. | Bind proof to the endpoint, attempt, post-change request and scope for manual and managed fixes. Keep ambiguous results open. If a restart is required, verify after a new boot. |
+| [P0-7 Rollback eligibility (#30)](https://github.com/derekzacharias/clanker/issues/30) | A machine already at 2.0 was approved for rollback to 1.0. | Reject rollback in the UI and API when nothing changed. Check actual prior and current state, availability and fresh approval. Verify the reversal independently. |
+| [P0-8 Retry timing (#31)](https://github.com/derekzacharias/clanker/issues/31) | A 16:00 retry queued at noon. An expired parent also canceled a valid retry. | Honor the retry’s own approved window exactly once. Preserve cancellation and failure controls. Leave successful devices untouched. |
+
+### P1 reliability and scale
+
+| Work item | Observed behavior | Acceptance criteria |
+| --- | --- | --- |
+| [P1-12 Lost results (#32)](https://github.com/derekzacharias/clanker/issues/32) | Three expired leases left an operation running and blocked the next host. | Persist and replay results across restarts, reconcile task and operation state and release unrelated capacity. Check actual state before retrying. |
+| [P1-13 Canary selection (#33)](https://github.com/derekzacharias/clanker/issues/33) | Two canaries selected two updates on the same host. | Choose distinct eligible endpoints first. Show a shortfall and hold the next batch until every selected host passes health and verification checks. |
+| [P1-14 Attempt history (#34)](https://github.com/derekzacharias/clanker/issues/34) | A later fix moved an earlier operation from verified back to pending. | Use the action key for grouping and an immutable attempt ID for execution. Preserve both histories under replay and late delivery. |
+| [P1-15 Receipt integrity (#35)](https://github.com/derekzacharias/clanker/issues/35) | A failed manual receipt insert left a resolved finding with no receipt. | Commit resolution, counts and receipt together. Roll back on error and produce one receipt on retry. |
+| [P1-16 Campaign visibility (#36)](https://github.com/derekzacharias/clanker/issues/36) | The API reports the first 200 rows as the total. The UI counts failures as active. | Page through 300 operations exactly once, filter and export every match, and find the oldest failure. Match totals across pages and exclude terminal work from active counts. |
+| [P1-17 Bulk lookups (#37)](https://github.com/derekzacharias/clanker/issues/37) | 300 actions over 300 agents decoded 90,000 rows. | Load the fleet once per request and revalidate at dispatch. Compare query count, allocation and end-to-end latency at 300, 1,000 and 5,000 endpoints. |
+
+### Regression coverage
+
+All 74 existing Go tests selected for the review passed. Nine new checks covering eight issues
+failed consistently in three isolated runs. The 300-operation check passed at the requested
+store limit. Code review identified the API total and the UI active-count defects.
+
+| Item | Review check to port with the fix | Evidence |
+| --- | --- | --- |
+| P0-5 | `TestReviewWindowAtClaim` | Reproduced failure |
+| P0-6 | `TestReviewLateEvidence` | Reproduced failure |
+| P0-7 | `TestReviewRollbackAlreadyApplied` | Reproduced failure |
+| P0-8 | `TestReviewRetryNewWindow`, `TestReviewRescheduleExpiredCampaign` | Reproduced failure |
+| P1-12 | `TestReviewLostReports` | Reproduced failure |
+| P1-13 | `TestReviewCanaryHostCount` | Reproduced failure |
+| P1-14 | `TestReviewActionReuse` | Reproduced failure |
+| P1-15 | `TestReviewReceiptWrite` | Reproduced failure |
+| P1-16 | `TestReviewCoverage300` | Characterization |
+| P1-17 | `BenchmarkReviewFleetLookup300` | Lookup benchmark |
+
+The lookup benchmark compared five runs per approach against the same in-memory SQLite fleet.
+For 300 actions, a request-local index reduced median lookup time from 422.18 ms to 1.59 ms
+and cumulative allocation from 158.08 MB to 0.61 MB. Full campaign timing remains open.
+
+The review used simulated agents, temporary SQLite databases and Go 1.25.9 in a separate
+module. Reproduce the cases under the [repository toolchain](go.mod) and add them to CI
+with their fixes. No live package or KB installation was part of this review.
+
+### Release criteria
+
+1. Before expanding unattended patching, pass the five regression checks for all four P0 issues and the P1-15 receipt failure case. Test manual and automatic restarts with post-boot proof.
+2. Before scaling campaigns, exercise the remaining P1 cases with 300 simulated agents. Include a disconnected device, an interrupted result delivery and an older failure outside the first page.
+3. Before claiming platform support, record installation and recovery evidence on disposable systems. Agent enrollment alone establishes connectivity.
+
+### Patch management roadmap
+
+[Roadmap tracker #38](https://github.com/derekzacharias/clanker/issues/38) follows stabilization. Versions are proposed planning milestones.
+Keep ticket creation optional throughout the patch workflow.
+
+| Proposed milestone | Operator outcome | Acceptance check |
+| --- | --- | --- |
+| 0.18 Campaign preview and deployment tracking | Show available updates by product, vendor and severity. Preview exact versions, unique devices, exclusions and reasons, canaries, batches, reboot impact, local time and UTC. Require another review if membership or versions change. Show each device’s outcome, restart state and history. | Preview writes no jobs. In a 300-endpoint run with one failure, find that host, pause before the next batch, resume inside the window and retry only the failed device. The other 299 stay untouched. |
+| 0.19 Groups, rollout rings and maintenance calendars | Save dynamic groups, exclusions and approval policies. Progress from test devices to workstations to production servers. Support recurring windows by site time zone, blackout dates and stop conditions. | Preview membership changes at approval. Exercise daylight saving transitions, a blackout, a missed window and a failed canary. No later ring starts without the required proof. |
+| 0.20 Third-party application updates | Choose the first application from customer demand. Candidates include browsers, Acrobat, Office and 7-Zip. Require a trusted source, detection rules, version targeting, restart handling and a documented recovery path for each adapter. | On disposable systems, demonstrate an upgrade, an already-current system, a failed update and a verified rescan. Identify unavailable rollback explicitly before advertising support. |
+| 0.21 Patch coverage, SLA reports and exports | Report verified, still present, pending restart, inconclusive, missed-window, failed and overdue work by group and device. Link outcomes to attempts and receipts. Keep external ticketing optional. | Reconcile dashboard totals with filtered exports and receipts across multiple pages and repeated attempts. Completing a campaign requires no external ticket provider. |
+| 1.0 Platform and recovery validation | Run disposable Windows KB, Debian/Ubuntu APT and Rocky/RHEL DNF trials. Exercise package locks, offline return, lost reports, restarts, incomplete evidence and unavailable rollback. Retain existing capacity and release gates. | Record preflight, observed before and after state, boot history where applicable, health checks and the matching receipt for each supported path. Document unsupported combinations and repeatable recovery steps. |
+
+---
+
+## Original assessment
+
 Assessment date: 2026-12-19  
 Repository: `/home/dzacharias/clanker-guard`  
 Baseline: branch `feature/windows-fp-and-ticketing`, HEAD `b542f9e` (5 commits ahead of `origin/master` at `0f0fb11`)  
@@ -16,6 +99,9 @@ See `CLANKER_ENGINEERING_ASSESSMENT.md` for the full evidence record, scorecard,
 - **Effort:** S = ≤1 day; M = 1–3 days; L = 1–2 weeks; XL = >2 weeks (engineering estimate, not a commitment).
 
 ## Summary
+
+These counts cover the 32 entries in the December 19 assessment, including work later marked complete.
+The ten [patch management items](#patch-management-priorities) above are tracked separately.
 
 | Priority | Count | Focus |
 |---|---:|---|
