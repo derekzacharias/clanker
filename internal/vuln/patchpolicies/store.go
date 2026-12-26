@@ -178,7 +178,7 @@ func newPolicyID() (string, error) {
 	var b [8]byte
 	counter := time.Now().UnixNano()
 	for i := 0; i < 8; i++ {
-		b[i] = byte(counter >> (i * 8))
+		b[i] = byte(counter >> (i * 8)) // #nosec G115 -- intentional low-byte extraction for a local process-unique ID
 	}
 	return "PPL-" + strings.ToUpper(hex.EncodeToString(b[:])), nil
 }

@@ -78,7 +78,7 @@ func OpenPatchOutcomeQueue(dir string) (*PatchOutcomeQueue, error) {
 	// Tighten an existing queue directory as well as creating a new one: the
 	// local result journal carries operation/attempt results and must not be
 	// readable by other local users.
-	if err := os.Chmod(dir, 0o700); err != nil {
+	if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- owner-only 0700 queue directory needs traverse permission for the service user
 		return nil, fmt.Errorf("protect patch outcome queue %s: %w", dir, err)
 	}
 	return &PatchOutcomeQueue{dir: dir}, nil

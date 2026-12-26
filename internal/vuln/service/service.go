@@ -408,7 +408,7 @@ func (m *Manager) protectManagedLinuxPaths() error {
 				return fmt.Errorf("protect config/token %s: %w", m.ConfigPath, err)
 			}
 			dir := filepath.Dir(m.ConfigPath)
-			if err := os.Chmod(dir, 0o700); err != nil {
+			if err := os.Chmod(dir, 0o700); err != nil { // #nosec G302 -- owner-only 0700 directory needs traverse permission for the service user
 				return fmt.Errorf("protect config directory %s: %w", dir, err)
 			}
 			if os.Geteuid() == 0 {
@@ -429,7 +429,7 @@ func (m *Manager) protectManagedLinuxPaths() error {
 				return fmt.Errorf("agent executable %s is writable by group or others", m.ExePath)
 			}
 			if os.Geteuid() == 0 && info.Mode().Perm() != 0o755 {
-				_ = os.Chmod(m.ExePath, 0o755)
+				_ = os.Chmod(m.ExePath, 0o755) // #nosec G302 -- installed agent executable must be executable by the service user
 			}
 		}
 	}

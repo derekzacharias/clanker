@@ -183,6 +183,7 @@ func (s *Store) ListOperationsPage(ctx context.Context, f OperationListFilter) (
 	defer s.mu.Unlock()
 	out := OperationListPage{Items: []Operation{}, StateCounts: map[string]int{}, Limit: limit}
 
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM patch_operations WHERE `+where+` GROUP BY state`, args...)
 	if err != nil {
 		return OperationListPage{}, err
@@ -221,6 +222,7 @@ func (s *Store) ListOperationsPage(ctx context.Context, f OperationListFilter) (
 		pageArgs = append(pageArgs, created, created, id)
 	}
 	pageArgs = append(pageArgs, limit+1)
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	qRows, err := s.db.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE `+pageWhere+`
 		ORDER BY created_at DESC, id DESC LIMIT ?`, pageArgs...)
 	if err != nil {
@@ -333,11 +335,13 @@ func (s *Store) ListCampaignsPage(ctx context.Context, f CampaignListFilter) (Ca
 		sf.Cursor = ""
 		sw, sa := campaignWhere(sf, now)
 		var n int
+		// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM patch_campaigns WHERE `+sw, sa...).Scan(&n); err != nil {
 			return CampaignListPage{}, err
 		}
 		out.ScopeCounts[scope] = n
 	}
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT state, COUNT(*) FROM patch_campaigns WHERE `+where+` GROUP BY state`, args...)
 	if err != nil {
 		return CampaignListPage{}, err
@@ -368,6 +372,7 @@ func (s *Store) ListCampaignsPage(ctx context.Context, f CampaignListFilter) (Ca
 		pageArgs = append(pageArgs, created, created, id)
 	}
 	pageArgs = append(pageArgs, limit+1)
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	cRows, err := s.db.QueryContext(ctx, `SELECT `+campaignColumns+` FROM patch_campaigns WHERE `+pageWhere+`
 		ORDER BY created_at DESC, id DESC LIMIT ?`, pageArgs...)
 	if err != nil {
@@ -413,6 +418,7 @@ func (s *Store) AllOperationsForExport(ctx context.Context, f OperationListFilte
 	if err != nil {
 		return nil, err
 	}
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT `+opColumns+` FROM patch_operations WHERE `+where+`
 		ORDER BY created_at DESC, id DESC LIMIT 100001`, args...)
 	if err != nil {

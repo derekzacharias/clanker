@@ -32,7 +32,7 @@ func defaultDiskFree(path string) (uint64, error) {
 	if err := syscall.Statfs(path, &st); err != nil {
 		return 0, err
 	}
-	return uint64(st.Bavail) * uint64(st.Bsize), nil
+	return uint64(st.Bavail) * uint64(st.Bsize), nil // #nosec G115 -- filesystem block counts and sizes are non-negative kernel values
 }
 
 func defaultCheckPackageLocks(manager string) error {
@@ -52,7 +52,7 @@ func defaultCheckPackageLocks(manager string) error {
 	}
 	checked := 0
 	for _, path := range paths {
-		f, err := os.OpenFile(path, os.O_RDWR, 0)
+		f, err := os.OpenFile(path, os.O_RDWR, 0) // #nosec G304 -- fixed allowlisted package-manager lock paths; no scanned or user-controlled input
 		if err != nil {
 			// Missing lock files or permission-denied probes are left to the
 			// native package manager; never create/delete/kill lock state.

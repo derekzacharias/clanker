@@ -44,7 +44,7 @@ func refreshJitter(agentID string, seed time.Time) time.Duration {
 		return 0
 	}
 	v := binary.BigEndian.Uint64(sum[:8])
-	return time.Duration(v % uint64(span))
+	return time.Duration(v % uint64(span)) // #nosec G115 -- span is a positive bounded jitter duration; the remainder fits time.Duration
 }
 
 func refreshDelay(failures int, now time.Time, agentID string) time.Duration {

@@ -1113,6 +1113,7 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 		Scan(&out.Counts.Observations, &out.Counts.Endpoints); err != nil {
 		return CatalogPage{}, err
 	}
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	sevRows, err := s.db.QueryContext(ctx, `SELECT lower(uc.severity), COUNT(*) FROM update_catalog uc WHERE `+where+` GROUP BY lower(uc.severity)`, args...)
 	if err != nil {
 		return CatalogPage{}, err
@@ -1127,6 +1128,7 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 		out.Counts.BySeverity[sev] = n
 	}
 	sevRows.Close()
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	stateRows, err := s.db.QueryContext(ctx, `SELECT lower(o.state), COUNT(*) FROM update_catalog uc
 		JOIN update_endpoint_observations o ON o.catalog_id = uc.id WHERE `+joinedWhere+` GROUP BY lower(o.state)`, joinedArgs...)
 	if err != nil {
@@ -1142,6 +1144,7 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 		out.Counts.ByState[st] = n
 	}
 	stateRows.Close()
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	statusRows, err := s.db.QueryContext(ctx, `SELECT lower(o.source_status), COUNT(*) FROM update_catalog uc
 		JOIN update_endpoint_observations o ON o.catalog_id = uc.id WHERE `+joinedWhere+` GROUP BY lower(o.source_status)`, joinedArgs...)
 	if err != nil {
@@ -1157,6 +1160,7 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 		out.Counts.BySourceStatus[st] = n
 	}
 	statusRows.Close()
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	cveRows, err := s.db.QueryContext(ctx, `SELECT uc.cves_json FROM update_catalog uc WHERE `+where, args...)
 	if err != nil {
 		return CatalogPage{}, err
@@ -1176,6 +1180,7 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 	out.Counts.CVEs = len(cveSet)
 
 	offset := (page - 1) * size
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT uc.id, uc.identity_key, uc.provider, uc.platform, uc.update_id,
 		uc.revision, uc.package_name, uc.architecture, uc.kb, uc.kbs_json, uc.product, uc.build,
 		uc.target_version, uc.target_build, uc.title, uc.vendor, uc.classifications_json, uc.severity,
@@ -1209,6 +1214,7 @@ func (s *Store) ListCatalog(ctx context.Context, f CatalogFilter) (CatalogPage, 
 			obsLoadArgs = append(obsLoadArgs, items[i].ID)
 		}
 		obsLoadArgs = append(obsLoadArgs, obsArgs...)
+		// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 		oRows, err := s.db.QueryContext(ctx, `SELECT o.catalog_id, o.endpoint_id, o.host, o.agent_id, o.endpoint_os,
 			o.provider, o.source, o.state, o.source_status, o.freshness, o.installed_version, o.offered_version,
 			o.applicability, o.expected_restart, o.observed_at, o.report_id, o.task_id, o.task_attempt,
@@ -1427,6 +1433,7 @@ func (s *Store) GetCatalog(ctx context.Context, id string) (model.UpdateCatalogI
 	if err != nil {
 		return model.UpdateCatalogItem{}, err
 	}
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT o.catalog_id, o.endpoint_id, o.host, o.agent_id, o.endpoint_os,
 		o.provider, o.source, o.state, o.source_status, o.freshness, o.installed_version, o.offered_version,
 		o.applicability, o.expected_restart, o.observed_at, o.report_id, o.task_id, o.task_attempt,
@@ -1643,6 +1650,7 @@ func (s *Store) EndpointUpdates(ctx context.Context, asset string, f EndpointFil
 	statusCountRows.Close()
 
 	offset := (page - 1) * size
+	// #nosec G202 -- only fixed SQL fragments and generated placeholders are concatenated; all values are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT o.catalog_id, o.endpoint_id, o.host, o.agent_id, o.endpoint_os,
 		o.provider, o.source, o.state, o.source_status, o.freshness, o.installed_version, o.offered_version,
 		o.applicability, o.expected_restart, o.observed_at, o.report_id, o.task_id, o.task_attempt,

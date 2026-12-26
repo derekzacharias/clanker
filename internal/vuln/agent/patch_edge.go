@@ -178,7 +178,7 @@ func downloadEdgeInstaller(ctx context.Context, client *http.Client, release win
 	if resp.ContentLength >= 0 && resp.ContentLength != release.SizeBytes {
 		return 0, "", fmt.Errorf("download Content-Length %d does not match approved size %d", resp.ContentLength, release.SizeBytes)
 	}
-	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) // #nosec G304 -- destPath is built from validated catalog version + random suffix inside the protected installer cache directory
 	if err != nil {
 		return 0, "", fmt.Errorf("create protected installer file: %w", err)
 	}

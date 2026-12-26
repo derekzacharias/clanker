@@ -1518,6 +1518,7 @@ func (s *Store) ItemsForActionIDs(ctx context.Context, actionIDs []string, inclu
 			ph[i] = "?"
 			args = append(args, id)
 		}
+		// #nosec G202 -- only fixed column list and generated "?" placeholders are concatenated; action IDs are bound parameters.
 		q := `SELECT ` + remediationItemColumns + ` FROM remediation_items WHERE action_id IN (` + strings.Join(ph, ",") + `)`
 		if !includeClosed {
 			q += ` AND state NOT IN (?,?,?,?,?)`

@@ -2861,6 +2861,7 @@ func (s *Store) OperationsAwaitingReboot(ctx context.Context, agentID, bootID st
 	if agentID == "" || bootID == "" {
 		return nil, nil
 	}
+	// #nosec G202 -- prefixed columns come from the fixed opColumns allowlist; all filters are bound parameters.
 	rows, err := s.db.QueryContext(ctx, `SELECT `+prefixedOpColumns("o")+` FROM patch_operations o
 		JOIN patch_attempts pa ON pa.id = o.attempt_id AND pa.operation_id = o.id
 		WHERE o.agent_id = ? AND o.state = ? AND pa.boot_required = 1
