@@ -1985,6 +1985,11 @@ export async function downloadSoftwareInventory(options: { format: "csv" | "cycl
   return downloadFile(`/api/software/export?${params.toString()}`, fallback);
 }
 
+export type PatchReportKind = "coverage" | "urgent" | "attention";
+export async function downloadPatchReport(params: { kind: PatchReportKind; format: "csv" | "json"; group?: string }): Promise<string> {
+  return downloadFile(`/api/patch/reports/export${qs(params)}`, `clanker-guard-patch-${params.kind}.${params.format}`);
+}
+
 export async function downloadFeedbackExport(): Promise<string> {
   return downloadFile("/api/feedback/export", "clanker-guard-feedback.json");
 }

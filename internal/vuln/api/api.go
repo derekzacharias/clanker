@@ -561,6 +561,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/fix-verify/actions/{id}/operations", s.handleFixVerifyRequestOperation)
 	s.mux.HandleFunc("GET /api/patch/status", s.handlePatchStatus)
 	s.mux.HandleFunc("GET /api/patch/dashboard", s.handlePatchDashboard)
+	s.mux.HandleFunc("GET /api/patch/reports/export", s.handlePatchDashboard)
 	s.mux.HandleFunc("GET /api/policies", s.handlePoliciesList)
 	s.mux.HandleFunc("POST /api/policies", s.handlePolicyCreate)
 	s.mux.HandleFunc("GET /api/policies/templates", s.handlePolicyTemplates)

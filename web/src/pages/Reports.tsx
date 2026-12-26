@@ -3,6 +3,7 @@ import { api, downloadReportExport, downloadSoftwareInventory } from "../lib/api
 import { useAsync } from "../lib/useApi";
 import { Link, navigate } from "../lib/router";
 import { formatDate } from "../lib/format";
+import { PatchReportsPanel } from "../components/PatchReportsPanel";
 import { PageHeader } from "../components/PageHeader";
 import { Card } from "../components/ui/Card";
 import { Button } from "../components/ui/Button";
@@ -44,8 +45,8 @@ export default function Reports({ embedded = false }: { embedded?: boolean }) {
       ) : (
       <PageHeader
         title="Reports"
-        description="Vulnerability assessment reports. Every export preserves evidence, confidence, sources and stated limitations."
-        help="These are stored scan assessments (findings and inventory evidence), not patch deployment compliance attestations. Patch deployment history and immutable verification receipts are in Deployments and Verification; broader report packs arrive later."
+        description="Patch reports and stored vulnerability assessments."
+        help="Patch reports use the same current evidence as the dashboard. Assessment reports document findings and inventory evidence; they are not patch deployment attestations."
         actions={
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" size="sm" onClick={() => navigate("/scans")}>Assessment history</Button>
@@ -55,6 +56,7 @@ export default function Reports({ embedded = false }: { embedded?: boolean }) {
         }
       />
       )}
+      {!embedded ? <PatchReportsPanel /> : null}
       {!embedded ? (
         <Banner tone="info" title="Vulnerability assessment reports only">
           A report records what a scan observed and the limits of that evidence. It does not prove a patch was deployed or that an endpoint is compliant. For patch status and deployment evidence open{" "}
