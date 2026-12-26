@@ -181,7 +181,7 @@ func TestEdgeCuratedAdapterUpgradesAndVerifiesVersion(t *testing.T) {
 		t.Fatalf("edge call counts downloads=%d msi=%d sig=%d priv=%d detect=%d", downloads, len(f.msiCalls), f.sigCalls, f.privCalls, f.detections)
 	}
 	args := strings.Join(f.msiCalls[0].Args, " ")
-	if !strings.HasPrefix(args, "/i /") || !strings.HasSuffix(args, ".msi /qn /norestart") || strings.Contains(args, "ALLOWDOWNGRADE") || strings.Contains(args, "REBOOT=") {
+	if !strings.HasPrefix(args, "/i ") || !strings.HasSuffix(args, ".msi /qn /norestart") || strings.Contains(args, "ALLOWDOWNGRADE") || strings.Contains(args, "REBOOT=") {
 		t.Fatalf("msiexec args not fixed/vetted: %s", args)
 	}
 	if entries, _ := os.ReadDir(opts.AppInstallerDir); len(entries) != 0 {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -29,7 +30,7 @@ func TestPatchOutcomeQueuePersistsProtectedAndDeduplicates(t *testing.T) {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
-	if err != nil || info.Mode().Perm() != 0o600 {
+	if err != nil || (runtime.GOOS != "windows" && info.Mode().Perm() != 0o600) {
 		t.Fatalf("queued outcome mode = %v err=%v, want 0600", info.Mode().Perm(), err)
 	}
 	items, err := q.List()

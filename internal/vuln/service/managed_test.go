@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -32,6 +33,9 @@ func TestLinuxManagedServiceRequiresRootAndNeverDowngrades(t *testing.T) {
 }
 
 func TestLinuxManagedSystemServiceProtectsPathsAndRestartsWithoutLogin(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Linux file mode and systemd checks are not applicable on Windows")
+	}
 	m, _, home := newManager(t, "linux")
 	m.Managed = true
 	m.Elevated = func() bool { return true }
